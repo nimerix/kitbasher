@@ -5,22 +5,25 @@ TypeScript, Vite, and Three.js. All mesh editing and file processing runs locall
 
 ## Visual specification
 
-An understated dark CAD workbench with warm orange active states. A compact top
-bar contains the brand, document name, save, and export. A second tool strip holds
-selection, transforms, alignment, joints, and merging. A 248px parts sidebar and
-288px inspector flank a generous, real WebGL viewport. A slim bottom status bar
-shows contextual instructions. Avoid dashboard cards and marketing content.
+The graphite shell frames a light studio viewport. A sun or moon button beside
+the grid switches the background, independently of the scene lights. The header
+holds the document name, menus, history, file actions, and notifications. The
+second row groups assembly operations and placement settings. Selection and
+transform controls sit to the left of the model, camera controls to the right.
+The status bar provides tool hints, save status, documentation, and preferences.
 
-Colors: background #181a1d, panels #202226, viewport #26292e, raised #2b2e33,
-border #34373d, primary text #e9eaec, secondary text #959aa3, accent #ed9b54.
-Typography: system sans, 12px editor chrome, 11px metadata, 18px brand; tabular
-numbers in numeric inputs. Corners 5–8px; thin outline icons at 16px.
+Use Inter for the shell and tabular figures for measurements. Panels use
+`#1b1d22`, fields `#121419`, primary text `#eff1f5`, and active controls `#ff904b`.
+The parts tree shows previews of small meshes and color swatches for dense
+meshes. The inspector follows the selection and the active tool.
 
-The sample is a multipart, original stylized expedition robot on a round base.
-Each component is actual editable geometry. A subtle ground grid, studio
-lighting, selection silhouette, axis gizmo, orientation cube, and focus control
-provide spatial context. Lighting is adjustable per scene from a display menu at the
-top of the viewport, with Studio as the default. Smaller screens use collapsible sidebars.
+Desktop panel widths can be adjusted by dragging or with the keyboard. Tablets
+show one panel at a time. On phones, panels open over the lower viewport,
+transforms move above it, and the Tools menu holds additional operations.
+
+The sample is an editable multipart robot on a round base. The ground grid,
+selection outline, orientation cube, and framing controls provide spatial
+context. Studio lighting is the default, adjustable per scene from Display.
 
 ## Core behavior and acceptance
 

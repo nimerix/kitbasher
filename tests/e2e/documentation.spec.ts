@@ -12,14 +12,14 @@ async function expectNoOverflow(page: Page) {
     .toBe(true);
 }
 
-test('opens the illustrated manual from both the workbench header and help', async ({ page }) => {
+test('opens the illustrated manual from both the status bar and help', async ({ page }) => {
   await page.goto('/');
-  const headerLink = page.getByRole('link', { name: 'Documentation', exact: true }).first();
-  await expect(headerLink).toHaveAttribute('href', './docs/');
+  const statusLink = page.getByRole('link', { name: 'Documentation', exact: true }).first();
+  await expect(statusLink).toHaveAttribute('href', './docs/');
 
-  const headerPopup = page.waitForEvent('popup');
-  await headerLink.click();
-  const docs = await headerPopup;
+  const statusPopup = page.waitForEvent('popup');
+  await statusLink.click();
+  const docs = await statusPopup;
   await expect(docs.getByRole('heading', { level: 1 })).toContainText('Your workbench,');
   await expect(docs.getByRole('link', { name: 'Open workbench' })).toHaveAttribute('href', '../');
   await docs.close();
