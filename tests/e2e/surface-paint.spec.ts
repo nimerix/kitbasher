@@ -118,7 +118,7 @@ async function openFixture(page: Page, scene = fixture) {
   await page.keyboard.press('1');
   await page.keyboard.press('Home');
   await expect(page.locator('.document-title')).toContainText(fixture.name);
-  await expect(page).toHaveTitle('Kitbasher — Assembly workbench');
+  await expect(page).toHaveTitle('Kitbasher - Assembly workbench');
 }
 
 for (const method of ['contact', 'flush']) {

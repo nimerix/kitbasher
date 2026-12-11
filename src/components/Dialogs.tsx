@@ -140,18 +140,14 @@ function ExportDialog() {
     }
   };
   return (
-    <Modal
-      title="Ready for the next step."
-      subtitle="Take your assembly wherever you make things."
-      onClose={close}
-      wide
-    >
+    <Modal title="Export assembly" onClose={close} wide>
       <div className="export-layout">
         <div className="export-formats">
-          <div className="field-label">FILE FORMAT</div>
+          <div className="field-label">File format</div>
           {options.map((option) => (
             <button
               key={option.id}
+              aria-pressed={format === option.id}
               className={`export-format ${format === option.id ? 'active' : ''}`}
               onClick={() => setFormat(option.id)}
             >
@@ -258,7 +254,6 @@ function ExportDialog() {
         >
           {busy ? <LoaderCircle className="spin" size={15} /> : <ArrowDownToLine size={15} />}{' '}
           {busy ? 'Preparing file…' : 'Export assembly'}
-          <ArrowRight size={14} />
         </button>
       </div>
     </Modal>
@@ -296,11 +291,7 @@ export function ImportDialog({ initialFiles = [] }: { initialFiles?: File[] }) {
     }
   };
   return (
-    <Modal
-      title="Every assembly starts with parts."
-      subtitle="Import your scans, meshes, or an existing multipart model."
-      onClose={close}
-    >
+    <Modal title="Import parts" onClose={close}>
       <input
         ref={input}
         type="file"
@@ -483,7 +474,7 @@ function MergeDialog() {
   };
   return (
     <Modal
-      title="Make it one."
+      title="Merge parts"
       subtitle={`${parts.length} selected parts → one mesh object`}
       onClose={close}
     >
@@ -583,11 +574,7 @@ function RenameDialog() {
   }, []);
   const close = () => useEditor.getState().setModal(null);
   return (
-    <Modal
-      title="Rename component"
-      subtitle="Give this part a name that is easy to find."
-      onClose={close}
-    >
+    <Modal title="Rename component" onClose={close}>
       <form
         onSubmit={(event) => {
           event.preventDefault();
@@ -667,8 +654,7 @@ function HelpDialog() {
   ];
   return (
     <Modal
-      title="A workbench that gets out of your way."
-      subtitle="A few useful things to know before your next assembly."
+      title="Help and keyboard shortcuts"
       onClose={() => useEditor.getState().setModal(null)}
       wide
     >
@@ -851,7 +837,7 @@ export function ReplaceSceneDialog({
 
   return (
     <Modal
-      title={scene ? `Open ${scene.name}?` : 'Start something new.'}
+      title={scene ? `Open ${scene.name}?` : 'New assembly'}
       subtitle={
         checking
           ? 'Saving the current scene to Drive…'

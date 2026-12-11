@@ -40,7 +40,7 @@ async function fixture(page: Page, open = false, thirdX = 40) {
   };
   await page.goto('/');
   await expect(page.locator('canvas')).toBeVisible();
-  await expect(page).toHaveTitle('Kitbasher — Assembly workbench');
+  await expect(page).toHaveTitle('Kitbasher - Assembly workbench');
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'interference.kitbash',
     mimeType: 'application/json',
