@@ -398,7 +398,7 @@
   gap: 14px;
 }
 .navigation-hints,
-.navigation-hints > span,
+.navigation-hints > span:not(.status-context),
 .local-save-status,
 .status-actions {
   display: flex;
