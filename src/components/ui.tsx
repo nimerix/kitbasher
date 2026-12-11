@@ -1,3 +1,4 @@
+import mark from '../../assets/kitbasher.svg';
 import { Component, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ErrorInfo, ReactNode, RefObject } from 'react';
 import { ChevronDown, LockKeyhole, X } from 'lucide-react';
@@ -202,23 +203,7 @@ export function Modal({
 }
 
 export function Logo({ small = false }: { small?: boolean }) {
-  return (
-    <svg
-      width={small ? 24 : 30}
-      height={small ? 27 : 34}
-      viewBox="0 0 30 34"
-      fill="none"
-      aria-hidden="true"
-    >
-      <path d="M15 1 28 8.5v16L15 32 2 24.5v-16L15 1Z" stroke="currentColor" strokeWidth="1.8" />
-      <path d="m2 8.5 13 7.6 13-7.6M15 16v16" stroke="currentColor" strokeWidth="1.8" />
-      <path d="m9 5.2 13 7.5v7.1l-7 4.1-7-4.1V12.7" stroke="currentColor" strokeWidth="1.8" />
-    </svg>
-  );
-}
-
-export function Keyboard({ children }: { children: ReactNode }) {
-  return <kbd>{children}</kbd>;
+  return <img src={mark} width={small ? 22 : 27} alt="" />;
 }
 
 export function NumericInput({
