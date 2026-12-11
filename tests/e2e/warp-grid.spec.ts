@@ -688,11 +688,13 @@ test('at the whole-part default the grid leaves most of the part as it is, and n
   test.setTimeout(180_000);
   await layGrid(page, ball());
   const light = ['#d4a272', ...distinct];
-  // About 500 px across, as a whole scanned part fills the view, and 300 px, as with a model.
-  for (const [across, distance] of [
-    [500, 80],
-    [300, 125],
-  ] as const) {
+  // Calibrate against the actual canvas. The same camera distance gives a different
+  // pixel span when the toolbars or window height change.
+  const referenceDistance = 100;
+  await lookFrom(page, [0, 0.2, 1], referenceDistance);
+  const referenceWidth = (await partAcross(page)).across;
+  for (const across of [500, 300]) {
+    const distance = (referenceDistance * referenceWidth) / across;
     await lookFrom(page, [0, 0.2, 1], distance);
     const { across: width } = await partAcross(page);
     expect(width).toBeGreaterThan(across * 0.93);

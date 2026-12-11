@@ -449,12 +449,13 @@ const PartMesh = memo(function PartMesh({
             transparent={inspecting || ghost}
             opacity={ghost ? 0.18 : inspecting ? (inspection.context ? 0.12 : 0) : 1}
             depthWrite={!inspecting && !ghost}
-            roughness={0.5}
-            metalness={0.16}
+            // The Warp grid's dark core and light casing are tuned to this surface response.
+            roughness={warping ? 0.64 : 0.5}
+            metalness={warping ? 0.2 : 0.16}
             vertexColors={vertexColors}
             wireframe={!inspecting && !ghost && wireframe}
             emissive={selected && !inspecting && !ghost ? '#c77c39' : '#000000'}
-            emissiveIntensity={selected && !ghost ? 0.035 : 0}
+            emissiveIntensity={selected && !ghost ? (warping ? 0.12 : 0.035) : 0}
             // A constant, not slope-scaled, offset: a steep surface must still hide what it covers.
             polygonOffset={warping || refining}
             polygonOffsetUnits={warping || refining ? 1 : 0}
