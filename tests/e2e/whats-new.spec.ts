@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
+import { releaseCommits } from '../../scripts/release-commits.mjs';
 import { latestRelease, releaseId, releases } from '../../src/docs/changelog';
 
 // The development server builds from this checkout, so it reports the same short hash.
@@ -26,8 +27,13 @@ test('starts new visitors current and announces releases they have not seen', as
   await expect(panel).toBeVisible();
   await expect(panel.getByRole('heading', { name: 'What’s new' })).toBeFocused();
   await expect(panel).toContainText(latestRelease.title);
-  const shipped = releases.slice(0, 3).find((release) => release.commit)!;
-  await expect(panel).toContainText(`${shipped.commit} · `);
+  const history = releaseCommits();
+  const shipped = releases
+    .slice(0, 3)
+    .map((release) => release.commit ?? history[release.title])
+    .find(Boolean);
+  expect(shipped).toBeTruthy();
+  await expect(panel).toContainText(`${shipped} · `);
   await expect(panel).toContainText(`version ${commit}`);
   await expect(panel.getByRole('link', { name: 'All release notes' })).toHaveAttribute(
     'href',
