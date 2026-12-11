@@ -30,6 +30,20 @@ test('part previews, status filters and keyboard search follow the inspector sel
   await expect(parts.locator('.part-select')).toHaveCount(15);
 });
 
+test('the status bar follows the active tool and mask brush', async ({ page }) => {
+  const hint = page.locator('.status-context');
+  await page.getByRole('button', { name: /^Measure distance/ }).click();
+  await expect(hint).toContainText('two surface points');
+  await page
+    .getByRole('button', { name: /^Sculpt\b/ })
+    .first()
+    .click();
+  await expect(hint).toContainText('Shift smooths');
+  await page.getByRole('button', { name: 'Mask', exact: true }).click();
+  await expect(hint).toContainText('Alt erases · Shift softens');
+  await expect(hint).toHaveAttribute('title', await hint.innerText());
+});
+
 test('the studio backdrop persists locally and leaves the assembly undo history alone', async ({
   page,
 }) => {

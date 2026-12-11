@@ -32,16 +32,14 @@ function refineHints(mode: RefineMode | 'building', smaller: string, larger: str
   }
 }
 
-export function StatusBar() {
-  const preferencesKey = useShortcut('preferences');
+function useStatusHint(orbitHint: string) {
   const freeMode = useEditor((s) => s.freeTransform?.mode);
   const pivotPicking = useEditor((s) => s.pivotPicking),
     surfacePainting = useEditor((s) => s.tool === 'align' && s.operation.mode === 'surface');
-  const recovery = useEditor((s) => s.recoveryStatus),
-    tool = useEditor((s) => s.tool),
+  const tool = useEditor((s) => s.tool),
     navigationMode = useEditor((s) => (s.temporaryOrbit ? 'orbit' : s.navigationMode)),
     indexing = useEditor((s) => s.indexingMeshes > 0),
-    live = useEditor((s) => s.liveStatus),
+    sculptBrush = useEditor((s) => s.sculpt?.settings.brush),
     warpStage = useEditor((s) => (s.tool === 'warp' ? s.warp?.stage : undefined)),
     warpAdd = useEditor((s) => s.warpAdd),
     refineMode = useEditor((s) =>
@@ -59,12 +57,71 @@ export function StatusBar() {
     refineSaid = useEditor((s) =>
       s.tool === 'refine' && s.refine?.stage === 'ready' ? refineStatus(s.refine) : null,
     );
-  const hold = useShortcut('holdOrbit'),
-    cancel = useShortcut('cancel'),
+  const cancel = useShortcut('cancel'),
     pivot = useShortcut('pivot'),
     smaller = useShortcut('brushSmaller'),
     larger = useShortcut('brushLarger');
+  const brushKeys = [smaller, larger].filter(Boolean).join(' / ');
+  const sizing = brushKeys ? ` · ${brushKeys} brush size` : '';
+  if (freeMode)
+    return 'Move pointer · X / Y / Z to lock an axis · Enter or click to confirm · Esc or right-click to cancel';
+  if (indexing)
+    return refineMode && refineMode !== 'building'
+      ? 'Preparing a dense mesh. Strokes, paint and handle drags wait. Single clicks still work.'
+      : 'Preparing a dense mesh · It can be clicked when this finishes';
+  if (navigationMode)
+    return `${navigationMode === 'pan' ? 'Pan' : 'Orbit'} tool · Drag to navigate${cancel ? ` · ${cancel} to return` : ''}`;
+  if (pivotPicking) {
+    const cancelKeys = [pivot, cancel].filter(Boolean).join(' or ');
+    return `Click a model surface to set its pivot${cancelKeys ? ` · ${cancelKeys} to cancel` : ''}`;
+  }
+  if (surfacePainting) return `Drag to paint · Alt erases${sizing} · ${orbitHint} orbits`;
+  if (refineMode)
+    return (
+      refineSaid ??
+      refineHints(refineMode, smaller, larger) + (refineWork ? ` ${refineLeaveHint}` : '')
+    );
+  if (warpStage === 'warp') {
+    if (warpAdd === 'line')
+      return `Drag on the surface to draw a line · Esc discards it · ${orbitHint} orbits`;
+    if (warpAdd === 'area')
+      return `Drag to paint an area · Alt erases${sizing} · Esc discards it · ${orbitHint} orbits`;
+    return 'Click the surface to add a control point · Drag a handle to warp · Shift for fine adjustment';
+  }
+  if (warpStage)
+    return `Paint the area to warp, or choose Whole part · Alt erases · ${orbitHint} orbits`;
+  switch (tool) {
+    case 'sculpt':
+      return sculptBrush === 'mask'
+        ? `Paint to protect the surface · Alt erases · Shift softens${sizing}`
+        : `Drag to sculpt · Shift smooths${sizing}`;
+    case 'measure':
+      return 'Measure the distance between two surface points';
+    case 'align':
+      return `Pick source → target · ${orbitHint} orbits`;
+    case 'pins':
+      return 'Place hard or soft pins on the surface · Move or rotate to adjust the part';
+    case 'anchors':
+      return 'Add surface anchors · Drag a target to fit · Shift for fine adjustment';
+    case 'joint':
+      return 'Pick anchors to connect parts';
+    case 'translate':
+    case 'rotate':
+    case 'scale':
+    case 'transform':
+      return 'Hold Shift while dragging for 10× finer adjustment';
+    default:
+      return 'Shift + click to select multiple';
+  }
+}
+
+export function StatusBar() {
+  const preferencesKey = useShortcut('preferences');
+  const recovery = useEditor((s) => s.recoveryStatus);
+  const live = useEditor((s) => s.liveStatus);
+  const hold = useShortcut('holdOrbit');
   const orbitHint = `Middle${hold ? ` / ${hold}` : ''}`;
+  const hint = useStatusHint(orbitHint);
   return (
     <footer className="statusbar">
       <div className="navigation-hints">
@@ -79,40 +136,8 @@ export function StatusBar() {
         <span>
           <Mouse size={13} /> Zoom <kbd>Scroll</kbd>
         </span>
-        <span className="status-context">
-          {freeMode
-            ? 'Move pointer · X / Y / Z: axis · Enter / click: confirm · Esc / right-click: cancel'
-            : indexing
-              ? refineMode && refineMode !== 'building'
-                ? 'Preparing a dense mesh. Strokes, paint and handle drags wait. Single clicks still work.'
-                : 'Preparing a dense mesh · It can be clicked when this finishes'
-              : navigationMode
-                ? `${navigationMode === 'pan' ? 'Pan' : 'Orbit'} tool · Drag to navigate${cancel ? ` · ${cancel} to return` : ''}`
-                : pivotPicking
-                  ? `Click a model surface to set its pivot${[pivot, cancel].some(Boolean) ? ` · ${[pivot, cancel].filter(Boolean).join(' or ')} to cancel` : ''}`
-                  : surfacePainting
-                    ? `Drag to paint · Alt erases${smaller || larger ? ` · ${[smaller, larger].filter(Boolean).join(' / ')} brush size` : ''} · ${orbitHint} orbits`
-                    : refineMode
-                      ? `${refineSaid ?? refineHints(refineMode, smaller, larger)}${refineWork && !refineSaid ? ` ${refineLeaveHint}` : ''}`
-                      : warpStage === 'warp'
-                        ? warpAdd === 'line'
-                          ? `Drag on the surface to draw a line · Esc discards it · ${orbitHint} orbits`
-                          : warpAdd === 'area'
-                            ? `Drag to paint an area${smaller || larger ? ` · ${[smaller, larger].filter(Boolean).join(' / ')} brush size` : ''} · Esc discards it · ${orbitHint} orbits`
-                            : 'Click the surface to add a control point · Drag a handle to warp · Shift for fine adjustment'
-                        : warpStage
-                          ? `Paint the area to warp, or choose Whole part · Alt erases · ${orbitHint} orbits`
-                          : tool === 'align'
-                            ? `Pick source → target · ${orbitHint} orbits`
-                            : tool === 'pins'
-                              ? 'Place hard or soft pins on the surface · Move or rotate to adjust the part'
-                              : tool === 'anchors'
-                                ? 'Add surface anchors · Drag a target to fit · Shift for fine adjustment'
-                                : tool === 'joint'
-                                  ? 'Pick anchors to connect parts'
-                                  : ['translate', 'rotate', 'scale', 'transform'].includes(tool)
-                                    ? 'Hold Shift while dragging for 10× finer adjustment'
-                                    : 'Shift + click to select multiple'}
+        <span className="status-context" title={hint}>
+          {hint}
         </span>
       </div>
       <div className="local-save-status">
