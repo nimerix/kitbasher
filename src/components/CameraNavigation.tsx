@@ -3,7 +3,19 @@ import { useFrame, useThree } from '@react-three/fiber';
 import { OrbitControls } from '@react-three/drei';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { MOUSE, Quaternion, TOUCH, Vector3 } from 'three';
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Crosshair, Hand, Orbit, X } from 'lucide-react';
+import {
+  ArrowDown,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUp,
+  Crosshair,
+  Hand,
+  Orbit,
+  X,
+  LocateFixed,
+  MapPinPlus,
+  RotateCcw,
+} from 'lucide-react';
 import { activeBrush } from '../core/editor-brush';
 import { sceneBounds } from '../core/geometry';
 import { hasAlignmentView, partDisplay } from '../core/alignment-visibility';
@@ -332,7 +344,7 @@ export function CameraNavigation() {
     center: useShortcut('centerOrbit'),
     cancel: useShortcut('cancel'),
     pivot: useShortcut('pivot'),
-    hold: useShortcut('holdOrbit'),
+    orbitSelection: useShortcut('orbitSelection'),
   };
   const step = (direction: CameraDirection) =>
     window.dispatchEvent(
@@ -345,39 +357,17 @@ export function CameraNavigation() {
       className={`camera-navigation ${mode ? 'is-expanded' : ''}`}
       aria-label="Camera navigation"
     >
-      <div className="camera-navigation-heading">
-        <span>Camera</span>
-        {mode ? (
-          <IconButton
-            label={withShortcut('Exit camera tool', keys.cancel)}
-            onClick={() => useEditor.getState().setNavigationMode(null)}
-          >
-            <X size={12} />
-          </IconButton>
-        ) : null}
-      </div>
-      <div className="camera-mode-buttons">
-        <button
-          className={mode === 'orbit' ? 'active' : ''}
-          aria-label={withShortcut('Orbit tool', keys.orbit)}
-          aria-pressed={mode === 'orbit'}
-          onClick={() => useEditor.getState().setNavigationMode(mode === 'orbit' ? null : 'orbit')}
-        >
-          <Orbit size={15} />
-          Orbit{keys.orbit ? <kbd>{keys.orbit}</kbd> : null}
-        </button>
-        <button
-          className={mode === 'pan' ? 'active' : ''}
-          aria-label={withShortcut('Pan tool', keys.pan)}
-          aria-pressed={mode === 'pan'}
-          onClick={() => useEditor.getState().setNavigationMode(mode === 'pan' ? null : 'pan')}
-        >
-          <Hand size={14} />
-          Pan{keys.pan ? <kbd>{keys.pan}</kbd> : null}
-        </button>
-      </div>
       {mode ? (
-        <>
+        <div className="camera-flyout">
+          <div className="camera-navigation-heading">
+            <span>{mode === 'orbit' ? 'Orbit' : 'Pan'}</span>
+            <IconButton
+              label={withShortcut('Exit camera tool', keys.cancel)}
+              onClick={() => useEditor.getState().setNavigationMode(null)}
+            >
+              <X size={12} />
+            </IconButton>
+          </div>
           <div
             className="camera-direction-pad"
             role="group"
@@ -419,40 +409,54 @@ export function CameraNavigation() {
               {keys.cancel ? <kbd>{keys.cancel}</kbd> : null} Exit
             </span>
           </p>
-        </>
+        </div>
       ) : null}
-      <button
-        className={`camera-pivot-button ${pivotPicking ? 'active' : ''}`}
-        aria-pressed={pivotPicking}
+      <div className="camera-mode-buttons">
+        <button
+          className={mode === 'orbit' ? 'active' : ''}
+          title={withShortcut('Orbit tool', keys.orbit)}
+          aria-label={withShortcut('Orbit tool', keys.orbit)}
+          aria-pressed={mode === 'orbit'}
+          onClick={() => useEditor.getState().setNavigationMode(mode === 'orbit' ? null : 'orbit')}
+        >
+          <Orbit size={18} />
+        </button>
+        <button
+          className={mode === 'pan' ? 'active' : ''}
+          title={withShortcut('Pan tool', keys.pan)}
+          aria-label={withShortcut('Pan tool', keys.pan)}
+          aria-pressed={mode === 'pan'}
+          onClick={() => useEditor.getState().setNavigationMode(mode === 'pan' ? null : 'pan')}
+        >
+          <Hand size={17} />
+        </button>
+      </div>
+      <span className="tool-divider" />
+      <IconButton
+        label={withShortcut('Pick surface pivot', keys.pivot)}
+        active={pivotPicking}
         onClick={() => useEditor.getState().setPivotPicking(!pivotPicking)}
       >
-        <Crosshair size={13} /> Pick surface pivot {keys.pivot ? <kbd>{keys.pivot}</kbd> : null}
-      </button>
+        <MapPinPlus size={17} />
+      </IconButton>
       {customPivot ? (
-        <button
-          className="camera-reset-pivot"
+        <IconButton
+          label="Reset custom pivot"
           onClick={() => useEditor.getState().clearPartPivot(useEditor.getState().selected[0])}
         >
-          Reset custom pivot
-        </button>
+          <RotateCcw size={16} />
+        </IconButton>
       ) : null}
-      <p className="camera-gesture-hint">
-        Middle{keys.hold ? ` / ${keys.hold}` : ''} + drag: orbit · Right-drag: pan
-      </p>
-      <label className="orbit-selection-setting">
-        <span>Orbit selection</span>
-        <button
-          type="button"
-          role="switch"
-          aria-label="Orbit around selection by default"
-          aria-checked={orbitSelection}
-          className={`toggle ${orbitSelection ? 'on' : ''}`}
-          title="Orbit around selected parts while preserving pan. Shift + . toggles this preference."
-          onClick={() => useEditor.getState().setView({ orbitSelection: !orbitSelection })}
-        >
-          <span />
-        </button>
-      </label>
+      <button
+        className={`icon-button ${orbitSelection ? 'is-active' : ''}`}
+        role="switch"
+        aria-label="Orbit around selection by default"
+        aria-checked={orbitSelection}
+        title={withShortcut('Orbit around selection by default', keys.orbitSelection)}
+        onClick={() => useEditor.getState().setView({ orbitSelection: !orbitSelection })}
+      >
+        <LocateFixed size={18} />
+      </button>
     </section>
   );
 }

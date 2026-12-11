@@ -1,0 +1,366 @@
+.viewport {
+  --inset: 16px;
+  --floating: #20232a;
+  --floating-text: #d9dce4;
+  --dock-shadow: 0 2px 6px #13161a20, 0 6px 18px #13161a12, inset 0 0 0 1px #ffffff14;
+  container-type: inline-size;
+  background: #c9cfd8;
+}
+.dark-viewport {
+  background: #323643;
+}
+.viewport-top,
+.explode-control,
+.viewport-controls,
+.camera-navigation,
+.camera-flyout {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  border-radius: 10px;
+  padding: 4px;
+  background: var(--floating);
+  color: var(--floating-text);
+  box-shadow: var(--dock-shadow);
+}
+.viewport-top {
+  position: absolute;
+  top: var(--inset);
+  left: var(--inset);
+  z-index: 7;
+}
+.view-selector,
+.display-menu,
+.headset-menu {
+  position: relative;
+}
+.view-selector > button,
+.display-menu-button,
+.inspection-toggle,
+.headset-button,
+.explode-control button {
+  height: 30px;
+  padding-inline: 9px;
+  border-radius: 6px;
+  font-size: 11px;
+  font-weight: 510;
+  white-space: nowrap;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+.viewport-top > :not(:first-child) {
+  position: relative;
+}
+.viewport-top > :not(:first-child)::before {
+  content: '';
+  position: absolute;
+  left: -2px;
+  top: 7px;
+  height: 16px;
+  background: #454b55;
+  width: 1px;
+}
+.viewport-top button:hover:enabled,
+.explode-control button:hover:enabled,
+.view-menu button:focus-visible {
+  background: var(--hover);
+  color: white;
+}
+.viewport-top button.active,
+.viewport-top button[aria-expanded='true'],
+.explode-control button.active {
+  background: var(--selected);
+  color: var(--accent-text);
+}
+.display-sphere {
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 32% 26%, white, #bbc3d0 35%, #596270 75%, #24262c);
+  box-shadow: inset 0 0 0 1px #ffffff55;
+}
+.display-menu-dot {
+  color: var(--muted);
+}
+.view-menu {
+  position: absolute;
+  top: 40px;
+  left: -4px;
+  display: flex;
+  flex-direction: column;
+  min-width: 195px;
+  padding: 5px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  box-shadow: var(--shadow);
+}
+.view-menu button {
+  padding: 9px;
+  text-align: left;
+  border-radius: 5px;
+  display: flex;
+  justify-content: space-between;
+}
+.view-menu button:last-child {
+  margin-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.viewport-bottom {
+  position: absolute;
+  bottom: var(--inset);
+  left: var(--inset);
+  right: var(--inset);
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  pointer-events: none;
+  z-index: 3;
+}
+.explode-control,
+.viewport-controls {
+  pointer-events: auto;
+}
+.explode-control {
+  gap: 5px;
+  padding-right: 12px;
+  height: 40px;
+}
+.explode-amount {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.explode-control input {
+  width: clamp(60px, 10cqw, 125px);
+  height: 4px;
+  cursor: pointer;
+}
+.explode-amount > span {
+  font-size: 11px;
+  min-width: 35px;
+  color: #c2c7d1;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.viewport-controls .icon-button,
+.camera-navigation .icon-button,
+.camera-mode-buttons button {
+  color: #c8ced9;
+}
+.viewport-controls .icon-button.is-active,
+.camera-navigation .icon-button.is-active,
+.camera-mode-buttons .active {
+  color: var(--accent-text);
+  background: var(--selected);
+}
+.viewport-controls .icon-button:hover,
+.camera-navigation button:hover:enabled {
+  background: var(--hover);
+  color: white;
+}
+.viewport-controls .tool-divider {
+  height: 17px;
+  margin: 0 4px;
+}
+.camera-navigation {
+  position: absolute;
+  right: var(--inset);
+  top: 50%;
+  transform: translateY(-50%);
+  z-index: 4;
+  flex-direction: column;
+  gap: 3px;
+}
+.camera-mode-buttons {
+  display: grid;
+  gap: 3px;
+}
+.camera-mode-buttons button,
+.camera-navigation > .icon-button {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 6px;
+}
+.camera-navigation .tool-divider {
+  width: 22px;
+  height: 1px;
+  margin: 2px 0;
+}
+.camera-flyout {
+  position: absolute;
+  right: calc(100% + 8px);
+  display: block;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 160px;
+  padding: 8px;
+}
+.camera-navigation-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding-left: 7px;
+  font-weight: 600;
+}
+.camera-navigation-heading .icon-button {
+  width: 26px;
+  height: 26px;
+}
+.camera-tool-hint {
+  margin-bottom: 3px;
+}
+/* Short-lived menus overlap the dock. Keep the tools available beside persistent panels. */
+.workbench:has(.display-popover, .view-menu) .transform-tools {
+  z-index: auto;
+}
+@media (min-width: 761px) {
+  .viewport .inspection-panel,
+  .viewport .lighting-panel {
+    left: 72px;
+  }
+  @container (min-width: 790px) {
+    .viewport:has(.inspection-panel) .lighting-panel {
+      left: 344px;
+    }
+  }
+}
+@container (max-width: 650px) {
+  .viewport-top {
+    top: 12px;
+    left: 12px;
+  }
+  .viewport-top .display-menu {
+    position: static;
+  }
+  .viewport-top .display-menu::before {
+    display: none;
+  }
+  .display-popover {
+    left: 0;
+    width: min(295px, calc(100cqw - 24px));
+    top: 44px;
+  }
+  .display-menu-text,
+  .inspection-toggle > span,
+  .headset-button-text {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .viewport-bottom {
+    left: 12px;
+    right: 12px;
+    bottom: 12px;
+  }
+  .viewport-controls .tool-divider {
+    margin-inline: 2px;
+  }
+  .viewport-controls .icon-button {
+    width: 29px;
+  }
+  .explode-control {
+    padding-right: 8px;
+    gap: 2px;
+  }
+  .explode-control button {
+    padding-inline: 6px;
+  }
+}
+@container (max-width: 530px) {
+  .explode-control {
+    padding: 4px;
+    gap: 0;
+  }
+  .explode-amount {
+    position: absolute;
+    bottom: calc(100% + 7px);
+    left: 0;
+    background: var(--floating);
+    padding: 9px 12px;
+    box-shadow: var(--dock-shadow);
+    border-radius: 8px;
+  }
+  .explode-amount input {
+    width: 120px;
+  }
+  .explode-control:not(:focus-within) button:not(.active) + .explode-amount {
+    display: none;
+  }
+  .camera-navigation {
+    right: 10px;
+  }
+  .pick-prompt {
+    top: 110px;
+    bottom: auto;
+    padding: 8px;
+    min-width: 0;
+    width: max-content;
+    max-width: calc(100% - 28px);
+    flex-wrap: wrap;
+    justify-content: center;
+    white-space: normal;
+    text-align: center;
+    font-size: 11px;
+  }
+  .viewport-notices {
+    top: 108px;
+  }
+  .inspection-panel {
+    left: 12px;
+    top: 56px;
+    width: min(260px, calc(100% - 76px));
+    max-height: calc(100% - 168px);
+  }
+  .inspection-panel:has(~ .camera-navigation.is-expanded) {
+    max-height: 106px;
+  }
+  .viewport-top:has(.headset-menu) .view-selector > button > svg:first-child {
+    display: none;
+  }
+}
+@container (max-width: 405px) {
+  .explode-control button {
+    width: 32px;
+    justify-content: center;
+  }
+  .explode-control button span {
+    display: none;
+  }
+}
+@container (max-width: 350px) {
+  .viewport-top button {
+    padding-inline: 6px;
+  }
+  .view-selector > button > svg:first-child {
+    display: none;
+  }
+  .viewport-controls .icon-button {
+    width: 26px;
+  }
+}
+@media (max-height: 565px) {
+  .camera-direction-pad {
+    grid-template-rows: repeat(3, 24px);
+    margin: 5px 0;
+  }
+  .camera-direction-pad .icon-button {
+    height: 24px;
+  }
+  .camera-tool-hint {
+    display: none;
+  }
+  .camera-mode-buttons button,
+  .camera-navigation > .icon-button {
+    height: 28px;
+  }
+  .camera-navigation {
+    right: 9px;
+  }
+}

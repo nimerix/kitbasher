@@ -146,20 +146,21 @@ async function drawn(page: Page, id: string, local: number[]) {
       const ndc = mesh
         .localToWorld(root.camera.position.clone().fromArray(local))
         .project(root.camera);
-      root.gl.render(root.scene, root.camera);
       const gl = root.gl.getContext();
-      const pixel = new Uint8Array(4);
-      gl.readPixels(
-        Math.round(((ndc.x + 1) / 2) * gl.drawingBufferWidth),
-        Math.round(((ndc.y + 1) / 2) * gl.drawingBufferHeight),
-        1,
-        1,
-        gl.RGBA,
-        gl.UNSIGNED_BYTE,
-        pixel,
-      );
-      // The viewport background is #272a2f.
-      return Math.max(...[39, 42, 47].map((value, i) => Math.abs(pixel[i] - value))) > 25;
+      const x = Math.round(((ndc.x + 1) / 2) * gl.drawingBufferWidth);
+      const y = Math.round(((ndc.y + 1) / 2) * gl.drawingBufferHeight);
+      const readPixel = () => {
+        const pixel = new Uint8Array(4);
+        gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return pixel;
+      };
+      // Compare the same point in the studio gradient with and without the assembly.
+      const empty = new root.scene.constructor();
+      empty.background = root.scene.background;
+      root.gl.render(empty, root.camera);
+      const background = readPixel();
+      root.gl.render(root.scene, root.camera);
+      return readPixel().some((value, i) => i < 3 && Math.abs(value - background[i]) > 25);
     },
     { id, local },
   );

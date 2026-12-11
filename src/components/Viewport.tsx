@@ -18,7 +18,7 @@ import {
   Edges,
   GizmoHelper,
   GizmoViewcube,
-  Grid,
+  Outlines,
   Line,
   OrthographicCamera,
   PerspectiveCamera,
@@ -35,6 +35,10 @@ import {
   shouldDrawProxy,
 } from '../core/display-performance';
 import {
+  Box,
+  Boxes,
+  Moon,
+  Sun,
   ChevronDown,
   Focus,
   Grid2X2,
@@ -45,6 +49,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { StudioBackdrop, useDarkViewport } from './StudioBackdrop';
 import { pickRaycast, prepareForPicking } from '../core/bvh';
 import {
   partMatrix,
@@ -443,12 +448,12 @@ const PartMesh = memo(function PartMesh({
             transparent={inspecting || ghost}
             opacity={ghost ? 0.18 : inspecting ? (inspection.context ? 0.12 : 0) : 1}
             depthWrite={!inspecting && !ghost}
-            roughness={0.64}
-            metalness={0.2}
+            roughness={0.5}
+            metalness={0.16}
             vertexColors={vertexColors}
             wireframe={!inspecting && !ghost && wireframe}
             emissive={selected && !inspecting && !ghost ? '#c77c39' : '#000000'}
-            emissiveIntensity={selected && !ghost ? 0.12 : 0}
+            emissiveIntensity={selected && !ghost ? 0.035 : 0}
             // A constant, not slope-scaled, offset: a steep surface must still hide what it covers.
             polygonOffset={warping || refining}
             polygonOffsetUnits={warping || refining ? 1 : 0}
@@ -462,7 +467,7 @@ const PartMesh = memo(function PartMesh({
           !refinePreview &&
           tool !== 'sculpt' &&
           triangleCount(part.geometry) < proxyThreshold ? (
-            <Edges threshold={32} color="#e8aa6d" lineWidth={0.8} />
+            <Outlines thickness={1.6} angle={0} color="#ff862e" toneMapped={false} />
           ) : null}
         </mesh>
       </group>
@@ -866,7 +871,8 @@ function LightMarker({
               document.body.style.cursor = 'auto';
             }}
           >
-            <circleGeometry args={[12, 16]} />
+            {/* A single hit area avoids a gap along the circle fan's seam on rounded clicks. */}
+            <planeGeometry args={[24, 24]} />
             <meshBasicMaterial visible={false} />
           </mesh>
         </Billboard>
@@ -1086,7 +1092,9 @@ function AssemblyAnnotations() {
 function Scene({
   inspection,
   projection,
+  dark,
 }: {
+  dark: boolean;
   inspection: InspectionState;
   projection: ViewProjection;
 }) {
@@ -1108,8 +1116,7 @@ function Scene({
   const refineSession = useEditor((s) => s.tool === 'refine' && s.refine?.stage === 'ready');
   const isolated = useEditor((s) => s.isolated);
   const focused = hasAlignmentView(tool, operation);
-  const headset = useXR((s) => !!s.session),
-    passthrough = useXR((s) => s.passthrough);
+  const headset = useXR((s) => !!s.session);
   const nearby = useNearbySurfaces();
   const target = useMemo(
     () =>
@@ -1131,8 +1138,7 @@ function Scene({
   );
   return (
     <>
-      {/* A headset that shows the room draws the scene over it, so nothing may fill the view. */}
-      {passthrough ? null : <color attach="background" args={['#272a2f']} />}
+      <StudioBackdrop dark={dark} />
       <PerspectiveCamera
         makeDefault={view.projection === 'perspective'}
         position={[150, 125, 200]}
@@ -1149,21 +1155,6 @@ function Scene({
       />
       <CameraRig />
       <SceneLighting />
-      {view.grid ? (
-        <Grid
-          position={[0, -0.07, 0]}
-          args={[600, 600]}
-          cellSize={10}
-          sectionSize={50}
-          cellThickness={0.5}
-          sectionThickness={0.7}
-          cellColor="#42464c"
-          sectionColor="#575c61"
-          fadeDistance={450}
-          fadeStrength={1.5}
-          infiniteGrid
-        />
-      ) : null}
       {parts.map((part) => {
         const alignmentDisplay = alignmentPartDisplay(tool, operation, part.id);
         const outside = !!isolated && !isolated.includes(part.id);
@@ -1256,11 +1247,11 @@ function Scene({
           <ProjectionTracker projection={projection} />
           <GizmoHelper alignment="top-right" margin={[62, 66]}>
             <GizmoViewcube
-              font="12px sans-serif"
-              color="#373b41"
-              textColor="#c4c8ce"
-              hoverColor="#d29560"
-              strokeColor="#636970"
+              font="bold 21px Arial"
+              color="#343942"
+              textColor="#e6ebf3"
+              hoverColor="#ff9a46"
+              strokeColor="#e1e5ec"
               faces={['RIGHT', 'LEFT', 'TOP', 'BOTTOM', 'FRONT', 'BACK']}
             />
           </GizmoHelper>
@@ -1271,6 +1262,7 @@ function Scene({
 }
 
 export function Viewport() {
+  const [dark, toggleDark] = useDarkViewport();
   const freeTransform = useEditor((s) => !!s.freeTransform);
   const inspection = useInspection();
   const view = useEditor((s) => s.view),
@@ -1302,7 +1294,7 @@ export function Viewport() {
   const distance = measurement.length === 2 ? measureDistance() : null;
   return (
     <main
-      className={`viewport ${freeTransform ? 'is-free-transform' : navigationMode ? `is-camera-tool is-${navigationMode}` : pivotPicking || ['align', 'joint', 'measure'].includes(tool) ? 'is-picking' : ''}`}
+      className={`viewport ${dark ? 'dark-viewport' : ''} ${freeTransform ? 'is-free-transform' : navigationMode ? `is-camera-tool is-${navigationMode}` : pivotPicking || ['align', 'joint', 'measure'].includes(tool) ? 'is-picking' : ''}`}
       aria-label="3D assembly viewport"
       tabIndex={0}
       onPointerDownCapture={() => {
@@ -1316,7 +1308,7 @@ export function Viewport() {
             aria-expanded={viewMenu}
             onClick={() => setViewMenu(!viewMenu)}
           >
-            <span className="view-dot" />
+            <Box size={15} />
             {view.projection === 'perspective' ? 'Perspective' : 'Orthographic'}
             <ChevronDown size={12} />
           </button>
@@ -1347,8 +1339,8 @@ export function Viewport() {
             </div>
           ) : null}
         </div>
-        <InspectionToggle inspection={inspection} />
         <DisplayMenu />
+        <InspectionToggle inspection={inspection} />
         <HeadsetButton />
       </div>
       <ViewportBoundary>
@@ -1386,18 +1378,13 @@ export function Viewport() {
               else if (state.warp.selectedPoints.length) state.selectWarpPoints([]);
             }}
           >
-            <Scene inspection={inspection} projection={projection} />
+            <Scene inspection={inspection} projection={projection} dark={dark} />
           </Canvas>
         </Suspense>
       </ViewportBoundary>
       <AnnotationLayer projection={projection} />
       <FreeTransformPrompt />
       <InspectionControls inspection={inspection} />
-      <div className="canvas-label" hidden={view.inspection.enabled}>
-        <span className="canvas-label-line" />
-        <span>ASSEMBLY SPACE</span>
-        <span className="canvas-label-units">mm</span>
-      </div>
       {pivotPicking ? (
         <div className="pick-prompt">
           <span>Click a spot on a model to set its pivot</span>
@@ -1422,7 +1409,7 @@ export function Viewport() {
             {op.pending
               ? 'Pick the matching target surface'
               : picked && op.mode !== 'multi'
-                ? 'Pair ready — apply in the inspector'
+                ? 'Pair ready. Apply in the inspector.'
                 : op.mode === 'multi'
                   ? `Pick the source for pair ${picked + 1}`
                   : 'Pick a surface on the moving part'}
@@ -1461,18 +1448,45 @@ export function Viewport() {
       <CameraNavigation />
       <LightingPanel projection={projection} />
       <div className="viewport-bottom">
-        <div className="canvas-selection">
-          <span className="selection-dot" />
-          {selected.length === 1
-            ? parts.find((p) => p.id === selected[0])?.name
-            : selected.length
-              ? `${selected.length} parts selected`
-              : 'No selection'}
-          <span className="canvas-selection-detail">
-            {selected.length ? 'Selected' : 'Click a part to select'}
-          </span>
+        <div className="explode-control">
+          <button
+            aria-pressed={view.explode > 0}
+            aria-label="Explode assembly"
+            className={view.explode ? 'active' : ''}
+            disabled={view.inspection.enabled}
+            title={
+              view.inspection.enabled
+                ? 'Close interference view to explode the assembly'
+                : 'Explode assembly'
+            }
+            onClick={() => useEditor.getState().setView({ explode: view.explode ? 0 : 40 })}
+          >
+            <Boxes size={16} />
+            <span>Explode</span>
+          </button>
+          <div className="explode-amount">
+            <input
+              aria-label="Exploded view amount"
+              title={
+                view.inspection.enabled
+                  ? 'Close interference view to explode the assembly'
+                  : 'Explode assembly'
+              }
+              disabled={view.inspection.enabled}
+              type="range"
+              min={0}
+              max={100}
+              value={view.explode}
+              onChange={(e) => useEditor.getState().setView({ explode: Number(e.target.value) })}
+            />
+            <span>{view.explode}%</span>
+          </div>
         </div>
         <div className="viewport-controls">
+          <IconButton label="Dark viewport" active={dark} onClick={toggleDark}>
+            {dark ? <Moon size={17} /> : <Sun size={17} />}
+          </IconButton>
+          <span className="tool-divider" />
           <IconButton
             label="Toggle grid"
             active={view.grid}

@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { Box, Import, LoaderCircle } from 'lucide-react';
+import { Import, LoaderCircle } from 'lucide-react';
 import { activeBrush } from './core/editor-brush';
 import { useEditor } from './core/store';
 import { driveAutosave } from './core/drive-sync';
@@ -44,7 +44,6 @@ export default function App() {
   const fileInput = useRef<HTMLInputElement>(null),
     dragDepth = useRef(0);
   const tool = useEditor((s) => s.tool),
-    view = useEditor((s) => s.view),
     modal = useEditor((s) => s.modal);
   const openScene = useCallback(() => fileInput.current?.click(), []);
   const searchParts = useCallback(() => {
@@ -269,36 +268,6 @@ export default function App() {
           >
             <Viewport />
           </Suspense>
-          <div className="explode-control">
-            <button
-              className={view.explode ? 'active' : ''}
-              disabled={view.inspection.enabled}
-              title={
-                view.inspection.enabled
-                  ? 'Close interference view to explode the assembly'
-                  : 'Explode assembly'
-              }
-              onClick={() => useEditor.getState().setView({ explode: view.explode ? 0 : 40 })}
-            >
-              <Box size={13} />
-              <span>Explode</span>
-            </button>
-            <input
-              aria-label="Exploded view amount"
-              title={
-                view.inspection.enabled
-                  ? 'Close interference view to explode the assembly'
-                  : 'Explode assembly'
-              }
-              disabled={view.inspection.enabled}
-              type="range"
-              min={0}
-              max={100}
-              value={view.explode}
-              onChange={(e) => useEditor.getState().setView({ explode: Number(e.target.value) })}
-            />
-            <span>{view.explode}%</span>
-          </div>
         </div>
         <Inspector onClose={() => setRight(false)} />
         <PreferencesPanel />
