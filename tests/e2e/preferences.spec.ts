@@ -103,6 +103,9 @@ test('the preferences panel opens from the status bar and keeps the viewport usa
     'aria-selected',
     'true',
   );
+  // The live camera controls belong to the canvas, clear of the settings panel.
+  await page.getByRole('button', { name: /^Orbit tool/ }).click({ trial: true });
+  await page.getByTitle('Frame all', { exact: false }).click({ trial: true });
   // The panel is not modal: scrolling the viewport still zooms while it is open.
   const before = await cameraDistance(page);
   await wheel(page, -100);
