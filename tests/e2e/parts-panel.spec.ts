@@ -119,3 +119,13 @@ test('groups parts, selects and hides them together, and ungroups them', async (
   await page.keyboard.press('ControlOrMeta+z');
   await expect(page.locator('.group-row')).toContainText('Upper body');
 });
+
+test('a hidden selected part and its outline let clicks reach the canvas', async ({ page }) => {
+  const head = row(page, 'Optics & head');
+  await head.click();
+  const point = await screenPoint(page, 'head');
+  await page.getByRole('button', { name: 'Hide Optics & head', exact: true }).click();
+  await expect(head).toHaveAttribute('aria-pressed', 'true');
+  await page.mouse.click(point.x, point.y);
+  await expect(head).toHaveAttribute('aria-pressed', 'false');
+});
