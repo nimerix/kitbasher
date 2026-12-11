@@ -250,6 +250,8 @@ test('keyboard-focused buttons activate with Space and Enter', async ({ page }) 
   await page.keyboard.press('a');
   await page.getByRole('combobox', { name: 'Target part or plane', exact: true }).focus();
   await page.keyboard.press('Tab');
+  await expect(page.getByRole('combobox', { name: 'Alignment view' })).toBeFocused();
+  await page.keyboard.press('Tab');
   await expect(page.getByRole('button', { name: 'Reset', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.locator('.toast-error')).toHaveCount(0);
