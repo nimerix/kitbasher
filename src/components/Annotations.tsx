@@ -298,9 +298,10 @@ export function AnnotationLayer({ projection }: { projection: ViewProjection }) 
     const obstacles: CalloutBounds[] = [{ left: width - 120, right: width, top: 0, bottom: 126 }];
     const layerRect = root.current?.getBoundingClientRect();
     if (layerRect) {
-      root.current?.parentElement
+      root.current
+        ?.closest('.workbench')
         ?.querySelectorAll<HTMLElement>(
-          '.viewport-top, .canvas-label, .viewport-controls, .camera-navigation, .explode-control, .pick-prompt',
+          '.viewport-top, .transform-tools, .viewport-controls, .camera-navigation, .camera-flyout, .explode-control, .pick-prompt',
         )
         .forEach((element) => {
           const rect = element.getBoundingClientRect();
@@ -384,7 +385,20 @@ export function AnnotationLayer({ projection }: { projection: ViewProjection }) 
       offsets.current,
       obstacles,
     );
-    visible.forEach((item, i) => offsets.current.set(item.annotation.id, placed[i].offset));
+    visible.forEach((item, i) => {
+      const id = item.annotation.id;
+      // Routing around a fixed dock during a pan is temporary. Keep the preferred
+      // side while the point is close enough for the controls to affect its label.
+      const reach = item.width + item.height + markers.leader + 32;
+      const nearControls = obstacles.some(
+        (box) =>
+          item.x >= box.left - reach &&
+          item.x <= box.right + reach &&
+          item.y >= box.top - reach &&
+          item.y <= box.bottom + reach,
+      );
+      if (!nearControls || !offsets.current.has(id)) offsets.current.set(id, placed[i].offset);
+    });
     labelled.forEach((item) => {
       if (!onScreen(item)) {
         place(item.nodes.label, 0, 0, false);

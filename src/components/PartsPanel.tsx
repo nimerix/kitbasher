@@ -111,15 +111,19 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
         >
           <span className="tree-branch" />
           <PartPreview part={part} mode={view.partColors} distinct={distinct.get(part.id)} />
-          <span
-            className={`part-swatch ${!part.displayColor && view.partColors !== 'distinct' && triangleCount(part.geometry) <= previewLimit ? 'material-swatch' : ''}`}
-            aria-hidden="true"
-            style={{
-              background: swatchBackground(
-                swatchColors(part, view.partColors, distinct.get(part.id)),
-              ),
-            }}
-          />
+          {part.displayColor ||
+          view.partColors === 'distinct' ||
+          triangleCount(part.geometry) > previewLimit ? (
+            <span
+              className="part-swatch"
+              aria-hidden="true"
+              style={{
+                background: swatchBackground(
+                  swatchColors(part, view.partColors, distinct.get(part.id)),
+                ),
+              }}
+            />
+          ) : null}
           <span>{part.name}</span>
           {scene.joints.some((j) => j.childId === part.id) ? (
             <Link2 className="part-joint-icon" size={11} />
