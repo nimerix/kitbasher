@@ -191,6 +191,11 @@ test('guides a straight edge, accepts it and applies it', async ({ page }) => {
   await clickSurface(page, crest(-3));
   await clickSurface(page, crest(3));
   await expect(page.getByText('0 accepted · 1 proposed')).toBeVisible();
+  // On this rippled scan a pixel's difference can put an automatic fade inside the
+  // measured span. Hold both ends so the entire span should be straight.
+  await page.getByLabel('Start of the guide').selectOption('hold');
+  await page.getByLabel('End of the guide').selectOption('hold');
+  await expect.poll(() => solvedEnds(page)).toEqual(['hold', 'hold']);
   await page.getByRole('button', { name: 'Accept' }).click();
   await expect(page.getByText('1 accepted · 0 proposed')).toBeVisible();
   const past = await inStore(page, (s) => s.past.length);
