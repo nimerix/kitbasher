@@ -10,6 +10,7 @@ import { EditorContextMenu } from './components/EditorContextMenu';
 import { readSceneFile } from './core/scene-file';
 import { useKeyboard, useLiveSession, useRecovery } from './hooks/useWorkbench';
 import { PreferencesPanel } from './components/PreferencesPanel';
+import { PanelDivider } from './components/PanelDivider';
 import { PartsPanel } from './components/PartsPanel';
 import { Inspector } from './components/Inspector';
 import { Dialogs, ReplaceSceneDialog } from './components/Dialogs';
@@ -257,6 +258,7 @@ export default function App() {
       />
       <div className="workspace">
         <PartsPanel onClose={() => setLeft(false)} />
+        <PanelDivider side="left" />
         <div className="canvas-area">
           <Suspense
             fallback={
@@ -269,6 +271,7 @@ export default function App() {
             <Viewport />
           </Suspense>
         </div>
+        <PanelDivider side="right" />
         <Inspector onClose={() => setRight(false)} />
         <PreferencesPanel />
       </div>

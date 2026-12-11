@@ -26,8 +26,6 @@
   --selected: #ff88351c;
   --mint: #74d6af;
   --shadow: 0 10px 36px #08090d40, 0 2px 6px #08090d1a;
-  --left: clamp(254px, 19vw, 314px);
-  --right: clamp(292px, 22vw, 354px);
   color-scheme: dark;
 }
 * {

@@ -93,7 +93,7 @@ async function wheel(page: Page, deltaY: number) {
   await page.mouse.wheel(0, deltaY);
 }
 
-test('the preferences panel opens from the header and keeps the viewport usable', async ({
+test('the preferences panel opens from the status bar and keeps the viewport usable', async ({
   page,
 }) => {
   await page.getByRole('button', { name: /^Preferences \(/ }).click();
@@ -399,7 +399,8 @@ test('callouts keep a fixed screen size, short connectors, and stable offsets wh
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.setViewportSize({ width: 1000, height: 800 });
   await expect(label).toBeVisible();
-  await checkLeader();
+  // The responsive panel switch and the WebGL camera resize can span separate frames.
+  await expect(checkLeader).toPass({ timeout: 3000 });
 
   await page.keyboard.press('ControlOrMeta+,');
   await page.getByRole('tab', { name: 'Markers' }).click();

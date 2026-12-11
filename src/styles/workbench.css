@@ -855,3 +855,42 @@
     height: clamp(23px, 6vh, 34px);
   }
 }
+
+.panel-divider {
+  display: none;
+}
+@media (min-width: 1022px) {
+  .show-parts .divider-left,
+  .show-inspector .divider-right {
+    display: block;
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 8px;
+    cursor: col-resize;
+    touch-action: none;
+    user-select: none;
+    z-index: 16;
+  }
+  .divider-left {
+    left: calc(var(--left) - 2px);
+  }
+  .divider-right {
+    right: calc(var(--right) - 2px);
+  }
+  .panel-divider::after {
+    content: '';
+    position: absolute;
+    inset-block: 0;
+    width: 2px;
+  }
+  .divider-right::after {
+    right: 0;
+  }
+  .panel-divider:is(:hover, :focus-visible, :active)::after {
+    background: var(--accent);
+  }
+  .panel-divider:focus-visible {
+    outline: none;
+  }
+}

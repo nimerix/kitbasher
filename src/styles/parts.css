@@ -203,9 +203,6 @@
   border-radius: 50%;
   box-shadow: 0 0 0 1px #ffffff36;
 }
-.material-swatch {
-  display: none;
-}
 .part-select > svg {
   color: var(--muted);
   width: 14px;
