@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Import, LoaderCircle } from 'lucide-react';
 import { activeBrush } from './core/editor-brush';
+import { usePreferences } from './core/preferences';
 import { useEditor } from './core/store';
 import { driveAutosave } from './core/drive-sync';
 import { GoogleDriveDialog } from './components/GoogleDrive';
@@ -36,11 +37,15 @@ function BusyOverlay() {
 }
 
 export default function App() {
-  const [left, setLeft] = useState(() => window.innerWidth > 760),
+  const preferences = usePreferences((state) => !!state.panel);
+  const [wide, setWide] = useState(() => window.innerWidth > 1020),
+    [left, setLeft] = useState(() => window.innerWidth > 760),
     [right, setRight] = useState(() => window.innerWidth > 1020),
     [dragging, setDragging] = useState(false),
     [importFiles, setImportFiles] = useState<File[]>([]),
     [pendingScene, setPendingScene] = useState<{ scene: SceneDocument; id: number } | null>(null);
+  const showParts = left && (wide || !preferences);
+  const showInspector = right && !preferences;
   const openRequestId = useRef(0);
   const fileInput = useRef<HTMLInputElement>(null),
     dragDepth = useRef(0);
@@ -48,7 +53,10 @@ export default function App() {
     modal = useEditor((s) => s.modal);
   const openScene = useCallback(() => fileInput.current?.click(), []);
   const searchParts = useCallback(() => {
-    if (window.innerWidth <= 1020) setRight(false);
+    if (window.innerWidth <= 1020) {
+      usePreferences.getState().closePanel();
+      setRight(false);
+    }
     setLeft(true);
     requestAnimationFrame(() => {
       document.querySelector<HTMLButtonElement>('.panel-tabs button')?.click();
@@ -108,6 +116,7 @@ export default function App() {
   }, []);
   useEffect(() => {
     if (['align', 'joint', 'anchors', 'pins', 'warp', 'refine', 'sculpt'].includes(tool)) {
+      usePreferences.getState().closePanel();
       if (window.innerWidth <= 1020) setLeft(false);
       setRight(true);
     }
@@ -120,6 +129,7 @@ export default function App() {
     const narrow = window.matchMedia('(max-width: 760px)');
     const tablet = window.matchMedia('(max-width: 1020px)');
     const layout = () => {
+      setWide(!tablet.matches);
       setLeft(!narrow.matches);
       setRight(!tablet.matches);
     };
@@ -152,7 +162,7 @@ export default function App() {
   };
   return (
     <div
-      className={`workbench ${left ? 'show-parts' : ''} ${right ? 'show-inspector' : ''}`}
+      className={`workbench ${showParts ? 'show-parts' : ''} ${showInspector ? 'show-inspector' : ''}`}
       onPointerDownCapture={(event) => {
         contextGesture.current = {
           x: event.clientX,
@@ -245,15 +255,19 @@ export default function App() {
       />
       <Header openScene={openScene} />
       <Toolbar
-        left={left}
-        right={right}
+        left={showParts}
+        right={showInspector}
         toggleLeft={() => {
-          setLeft(!left);
-          if (window.innerWidth <= 1020) setRight(false);
+          setLeft(!showParts);
+          if (!wide) {
+            usePreferences.getState().closePanel();
+            setRight(false);
+          }
         }}
         toggleRight={() => {
-          setRight(!right);
-          if (window.innerWidth <= 1020) setLeft(false);
+          usePreferences.getState().closePanel();
+          setRight(!showInspector);
+          if (!wide) setLeft(false);
         }}
       />
       <div className="workspace">

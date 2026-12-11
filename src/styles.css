@@ -3606,10 +3606,8 @@ optgroup {
 
 /* Preferences: a side panel that leaves the viewport usable, so changes can be tried live. */
 .preferences-panel {
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 0;
+  position: relative;
+  flex-shrink: 0;
   z-index: 25;
   width: 348px;
   max-width: 100%;
@@ -3617,7 +3615,6 @@ optgroup {
   flex-direction: column;
   background: var(--panel);
   border-left: 1px solid var(--border);
-  box-shadow: -18px 0 40px #0006;
   animation: preferences-in 0.16s ease-out;
 }
 @keyframes preferences-in {
@@ -4004,6 +4001,8 @@ optgroup {
 }
 @media (max-width: 760px) {
   .preferences-panel {
+    position: absolute;
+    inset: 0;
     width: 100%;
   }
 }
