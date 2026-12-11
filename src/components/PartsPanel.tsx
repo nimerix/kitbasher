@@ -1,19 +1,17 @@
-import { Fragment, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import {
-  ArrowDownToLine,
-  Box,
+  Upload,
   Boxes,
   ChevronDown,
   ChevronRight,
   CircleDot,
   Eye,
   EyeOff,
-  FolderOpen,
   Group,
   Link2,
   LockKeyhole,
-  Plus,
+  ListFilter,
   ScanEye,
   Search,
   Trash2,
@@ -27,6 +25,8 @@ import { partTree, selectionRange, treeOrder } from '../core/part-tree';
 import type { PartTreeEntry } from '../core/part-tree';
 import type { Part } from '../core/types';
 import { distinctColors, swatchBackground, swatchColors } from '../core/appearance';
+import { PartPreview, previewLimit } from './PartPreview';
+import { useShortcut } from '../core/preferences';
 import { IconButton } from './ui';
 import { ConstraintList } from './ConstraintList';
 
@@ -41,7 +41,35 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
   const [tab, setTab] = useState<'parts' | 'joints' | 'constraints'>('parts'),
     [query, setQuery] = useState(''),
     [expanded, setExpanded] = useState(true);
-  const tree = useMemo(() => partTree(scene, query), [scene, query]);
+  const [filter, setFilter] = useState('all');
+  const searchKey = useShortcut('search');
+  const search = useRef<HTMLInputElement>(null);
+  const treeContainer = useRef<HTMLDivElement>(null);
+  const tree = useMemo(() => {
+    const entries = partTree(scene, query);
+    if (filter === 'all') return entries;
+    const matches = (part: Part) =>
+      filter === 'locked' ? part.locked : filter === 'hidden' ? !part.visible : part.visible;
+    return entries.flatMap<PartTreeEntry>((entry) => {
+      if (entry.kind === 'part') return matches(entry.part) ? [entry] : [];
+      const shown = entry.shown.filter(matches);
+      return shown.length ? [{ ...entry, shown }] : [];
+    });
+  }, [scene, query, filter]);
+  const matchingJoints = scene.joints.filter((joint) =>
+    joint.name.toLowerCase().includes(query.toLowerCase()),
+  );
+  const clearSearch = () => {
+    setQuery('');
+    search.current?.focus();
+  };
+  useEffect(() => {
+    if (tab === 'parts' && selected.length === 1) {
+      treeContainer.current
+        ?.querySelector('.part-row.selected:not(.group-row)')
+        ?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [selected, tab]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set()),
     [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
@@ -76,15 +104,15 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
       >
         <button
           className="part-select"
-          aria-haspopup="menu"
+          aria-pressed={selected.includes(part.id)}
           onClick={(e) => choose(e, [part.id])}
           onDoubleClick={() => useEditor.getState().focus()}
           title={part.name}
         >
           <span className="tree-branch" />
-          <Box size={14} />
+          <PartPreview part={part} mode={view.partColors} distinct={distinct.get(part.id)} />
           <span
-            className="part-swatch"
+            className={`part-swatch ${!part.displayColor && view.partColors !== 'distinct' && triangleCount(part.geometry) <= previewLimit ? 'material-swatch' : ''}`}
             aria-hidden="true"
             style={{
               background: swatchBackground(
@@ -114,7 +142,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
               patchParts(selectedRow ? selected : [part.id], { visible: !part.visible })
             }
           >
-            {part.visible ? <Eye size={12} /> : <EyeOff size={12} />}
+            {part.visible ? <Eye size={14} /> : <EyeOff size={14} />}
           </button>
           <button
             title={part.locked ? 'Unlock part' : 'Lock part'}
@@ -122,7 +150,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
             className={part.locked ? 'always-visible' : ''}
             onClick={() => patchParts([part.id], { locked: !part.locked })}
           >
-            {part.locked ? <LockKeyhole size={12} /> : <UnlockKeyhole size={12} />}
+            {part.locked ? <LockKeyhole size={13} /> : <UnlockKeyhole size={13} />}
           </button>
         </div>
       </div>
@@ -180,7 +208,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
         ) : (
           <button
             className="part-select"
-            aria-haspopup="menu"
+            aria-pressed={whole}
             onClick={(e) => choose(e, ids)}
             onDoubleClick={() => setRenaming(group.id)}
             title={`${group.name} · double-click to rename`}
@@ -196,7 +224,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
             aria-label={`${visible ? 'Hide' : 'Show'} ${group.name}${others ? ` and ${others} more selected` : ''}`}
             onClick={() => patchParts(others ? selected : ids, { visible: !visible })}
           >
-            {visible ? <Eye size={12} /> : <EyeOff size={12} />}
+            {visible ? <Eye size={14} /> : <EyeOff size={14} />}
           </button>
         </div>
       </div>
@@ -205,18 +233,22 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
   return (
     <aside className="parts-panel" aria-label="Scene parts">
       <div className="panel-tabs">
-        <button className={tab === 'parts' ? 'active' : ''} onClick={() => setTab('parts')}>
-          Parts <span>{scene.parts.length}</span>
-        </button>
-        <button className={tab === 'joints' ? 'active' : ''} onClick={() => setTab('joints')}>
-          Joints <span>{scene.joints.length}</span>
-        </button>
-        <button
-          className={tab === 'constraints' ? 'active' : ''}
-          onClick={() => setTab('constraints')}
-        >
-          Constraints <span>{scene.constraints?.length ?? 0}</span>
-        </button>
+        {(['parts', 'joints', 'constraints'] as const).map((id) => (
+          <button
+            key={id}
+            className={tab === id ? 'active' : ''}
+            aria-pressed={tab === id}
+            onClick={() => {
+              if (tab !== id) {
+                setTab(id);
+                setQuery('');
+              }
+            }}
+          >
+            {id === 'parts' ? 'Parts' : id === 'joints' ? 'Joints' : 'Constraints'}
+            <span>{scene[id]?.length ?? 0}</span>
+          </button>
+        ))}
         <IconButton
           label="Close parts panel"
           className="mobile-panel-close icon-button"
@@ -226,38 +258,73 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
         </IconButton>
       </div>
       <div className="parts-search">
-        <Search size={14} />
-        <input
-          aria-label="Search parts"
-          placeholder={
-            tab === 'parts'
-              ? 'Find a part…'
-              : tab === 'joints'
-                ? 'Find a joint…'
-                : 'Find a constraint…'
-          }
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <kbd>⌕</kbd>
+        <div>
+          <Search size={15} />
+          <input
+            ref={search}
+            aria-label="Search parts"
+            placeholder={`Search ${tab}`}
+            value={query}
+            onKeyDown={(event) => {
+              if (event.key === 'Escape') clearSearch();
+              if (event.key === 'Enter' && tab === 'parts') {
+                const first = treeOrder(tree)[0];
+                if (first) {
+                  select(first);
+                  search.current?.select();
+                }
+              }
+            }}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setExpanded(true);
+              setCollapsed(new Set());
+            }}
+          />
+          {query ? (
+            <IconButton label="Clear search" onClick={clearSearch}>
+              <X size={14} />
+            </IconButton>
+          ) : searchKey ? (
+            <kbd>{searchKey}</kbd>
+          ) : null}
+        </div>
+        {tab === 'parts' ? (
+          <label className={`part-filter ${filter === 'all' ? '' : 'active'}`} title="Filter parts">
+            <ListFilter size={17} />
+            <select
+              aria-label="Filter parts"
+              value={filter}
+              onChange={(event) => {
+                setFilter(event.target.value);
+                setExpanded(true);
+                setCollapsed(new Set());
+              }}
+            >
+              <option value="all">All parts</option>
+              <option value="visible">Visible</option>
+              <option value="hidden">Hidden</option>
+              <option value="locked">Locked</option>
+            </select>
+          </label>
+        ) : null}
       </div>
-      <div className="collection-heading">
-        <span>SCENE COLLECTION</span>
-        <IconButton
-          label="Add parts to scene"
-          onClick={() => useEditor.getState().setModal('import')}
-        >
-          <Plus size={15} />
-        </IconButton>
-      </div>
-      <div className="part-tree">
+      {filter !== 'all' && tab === 'parts' ? (
+        <button className="filter-clear" onClick={() => setFilter('all')}>
+          {filter} parts <X size={12} />
+        </button>
+      ) : null}
+      <div className="part-tree" ref={treeContainer}>
         {tab === 'parts' ? (
           <>
-            <button className="tree-folder" onClick={() => setExpanded(!expanded)}>
+            <button
+              className="tree-folder"
+              aria-expanded={expanded}
+              onClick={() => setExpanded(!expanded)}
+            >
               {expanded ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
-              <FolderOpen size={15} />
+              <Boxes size={16} />
               <span>{scene.name}</span>
-              <span className="tree-count">{scene.parts.length}</span>
             </button>
             {expanded
               ? tree.map((entry) =>
@@ -283,32 +350,33 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
           <ConstraintList query={query} />
         ) : (
           <div className="joint-list">
-            {scene.joints
-              .filter((j) => j.name.toLowerCase().includes(query.toLowerCase()))
-              .map((joint) => (
-                <div
-                  className={`joint-tree-row ${selected.includes(joint.childId) ? 'active' : ''}`}
-                  key={joint.id}
+            {matchingJoints.map((joint) => (
+              <div
+                className={`joint-tree-row ${selected.includes(joint.childId) ? 'active' : ''}`}
+                key={joint.id}
+              >
+                <button onClick={() => select(joint.childId)}>
+                  <CircleDot size={16} />
+                  <span>
+                    <strong>{joint.name}</strong>
+                    <small>
+                      {scene.parts.find((p) => p.id === joint.parentId)?.name} →{' '}
+                      {scene.parts.find((p) => p.id === joint.childId)?.name}
+                      {joint.keepConnected === false ? ' · paused' : ''}
+                    </small>
+                  </span>
+                </button>
+                <IconButton
+                  label={`Remove ${joint.name}`}
+                  onClick={() => useEditor.getState().removeJoint(joint.id)}
                 >
-                  <button onClick={() => select(joint.childId)}>
-                    <CircleDot size={16} />
-                    <span>
-                      <strong>{joint.name}</strong>
-                      <small>
-                        {scene.parts.find((p) => p.id === joint.parentId)?.name} →{' '}
-                        {scene.parts.find((p) => p.id === joint.childId)?.name}
-                        {joint.keepConnected === false ? ' · paused' : ''}
-                      </small>
-                    </span>
-                  </button>
-                  <IconButton
-                    label={`Remove ${joint.name}`}
-                    onClick={() => useEditor.getState().removeJoint(joint.id)}
-                  >
-                    <Trash2 size={13} />
-                  </IconButton>
-                </div>
-              ))}
+                  <Trash2 size={13} />
+                </IconButton>
+              </div>
+            ))}
+            {scene.joints.length && !matchingJoints.length ? (
+              <div className="panel-empty">No matching joints</div>
+            ) : null}
             {!scene.joints.length ? (
               <div className="panel-empty">
                 <Link2 size={23} />
@@ -325,45 +393,39 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
           </div>
         )}
       </div>
-      <div className="reference-planes">
-        <div className="collection-heading">
-          <span>REFERENCE PLANES</span>
-          <span className="tiny-count">3</span>
+      <details className="reference-planes" open>
+        <summary>
+          <ChevronDown size={14} />
+          Reference planes
+        </summary>
+        <div className="plane-buttons">
+          {referencePlanes.map((plane, i) => (
+            <button
+              title={plane.name}
+              aria-label={plane.name}
+              aria-pressed={view.planes.includes(plane.id)}
+              key={plane.id}
+              className={`plane-row ${view.planes.includes(plane.id) ? 'active' : ''}`}
+              onClick={() =>
+                setView({
+                  planes: view.planes.includes(plane.id)
+                    ? view.planes.filter((id) => id !== plane.id)
+                    : [...view.planes, plane.id],
+                })
+              }
+            >
+              <span className={`plane-symbol plane-${i}`} />
+              <span>{plane.name.split(' · ')[1]}</span>
+            </button>
+          ))}
         </div>
-        {referencePlanes.map((plane, i) => (
-          <button
-            key={plane.id}
-            className={`plane-row ${view.planes.includes(plane.id) ? 'active' : ''}`}
-            onClick={() =>
-              setView({
-                planes: view.planes.includes(plane.id)
-                  ? view.planes.filter((id) => id !== plane.id)
-                  : [...view.planes, plane.id],
-              })
-            }
-          >
-            <span className={`plane-symbol plane-${i}`} />
-            <span>{plane.name}</span>
-            {view.planes.includes(plane.id) ? <Eye size={13} /> : <EyeOff size={13} />}
-          </button>
-        ))}
-      </div>
-      <div
-        className="import-zone"
-        role="button"
-        tabIndex={0}
-        onClick={() => useEditor.getState().setModal('import')}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' || e.key === ' ') useEditor.getState().setModal('import');
-        }}
-      >
-        <div className="import-zone-icon">
-          <ArrowDownToLine size={18} />
-        </div>
-        <strong>Bring your parts together</strong>
-        <p>Drop 3D files anywhere to import</p>
-        <span>STL · OBJ · GLB · 3MF</span>
-      </div>
+      </details>
+      <button className="import-zone" onClick={() => useEditor.getState().setModal('import')}>
+        <Upload size={18} />
+        <span>
+          Import models<small>Drop files here or browse</small>
+        </span>
+      </button>
       <div className="scene-summary">
         <Boxes size={13} />
         <span>{scene.parts.length} parts</span>

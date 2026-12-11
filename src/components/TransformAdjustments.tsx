@@ -79,31 +79,27 @@ export function TransformAdjustments() {
   const step = rotating ? view.rotationSnapStep : view.snapStep;
   return (
     <div className="transform-adjustments">
-      <div
-        className={points ? 'transform-mode-buttons with-scale' : 'transform-mode-buttons'}
-        role="group"
-        aria-label="Transform tool"
-      >
-        {(
-          [
-            ['transform', 'Transform', Move, transformKey],
-            ['translate', 'Move', Move3D, moveKey],
-            ['rotate', 'Rotate', Rotate3D, rotateKey],
-            // The toolbar's Scale would leave the warp, so points choose it here.
-            ...(points ? ([['scale', 'Scale', Scaling, scaleKey]] as const) : []),
-          ] as const
-        ).map(([mode, label, Icon, key]) => (
-          <button
-            key={mode}
-            data-combined={mode === 'transform' ? true : undefined}
-            aria-pressed={tool === mode}
-            title={withShortcut(label, key)}
-            onClick={() => chooseTransformTool(mode)}
-          >
-            <Icon size={15} aria-hidden="true" /> {label} {key ? <kbd>{key}</kbd> : null}
-          </button>
-        ))}
-      </div>
+      {points ? (
+        <div className="transform-mode-buttons" role="group" aria-label="Transform tool">
+          {(
+            [
+              ['transform', 'Transform', Move, transformKey],
+              ['translate', 'Move', Move3D, moveKey],
+              ['rotate', 'Rotate', Rotate3D, rotateKey],
+              ['scale', 'Scale', Scaling, scaleKey],
+            ] as const
+          ).map(([mode, label, Icon, key]) => (
+            <button
+              key={mode}
+              aria-pressed={tool === mode}
+              title={withShortcut(label, key)}
+              onClick={() => chooseTransformTool(mode)}
+            >
+              <Icon size={15} aria-hidden="true" /> {label} {key ? <kbd>{key}</kbd> : null}
+            </button>
+          ))}
+        </div>
+      ) : null}
       {tool === 'transform' ? (
         <div className="combined-transform-options">
           <label className="transform-scale-option">
@@ -158,7 +154,7 @@ export function TransformAdjustments() {
           ) : null}
         </div>
       ) : null}
-      {freeMoveKey || freeRotateKey ? (
+      {active && (freeMoveKey || freeRotateKey) ? (
         <p className="transform-help free-transform-shortcuts">
           Free with pointer:
           {freeMoveKey ? (
@@ -176,7 +172,7 @@ export function TransformAdjustments() {
         </p>
       ) : null}
       <div className="transform-setting-row">
-        <span>Axes</span>
+        <span>Coordinate space</span>
         {selection.axes === 'joint' ? (
           <strong>Joint axes</strong>
         ) : (
@@ -196,17 +192,13 @@ export function TransformAdjustments() {
           </div>
         )}
       </div>
-      <p className="transform-help">
-        {selection.axes === 'joint'
-          ? 'Handles and steps follow the connected joint.'
-          : selection.parts.length > 1
-            ? points
-              ? 'Selected points move together in world axes.'
-              : 'Groups use world axes and move together.'
-            : selection.axes === 'local'
-              ? 'Handles and steps follow the part’s orientation.'
-              : 'Handles and steps follow the scene’s fixed axes.'}
-      </p>
+      {selection.parts.length > 1 ? (
+        <p className="transform-help">
+          {points
+            ? 'Selected points move together in world axes.'
+            : 'Groups use world axes and move together.'}
+        </p>
+      ) : null}
       {active ? (
         <>
           <div className="transform-setting-row">
