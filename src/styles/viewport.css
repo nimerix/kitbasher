@@ -325,6 +325,25 @@
     display: none;
   }
 }
+/* Leave the close buttons and first row of inspector controls in reach. */
+.viewport:has(.inspection-panel, .lighting-panel, .pick-prompt) .viewport-notices {
+  top: auto;
+  bottom: 70px;
+  width: max-content;
+}
+.viewport:has(.isolation-notice, .exploded-notice) :is(.inspection-panel, .lighting-panel) {
+  max-height: calc(100% - 210px);
+}
+@container (min-width: 531px) {
+  .viewport:has(.isolation-notice, .exploded-notice) .pick-prompt {
+    bottom: 145px;
+  }
+}
+@media (max-width: 600px) {
+  .viewport:has(.isolation-notice, .exploded-notice) .lighting-panel {
+    bottom: 146px;
+  }
+}
 @container (max-width: 405px) {
   .explode-control button {
     width: 32px;
