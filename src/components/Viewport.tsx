@@ -138,7 +138,8 @@ class ViewportBoundary extends Component<{ children: ReactNode }, { error: strin
   }
 }
 
-const noRaycast = () => {};
+// Returning false also excludes descendants, including the mesh inside Drei's Outlines.
+const noRaycast = () => false;
 // Loaded with the first Refine session, with the curve code it draws through.
 const RefineOverlay = lazy(() =>
   import('./RefineOverlay').then(({ RefineOverlay }) => ({ default: RefineOverlay })),
@@ -459,6 +460,7 @@ const PartMesh = memo(function PartMesh({
             polygonOffsetUnits={warping || refining ? 1 : 0}
           />
           {selected &&
+          shown &&
           !inspecting &&
           !ghost &&
           !wireframe &&
@@ -467,7 +469,13 @@ const PartMesh = memo(function PartMesh({
           !refinePreview &&
           tool !== 'sculpt' &&
           triangleCount(part.geometry) < proxyThreshold ? (
-            <Outlines thickness={1.6} angle={0} color="#ff862e" toneMapped={false} />
+            <Outlines
+              raycast={noRaycast}
+              thickness={1.6}
+              angle={0}
+              color="#ff862e"
+              toneMapped={false}
+            />
           ) : null}
         </mesh>
       </group>
