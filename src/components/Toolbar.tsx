@@ -5,6 +5,7 @@ import {
   GitMerge,
   Grid3x3,
   Link2,
+  LayoutGrid,
   Magnet,
   MousePointer2,
   Move,
@@ -93,50 +94,89 @@ function OperationTools() {
   );
   const canMerge = useEditor((s) => s.selected.length >= 2);
   const measureKey = useShortcut('measure');
+  const [more, setMore] = useState(false);
+  const container = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const close = useCallback(() => {
+    if (container.current?.querySelector('.more-operations')?.contains(document.activeElement))
+      trigger.current?.focus();
+    setMore(false);
+  }, []);
+  useDismiss(container, more, close);
+  const extra = operations.slice(2);
+  const current =
+    extra.find(([id]) => id === active)?.[1] ?? (tool === 'measure' ? 'Measure' : null);
+  const toolButton = ([id, label, hint, key, Icon]: (typeof operations)[number]) => {
+    const shortcut = key ? primaryShortcutText(key) : '';
+    return (
+      <button
+        key={id}
+        className={`tool-button ${id}-tool ${active === id ? 'active' : ''}`}
+        title={withShortcut(hint, shortcut)}
+        aria-pressed={id === 'merge' ? undefined : active === id}
+        disabled={id === 'merge' && !canMerge}
+        onClick={() => {
+          if (more) close();
+          const editor = useEditor.getState();
+          if (id === 'merge') editor.setModal('merge');
+          else if (id === 'paint') {
+            editor.setTool('align');
+            editor.setOperation({ mode: 'surface' });
+          } else editor.setTool(id);
+        }}
+      >
+        <Icon size={17} />
+        <span>{label}</span>
+        {shortcut ? <kbd>{shortcut}</kbd> : null}
+      </button>
+    );
+  };
   return (
-    <div className="operation-tools">
+    <div
+      className="operation-tools"
+      ref={container}
+      onBlur={(e) => {
+        if (more && e.relatedTarget && !e.currentTarget.contains(e.relatedTarget)) setMore(false);
+      }}
+    >
       <button
         className="tool-button import-tool"
         title="Import parts"
         aria-label="Import parts"
-        onClick={() => useEditor.getState().setModal('import')}
+        onClick={() => {
+          setMore(false);
+          useEditor.getState().setModal('import');
+        }}
       >
         <Plus size={17} /> <span>Import</span>
       </button>
       <span className="tool-divider" />
-      {operations.map(([id, label, hint, key, Icon]) => {
-        const shortcut = key ? primaryShortcutText(key) : '';
-        return (
-          <button
-            key={id}
-            className={`tool-button ${id}-tool ${active === id ? 'active' : ''}`}
-            title={withShortcut(hint, shortcut)}
-            aria-pressed={id === 'merge' ? undefined : active === id}
-            disabled={id === 'merge' && !canMerge}
-            onClick={() => {
-              const editor = useEditor.getState();
-              if (id === 'merge') editor.setModal('merge');
-              else if (id === 'paint') {
-                editor.setTool('align');
-                editor.setOperation({ mode: 'surface' });
-              } else editor.setTool(id);
-            }}
-          >
-            <Icon size={17} />
-            <span>{label}</span>
-            {shortcut ? <kbd>{shortcut}</kbd> : null}
-          </button>
-        );
-      })}
-      <span className="tool-divider" />
-      <IconButton
-        label={withShortcut('Measure distance', measureKey)}
-        active={tool === 'measure'}
-        onClick={() => useEditor.getState().setTool('measure')}
+      {operations.slice(0, 2).map(toolButton)}
+      <button
+        className="tool-button more-trigger"
+        aria-expanded={more}
+        aria-label={current ? `More tools, ${current} active` : 'More tools'}
+        ref={trigger}
+        onClick={() => setMore(!more)}
       >
-        <Ruler size={17} />
-        <span>Measure</span>
-      </IconButton>
+        <LayoutGrid size={17} />
+        <span>{current ?? 'Tools'}</span>
+      </button>
+      <div className="more-operations">
+        {extra.map(toolButton)}
+        <span className="tool-divider" />
+        <IconButton
+          label={withShortcut('Measure distance', measureKey)}
+          active={tool === 'measure'}
+          onClick={() => {
+            if (more) close();
+            useEditor.getState().setTool('measure');
+          }}
+        >
+          <Ruler size={17} />
+          <span>Measure</span>
+        </IconButton>
+      </div>
     </div>
   );
 }

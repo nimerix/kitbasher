@@ -125,7 +125,7 @@ async function openFixture(page: Page, fixture = plates) {
   await page.keyboard.press('1');
   await page.keyboard.press('Home');
   await expect(page.locator('.document-title')).toContainText(fixture.name);
-  await expect(page).toHaveTitle('Kitbasher — Assembly workbench');
+  await expect(page).toHaveTitle('Kitbasher - Assembly workbench');
 }
 async function paint(page: Page, id: string, local = [0, 0, 0]) {
   const point = await screenPoint(page, id, local);

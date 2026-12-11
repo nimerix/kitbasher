@@ -522,7 +522,7 @@ for (const replaceScene of [false, true]) {
       ]);
       expect((await submitted).postDataJSON().sculpt).toBeTruthy();
       const prompt = page.locator('.free-transform-prompt');
-      const help = page.getByRole('dialog', { name: 'A workbench that gets out of your way.' });
+      const help = page.getByRole('dialog', { name: 'Help and keyboard shortcuts' });
       await expect(prompt).toBeVisible();
       if (replaceScene) {
         await call('new_scene', { name: 'Replacement', discard_unsaved: true });

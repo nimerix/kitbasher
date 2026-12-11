@@ -69,7 +69,14 @@ export function Header({ openScene }: { openScene: () => void }) {
     [draft, setDraft] = useState(name);
   const menus = useRef<HTMLElement>(null);
   const cancelRename = useRef(false);
-  const closeMenu = useCallback(() => setMenu(null), []);
+  const closeMenu = useCallback(() => {
+    const trigger = menus.current?.querySelector<HTMLButtonElement>('.app-menu > button.active');
+    if (trigger?.parentElement?.contains(document.activeElement)) {
+      const compact = menus.current?.querySelector<HTMLButtonElement>('.compact-menu');
+      (compact?.offsetWidth ? compact : trigger).focus();
+    }
+    setMenu(null);
+  }, []);
   useDismiss(menus, !!menu, closeMenu);
   const act = (action: () => void) => {
     action();

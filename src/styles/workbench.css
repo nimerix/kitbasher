@@ -202,10 +202,10 @@
   scrollbar-width: none;
   padding: 5px 0;
 }
-.operation-tools > * {
+:is(.operation-tools, .more-operations) > * {
   flex: none;
 }
-.operation-tools > button:focus-visible {
+:is(.operation-tools, .more-operations) > button:focus-visible {
   outline-offset: -2px;
 }
 .operation-tools .icon-button,
@@ -258,23 +258,27 @@
   overflow: hidden;
   clip-path: inset(50%);
 }
-.operation-tools > button:hover:enabled,
+:is(.operation-tools, .more-operations) > button:hover:enabled,
 .toolbar-right > button:hover {
   background: var(--hover);
   color: white;
 }
-.operation-tools > button[aria-pressed='true'],
+:is(.operation-tools, .more-operations) > button[aria-pressed='true'],
 .toolbar-right > button.active {
   color: var(--accent-text);
   background: var(--selected);
 }
-.operation-tools > button[aria-pressed='true'] svg {
+:is(.operation-tools, .more-operations) > button[aria-pressed='true'] svg {
   color: inherit;
 }
 .transform-options {
   margin-left: auto;
   flex: none;
 }
+.more-operations {
+  display: contents;
+}
+.more-trigger,
 .options-trigger {
   display: none;
 }
@@ -443,7 +447,7 @@
   height: 16px;
 }
 @container tools (max-width: 1030px) {
-  .operation-tools > button {
+  :is(.operation-tools, .more-operations) > button {
     padding-inline: 7px;
     gap: 6px;
   }
@@ -452,7 +456,9 @@
   }
 }
 @container tools (max-width: 940px) {
-  .operation-tools > :is(.pins-tool, .merge-tool, .anchors-tool, .icon-button) span {
+  :is(.operation-tools, .more-operations)
+    > :is(.pins-tool, .merge-tool, .anchors-tool, .icon-button)
+    span {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -461,7 +467,7 @@
   }
 }
 @container tools (max-width: 736px) {
-  .operation-tools
+  :is(.operation-tools, .more-operations)
     > button:not(.align-tool, .import-tool, .joint-tool, .warp-tool, .refine-tool, .sculpt-tool)
     span {
     position: absolute;
@@ -472,7 +478,7 @@
   }
 }
 @container tools (max-width: 665px) {
-  .operation-tools > button:not(.align-tool) span {
+  :is(.operation-tools, .more-operations) > button:not(.align-tool) span {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -528,7 +534,7 @@
   .clip-toggle span {
     display: none;
   }
-  .operation-tools > button {
+  :is(.operation-tools, .more-operations) > button {
     gap: 5px;
   }
 }
@@ -584,10 +590,8 @@
   }
   .operation-tools {
     flex: 1;
-    mask-image: linear-gradient(to right, black calc(100% - 12px), transparent);
-    padding-right: 14px;
   }
-  .operation-tools > button {
+  :is(.operation-tools, .more-operations) > button {
     min-width: 36px;
   }
   .topbar .history-divider,
@@ -686,11 +690,11 @@
     width: 13%;
     height: 34px;
   }
-  .operation-tools > button {
+  :is(.operation-tools, .more-operations) > button {
     height: 35px;
     min-width: 38px;
   }
-  .operation-tools > button kbd {
+  :is(.operation-tools, .more-operations) > button kbd {
     display: none;
   }
   .toolbar .tool-divider {
@@ -735,6 +739,84 @@
   }
 }
 @media (max-width: 610px) {
+  .operation-tools {
+    overflow: visible;
+    z-index: 24;
+    justify-content: space-evenly;
+  }
+  .operation-tools .more-trigger {
+    display: inline-flex;
+  }
+  .operation-tools .more-trigger[aria-expanded='true'] {
+    color: var(--text);
+    background: var(--hover);
+  }
+  .operation-tools:has(.more-operations [aria-pressed='true']) .more-trigger {
+    color: var(--accent-text);
+    background: var(--selected);
+  }
+  .more-trigger[aria-expanded='false'] + .more-operations {
+    display: none;
+  }
+  .more-operations {
+    position: absolute;
+    top: 100%;
+    left: calc(50% + 18px);
+    transform: translateX(-50%);
+    width: min(312px, calc(100vw - 24px));
+    max-height: calc(100dvh - 105px);
+    overflow: auto;
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 4px;
+    padding: 7px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--panel);
+    box-shadow: var(--shadow);
+  }
+  .operation-tools .more-operations > button {
+    height: 42px;
+    justify-content: flex-start;
+    gap: 10px;
+    padding-inline: 10px;
+    margin: 0;
+  }
+  .more-operations .tool-divider,
+  .more-operations .warp-tool::before {
+    display: none;
+  }
+  .operation-tools .more-operations > button span {
+    position: static;
+    width: auto;
+    height: auto;
+    clip-path: none;
+  }
+  @container tools (min-width: 235px) {
+    .operation-tools > button.more-trigger span {
+      position: static;
+      width: auto;
+      height: auto;
+      clip-path: none;
+    }
+  }
+  @container tools (min-width: 300px) {
+    .operation-tools > button.import-tool span {
+      position: static;
+      width: auto;
+      height: auto;
+      clip-path: none;
+    }
+  }
+  @container tools (min-width: 400px) {
+    .operation-tools > button.paint-tool span {
+      position: static;
+      width: auto;
+      height: auto;
+      clip-path: none;
+    }
+  }
+
   .topbar .history-tools {
     display: none;
   }

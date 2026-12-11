@@ -329,15 +329,13 @@ test('supports find/save/import/export shortcuts and fits the context menu in a 
   await page.keyboard.press('Meta+Shift+s');
   expect((await download).suggestedFilename()).toMatch(/\.kitbash$/);
   await page.keyboard.press('Control+i');
-  await expect(
-    page.getByRole('dialog', { name: 'Every assembly starts with parts.' }),
-  ).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Import parts' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+Shift+e');
-  await expect(page.getByRole('dialog', { name: 'Ready for the next step.' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Export assembly' })).toBeVisible();
   await page.keyboard.press('Escape');
   await page.keyboard.press('Meta+n');
-  await expect(page.getByRole('dialog', { name: 'Start something new.' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'New assembly' })).toBeVisible();
   await page.keyboard.press('Escape');
   const chooser = page.waitForEvent('filechooser');
   await page.keyboard.press('Control+o');
