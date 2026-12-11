@@ -246,7 +246,7 @@ test('says so when a dense mesh cannot be prepared for clicking', async ({ page 
   await page.route('**/bvh.worker.ts*', (route) => route.abort());
   await openWorkbench(page);
   await addFlatMesh(page, 1_200_000);
-  await expect(page.locator('.toast-error')).toContainText('Select it in the parts list');
+  await expect(page.locator('.toast-error')).toContainText('Select this mesh in the parts list');
   await expect(page.locator('.status-context')).not.toContainText(denseMeshNotice);
   browserErrors.get(page)!.length = 0;
 });
