@@ -85,7 +85,7 @@ try {
     async (page) => {
       await page.getByRole('button', { name: /^Orbit tool/ }).click();
     },
-    { x: 500, y: 420, width: 650, height: 540 },
+    { x: 472, y: 276, width: 650, height: 540 },
   );
   await capture(
     'view-menu',
@@ -297,7 +297,7 @@ try {
     await page.getByRole('slider', { name: 'Exploded view amount' }).fill('65');
   });
   await capture('mobile-panels', async (page) => {
-    await page.setViewportSize({ width: 640, height: 900 });
+    await page.setViewportSize({ width: 390, height: 844 });
   });
   if (only && !dimensions[only]) throw new Error(`Unknown reference capture: ${only}`);
 } finally {

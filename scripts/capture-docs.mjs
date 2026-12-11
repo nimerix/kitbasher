@@ -24,8 +24,11 @@ try {
   await page.locator('canvas').first().waitFor();
   await page.locator('.part-select[title="Torso shell"]').waitFor();
   const reset = async () => {
+    if (await page.locator('.display-popover').isVisible()) await page.keyboard.press('Escape');
     await page.evaluate(async () => {
       const { useEditor } = await import('/src/core/store.ts');
+      const { clearNotifications } = await import('/src/core/activity.ts');
+      clearNotifications();
       const { createSample } = await import('/src/core/sample.ts');
       const { usePreferences } = await import('/src/core/preferences.ts');
       const { useDrive } = await import('/src/core/drive-sync.ts');

@@ -193,10 +193,7 @@ export const startGuides: DocArticle[] = [
               'Edit',
               'Undo and redo, component clipboard, duplicate, group, ungroup, rename, delete, and selection commands',
             ],
-            [
-              'View',
-              'Framing, grid, joints, wireframe, isolation, display colors, lighting, and panel visibility',
-            ],
+            ['View', 'Framing, grid, joints, wireframe, isolation, display colors, and lighting'],
           ],
         },
       },

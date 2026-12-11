@@ -155,8 +155,8 @@ export const referenceImages = {
   },
   mobilePanels: {
     src: './images/reference/mobile-panels.webp',
-    width: 640,
-    height: 900,
+    width: 390,
+    height: 844,
     alt: 'Narrow Kitbasher workbench with panel toggles at the ends of the toolbar and the Scout model in the viewport.',
     caption:
       'On a narrow window, the toolbar’s left panel button opens Parts and the right panel button opens the inspector.',
