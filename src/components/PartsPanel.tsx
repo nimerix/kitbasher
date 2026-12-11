@@ -243,7 +243,10 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
       </div>
       <div className="collection-heading">
         <span>SCENE COLLECTION</span>
-        <IconButton label="Import parts" onClick={() => useEditor.getState().setModal('import')}>
+        <IconButton
+          label="Add parts to scene"
+          onClick={() => useEditor.getState().setModal('import')}
+        >
           <Plus size={15} />
         </IconButton>
       </div>
