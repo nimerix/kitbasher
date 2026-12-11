@@ -4,6 +4,7 @@ import App from './App';
 import { AppBoundary } from './components/ui';
 import './styles.css';
 import './styles/workbench.css';
+import './styles/parts.css';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>

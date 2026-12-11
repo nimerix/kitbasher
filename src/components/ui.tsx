@@ -1,7 +1,7 @@
 import mark from '../../assets/kitbasher.svg';
 import { Component, useEffect, useRef, useState } from 'react';
 import type { ButtonHTMLAttributes, ErrorInfo, ReactNode, RefObject } from 'react';
-import { ChevronDown, LockKeyhole, X } from 'lucide-react';
+import { ChevronDown, LockKeyhole, X, Move, Palette, Boxes, Link2, Pin } from 'lucide-react';
 import { clearRecovery } from '../core/recovery';
 import type { AxisLocks, Vec3 } from '../core/types';
 
@@ -87,6 +87,14 @@ export function IconButton({
   );
 }
 
+const sectionIcons = new Map([
+  ['Transform', Move],
+  ['Appearance', Palette],
+  ['Mesh details', Boxes],
+  ['Connections', Link2],
+  ['Pins', Pin],
+]);
+
 export function Section({
   title,
   children,
@@ -98,17 +106,15 @@ export function Section({
   action?: ReactNode;
   defaultOpen?: boolean;
 }) {
+  const Icon = sectionIcons.get(title);
   return (
     <details className="inspector-section" open={defaultOpen}>
       <summary>
+        {Icon ? <Icon size={15} /> : null}
         <span>{title}</span>
-        <span
-          className="section-action"
-          onClick={(e) => {
-            if (action) e.preventDefault();
-          }}
-        >
-          {action || <ChevronDown size={13} />}
+        <span className="section-action">
+          {action}
+          <ChevronDown size={14} />
         </span>
       </summary>
       <div className="section-content">{children}</div>

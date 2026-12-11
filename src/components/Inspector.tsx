@@ -1,4 +1,5 @@
 import { AnchorControls } from './AnchorControls';
+import { PartPreview } from './PartPreview';
 import { PinControls } from './PinControls';
 import { TransformAdjustments } from './TransformAdjustments';
 import { RefineControls } from './RefineControls';
@@ -159,6 +160,11 @@ function PartProperties({ part }: { part: Part }) {
     parts = useEditor((s) => s.scene.parts),
     transform = useEditor((s) => s.transform),
     patchParts = useEditor((s) => s.patchParts);
+  const colorMode = useEditor((s) => s.view.partColors);
+  const distinct = useMemo(
+    () => (colorMode === 'distinct' ? distinctColors(parts).get(part.id) : undefined),
+    [colorMode, parts, part.id],
+  );
   const joint = joints.find((j) => j.childId === part.id),
     children = joints.filter((j) => j.parentId === part.id);
   const activeJoint = joint && isJointConnected(joint) ? joint : undefined;
@@ -184,10 +190,9 @@ function PartProperties({ part }: { part: Part }) {
     <>
       <div className="selected-part-heading">
         <div className="selected-part-icon">
-          <Box size={27} strokeWidth={1.25} />
+          <PartPreview part={part} mode={colorMode} distinct={distinct} />
         </div>
-        <div>
-          <span className="eyebrow">SELECTED PART</span>
+        <div className="part-identity">
           {editing ? (
             <input
               autoFocus
@@ -213,9 +218,21 @@ function PartProperties({ part }: { part: Part }) {
             </button>
           )}
           <small>
-            Mesh object <span>·</span>{' '}
-            {part.source.includes('sample') ? 'Sample part' : part.source}
+            {part.source.includes('sample') ? 'Sample part' : part.source} <span>·</span>{' '}
+            {triangleCount(part.geometry).toLocaleString()} triangles
           </small>
+        </div>
+        <div className="inspector-part-actions">
+          <IconButton label="Duplicate" onClick={() => useEditor.getState().duplicateSelected()}>
+            <Copy size={15} />
+          </IconButton>
+          <IconButton
+            label="Delete selected parts"
+            disabled={part.locked}
+            onClick={() => useEditor.getState().deleteSelected()}
+          >
+            <Trash2 size={15} />
+          </IconButton>
         </div>
       </div>
       <Section title="Transform">
@@ -263,15 +280,15 @@ function PartProperties({ part }: { part: Part }) {
           }
         />
         <div className="part-pivot-controls">
-          <div className="field-label">
-            <span>Pivot point</span>
-            <small>{part.pivot ? 'Custom' : 'Mesh center'}</small>
-          </div>
+          <span>Pivot point</span>
           <button
-            className="button secondary full-width"
+            title="Pick pivot on model"
+            aria-label="Pick pivot on model"
+            className="button secondary"
             onClick={() => useEditor.getState().setPivotPicking(true)}
           >
-            Pick pivot on model {pivotKey ? <kbd>{pivotKey}</kbd> : null}
+            <Crosshair size={14} /> {part.pivot ? 'Custom' : 'Mesh center'}{' '}
+            {pivotKey ? <kbd>{pivotKey}</kbd> : null}
           </button>
           {part.pivot ? (
             <button
@@ -281,11 +298,11 @@ function PartProperties({ part }: { part: Part }) {
               Reset pivot to mesh center
             </button>
           ) : null}
-          <p className="field-help">
-            {activeJoint
-              ? 'The custom point controls camera orbit. This connected joint keeps its rotation anchor.'
-              : 'Rotate, scale, and orbit around a clicked surface point. The pivot follows this part and is saved with the scene.'}
-          </p>
+          {activeJoint && part.pivot ? (
+            <p className="field-help">
+              The custom point controls camera orbit. The joint keeps its rotation anchor.
+            </p>
+          ) : null}
         </div>
         {part.locked ? (
           <div className="inline-note">
@@ -302,11 +319,34 @@ function PartProperties({ part }: { part: Part }) {
                 : 'Move carries the connected assembly. Rotate pivots at this joint.'}
             </span>
           </div>
-        ) : (
-          <div className="transform-note">
-            <MousePointer2 size={11} /> Use a tool or enter precise values.
-          </div>
-        )}
+        ) : null}
+      </Section>
+      <Section title="Appearance">
+        <div className="appearance-row">
+          <span className="appearance-label">
+            Material tint
+            <small>Exported with the part</small>
+          </span>
+          <ColorControl
+            key={part.id}
+            label="Part material color"
+            value={part.color}
+            onChange={(color, checkpoint) => patchParts([part.id], { color }, checkpoint)}
+          />
+        </div>
+        <EditorColor parts={[part]} />
+        <div className="appearance-row">
+          <span>Visibility</span>
+          <button
+            className={`toggle ${part.visible ? 'on' : ''}`}
+            role="switch"
+            aria-checked={part.visible}
+            aria-label="Part visible"
+            onClick={() => patchParts([part.id], { visible: !part.visible })}
+          >
+            <span />
+          </button>
+        </div>
       </Section>
       <Section
         title="Connections"
@@ -350,11 +390,7 @@ function PartProperties({ part }: { part: Part }) {
                 : 'Connection paused. Move, rotate, and align freely. Turning this on seats the child anchor at its parent again.'}
             </p>
           </div>
-        ) : (
-          <p className="muted-description">
-            Connect this part to another with a fixed or rotating joint.
-          </p>
-        )}
+        ) : null}
         {children.length ? (
           <div className="child-connections">
             {children.map((j) => (
@@ -373,33 +409,6 @@ function PartProperties({ part }: { part: Part }) {
           <PlusJointIcon />
           Create joint{jointKey ? <span className="shortcut-text">{jointKey}</span> : null}
         </button>
-      </Section>
-      <Section title="Appearance">
-        <div className="appearance-row">
-          <span className="appearance-label">
-            Material tint
-            <small>Exported with the part</small>
-          </span>
-          <ColorControl
-            key={part.id}
-            label="Part material color"
-            value={part.color}
-            onChange={(color, checkpoint) => patchParts([part.id], { color }, checkpoint)}
-          />
-        </div>
-        <EditorColor parts={[part]} />
-        <div className="appearance-row">
-          <span>Visibility</span>
-          <button
-            className={`toggle ${part.visible ? 'on' : ''}`}
-            role="switch"
-            aria-checked={part.visible}
-            aria-label="Part visible"
-            onClick={() => patchParts([part.id], { visible: !part.visible })}
-          >
-            <span />
-          </button>
-        </div>
       </Section>
       <Section title="Mesh details">
         <div className="detail-grid">
@@ -424,22 +433,6 @@ function PartProperties({ part }: { part: Part }) {
           Decimate or remesh…
         </button>
       </Section>
-      <div className="inspector-part-actions">
-        <button
-          className="button secondary"
-          onClick={() => useEditor.getState().duplicateSelected()}
-        >
-          <Copy size={13} />
-          Duplicate
-        </button>
-        <IconButton
-          label="Delete selected parts"
-          disabled={part.locked}
-          onClick={() => useEditor.getState().deleteSelected()}
-        >
-          <Trash2 size={15} />
-        </IconButton>
-      </div>
     </>
   );
 }
@@ -943,6 +936,10 @@ export function Inspector({ onClose }: { onClose: () => void }) {
     scene = useEditor((s) => s.scene),
     tool = useEditor((s) => s.tool);
   const part = scene.parts.find((p) => p.id === selected[0]);
+  const scroll = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = 0;
+  }, [tool, part?.id]);
   return (
     <aside className="inspector-panel" aria-label="Properties inspector">
       <div className="inspector-title">
@@ -978,6 +975,7 @@ export function Inspector({ onClose }: { onClose: () => void }) {
         </div>
       </div>
       <div
+        ref={scroll}
         className={`inspector-scroll ${tool === 'align' || tool === 'joint' ? 'assembly-scroll' : ''}`}
       >
         {tool === 'pins' ? (
@@ -1054,7 +1052,7 @@ export function Inspector({ onClose }: { onClose: () => void }) {
             ) : null}
             <div className="inspector-empty">
               <MousePointer2 size={30} strokeWidth={1} />
-              <h2>A place for every piece.</h2>
+              <h2>No part selected</h2>
               <p>Select a part to inspect its position, rotation, and connections.</p>
               <div>
                 <span>Multiselect</span>
@@ -1071,10 +1069,6 @@ export function Inspector({ onClose }: { onClose: () => void }) {
             </div>
           </>
         )}
-      </div>
-      <div className="inspector-footer">
-        <span className="status-dot" />
-        Local workspace<span>Millimeters</span>
       </div>
     </aside>
   );
