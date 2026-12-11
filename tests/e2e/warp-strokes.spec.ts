@@ -91,6 +91,14 @@ async function screen(page: Page, world: number[]) {
   return { x: box.x + ((ndc[0] + 1) * box.width) / 2, y: box.y + ((1 - ndc[1]) * box.height) / 2 };
 }
 
+/** Click halfway from the block's right edge to the edge of the current canvas. */
+async function clickBesideBlock(page: Page) {
+  const canvas = page.locator('canvas');
+  const box = (await canvas.boundingBox())!;
+  const edge = await screen(page, [10, 10, 10]);
+  await canvas.click({ position: { x: (edge.x - box.x + box.width) / 2, y: edge.y - box.y } });
+}
+
 /** Screen position of an arrow of the move gizmo on the selected handle. */
 async function moveHandle(page: Page, axis: 'X' | 'Y' | 'Z') {
   const box = (await page.locator('canvas').boundingBox())!;
@@ -396,8 +404,7 @@ test('after undoing an added area, the radius field still edits the line selecte
   expect((await state(page)).undo).toBe(undone.undo + 1);
 
   // With nothing selected the field sets what new handles take, and undo takes that back first.
-  const empty = await screen(page, [16, 10, 10]);
-  await page.mouse.click(empty.x, empty.y);
+  await clickBesideBlock(page);
   expect((await state(page)).selected).toEqual([]);
   await expect(page.locator('.warp-point-settings')).toContainText(
     'New points use this radius and falloff.',
@@ -571,8 +578,7 @@ test('at radius 0 the help says a point, a line or an area moves only the surfac
   expect(made.handles.map(({ kind }: { kind: string }) => kind)).toEqual(['point', 'line', 'area']);
 
   // With new points set apart, the text says what they take.
-  const empty = await screen(page, [16, 10, 10]);
-  await page.mouse.click(empty.x, empty.y);
+  await clickBesideBlock(page);
   expect((await state(page)).selected).toEqual([]);
   await set(radius, '3.3');
   await set(falloff, '45');
