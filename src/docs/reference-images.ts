@@ -29,7 +29,7 @@ export const referenceImages = {
     src: './images/reference/toolbar.webp',
     width: 1440,
     height: 164,
-    alt: 'Header and toolbar with transform icons, Align, Contact paint, Pin, Anchors, Joint, Measure, Snap, No clip, and World axes.',
+    alt: 'Header and toolbar with Import, Align, Contact paint, Joint, Pin, Anchors, Merge, Warp, Refine, Sculpt, Measure, Snap, No clip, and World axes.',
     caption:
       'Tools sit directly below the header. Snap, No clip, allowed overlap, and axes are on the right.',
   },
@@ -47,15 +47,15 @@ export const referenceImages = {
     height: 790,
     alt: 'Parts panel with Torso shell selected and its eye and lock controls exposed; Power pack is dimmed and Display base has a closed lock.',
     caption:
-      'Hover a part row for its eye and lock. Power pack is hidden here; Display base is locked. Reference planes sit below the list.',
+      'Click the eye to show or hide a part. Hover a row to reveal its lock. Power pack is hidden here and Display base is locked.',
   },
   cameraControls: {
     src: './images/reference/camera-controls.webp',
     width: 650,
     height: 540,
-    alt: 'Expanded Camera panel in the lower-right viewport with Orbit, Pan, direction arrows, Center selection, Pick surface pivot, and Orbit selection.',
+    alt: 'Camera controls on the right of the viewport with Orbit, Pan, direction arrows, Center selection, Pick surface pivot, and Orbit selection.',
     caption:
-      'Choose Orbit in the lower-right Camera panel to expose direction buttons and Center selection. Pick surface pivot is just below.',
+      'Choose Orbit on the right of the viewport for direction buttons and Center orbit on selection. Use the pin below Pan to pick a surface pivot.',
   },
   viewMenu: {
     src: './images/reference/view-menu.webp',

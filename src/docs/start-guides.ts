@@ -180,7 +180,7 @@ export const startGuides: DocArticle[] = [
         title: 'Header and application menus',
         image: referenceImages.fileMenu,
         paragraphs: [
-          'The header holds the assembly name, File, Edit, and View menus, save and export actions, optional cloud controls, background activity, and notifications. Rename the assembly here to make scene files easier to identify later.',
+          'Click the assembly name to rename it. The header also holds the File, Edit, and View menus, Undo and Redo, Save, Export, Google Drive, background activity, and notifications. On a phone, tap the Kitbasher logo to open the menus.',
         ],
         table: {
           headers: ['Menu', 'Use it for'],
@@ -191,7 +191,7 @@ export const startGuides: DocArticle[] = [
             ],
             [
               'Edit',
-              'Undo and redo, component clipboard, duplicate, rename, delete, and selection commands',
+              'Undo and redo, component clipboard, duplicate, group, ungroup, rename, delete, and selection commands',
             ],
             [
               'View',
@@ -205,8 +205,8 @@ export const startGuides: DocArticle[] = [
         title: 'Choose the operation in the toolbar',
         image: referenceImages.toolbar,
         paragraphs: [
-          'Select, Move, Rotate, Scale, Transform, Align, Contact paint, Anchors, Joint, and Measure change what a click or drag does in the viewport. The active tool determines the controls shown in the inspector.',
-          'The toolbar also exposes snapping, preferred World or Local axes, and No clip. The snap amount follows the active transform: a distance for Move, an angle for Rotate, and the scale increment for Scale. A highlighted tool does not mean that an operation has already been applied; alignment and joint creation still need their picks and confirmation.',
+          'Select, Move, Rotate, Scale, Transform, and Pick pivot point sit along the left side of the viewport. On phones, they move to a row above the viewport. Choose an operation such as Align, Joint, or Sculpt in the top toolbar. The inspector shows its controls.',
+          'Look for Snap, No clip, and World or Local axes at the right of the toolbar. On smaller screens, open Transform settings to reach them. The snap amount follows the active transform: a distance for Move, an angle for Rotate, and the scale increment for Scale. A highlighted tool does not mean that an operation has already been applied; alignment and joint creation still need their picks and confirmation.',
         ],
       },
       {
@@ -214,7 +214,7 @@ export const startGuides: DocArticle[] = [
         title: 'Parts, Joints, and Constraints',
         image: referenceImages.partsControls,
         paragraphs: [
-          'The left panel’s Parts tab lists individual mesh objects under the assembly name, with grouped parts in a folder for their group. Search by name, select from the list, and use the eye and lock controls to manage each object. Triangle and part totals help explain the scene’s complexity.',
+          'The left panel’s Parts tab lists individual mesh objects under the assembly name, with grouped parts in a folder for their group. Filter the list to visible, hidden, or locked parts. Search by name and press Enter to select the first match. Use the eye and lock controls to manage each part. Large meshes use color swatches in place of previews.',
           'Joints lists parent-to-child connections and lets you select their child or remove the relationship. Constraints lists saved plane relationships with their editing and suppression controls. The search field follows the active tab.',
         ],
       },
@@ -222,7 +222,9 @@ export const startGuides: DocArticle[] = [
         id: 'viewport-and-inspector',
         title: 'Viewport controls and the inspector',
         paragraphs: [
-          'The viewport has camera controls, view directions, projection, zoom, isolation, display settings, and Interference. The exploded-view slider separates pieces visually for inspection; reset it before evaluating their assembled contact.',
+          'Choose a view, adjust the lighting, or check for interference at the top of the viewport. Orbit and Pan sit on the right. Use the sun or moon button beside the grid to switch between light and dark backgrounds. This setting stays in your browser and leaves the scene lighting unchanged.',
+          'Drag the inner edge of either desktop panel to resize it. Double-click to reset the width. You can also focus the edge with Tab, adjust it with the arrow keys, and press Enter to reset it.',
+          'Use Explode to separate pieces visually for inspection. On smaller screens, tap the boxes icon to reveal the slider. Reset Explode before evaluating assembled contact.',
           'The right inspector follows your selection and tool. It contains transforms, material and editor colors, mesh details, connections, alignment settings, paint stages, and anchor controls as appropriate. Read its instruction text before picking a source or target. Disabled controls often explain the lock, view, or selection requirement that prevents an edit.',
         ],
       },
@@ -231,9 +233,9 @@ export const startGuides: DocArticle[] = [
         title: 'Status, background work, and notifications',
         image: referenceImages.mobilePanels,
         paragraphs: [
-          'The bottom status bar provides navigation hints, the next step for the active tool, and browser recovery or shared-session status. A dense mesh may need preparation before it can be picked; the status message explains when that is happening.',
+          'The status bar shows save or shared-session status and, where space allows, navigation hints and the next step for your tool. Documentation, Help, and Preferences sit at the bottom right. A dense mesh may need preparation before it can be picked; the status message explains when that is happening.',
           'Background activity keeps running jobs visible, with elapsed time, the current stage, and cancellation where supported. A percentage belongs to that stage, rather than promising an overall completion time. The Notifications bell retains completion and error messages after their banners close.',
-          'On smaller windows, open the Parts panel and inspector only when needed. Closing a panel makes room for the viewport and does not delete a selection or remove scene geometry.',
+          'On phones, tap the four squares in the toolbar for more tools. Use the buttons at either end of the toolbar to open Parts or the inspector. Closing a panel makes room for the viewport and does not delete a selection or remove scene geometry.',
         ],
       },
     ],

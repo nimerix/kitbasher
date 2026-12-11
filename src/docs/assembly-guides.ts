@@ -22,7 +22,7 @@ export const assemblyGuides: DocArticle[] = [
         id: 'choose-tool',
         title: 'Choose a transform tool',
         paragraphs: [
-          'Select a part in the viewport or Parts panel. Shift-click adds parts to a selection so they can move together. Choose Move, Rotate, or Scale in the toolbar, or use the default shortcuts G, R, and S. Use T for Transform, which combines movement, rotation, and scaling in one gizmo.',
+          'Select a part in the viewport or Parts panel. Shift-click adds parts to a selection so they can move together. Choose Move, Rotate, or Scale beside the viewport, or use the default shortcuts G, R, and S. Use T for Transform, which combines movement, rotation, and scaling in one gizmo.',
         ],
         table: {
           headers: ['Handle', 'Action'],
@@ -1257,7 +1257,7 @@ export const assemblyGuides: DocArticle[] = [
       'No clip keeps parts from passing through other visible parts during placement. It is enabled by default and saved as a browser preference. Use it while assembling realistic interfaces, with a small allowed overlap when imperfect scans need to seat slightly inside one another.',
     image: {
       src: './images/transform.webp',
-      alt: 'Kitbasher workbench with transform tools and the No clip controls in the toolbar.',
+      alt: 'Kitbasher workbench with transform tools beside the viewport and No clip in the toolbar.',
       caption:
         'No clip works with direct movement and fitting; the allowed overlap sets the contact tolerance.',
     },

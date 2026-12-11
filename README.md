@@ -36,7 +36,7 @@ included.
 
 ## Documentation
 
-Open **Documentation** in the workbench header or help dialog for the illustrated
+Open **Documentation** in the status bar or help dialog for the illustrated
 user manual. During development it lives at `http://localhost:5173/docs/`; the
 production build includes the same `/docs/` entry alongside the editor.
 
@@ -82,7 +82,7 @@ for an empty workbench or to reload the sample.
    one undo step. Each −/+ adjustment is also one undo step. Undo and redo keep
    Move, Rotate, or Scale active so you can continue adjusting.
    Gizmos sit on the visible geometry, including scans with distant scanner
-   origins. Press **P** (or **Pick surface pivot** in the Camera panel), then click a
+   origins. Press **P** (or **Pick surface pivot** on the right of the viewport), then click a
    spot on a model to set its rotation, scale, and orbit pivot. A visible marker
    follows the part. **Reset custom pivot** returns to the mesh center. Custom
    pivots are undoable and survive scene save, recovery, and reopen; active joints
@@ -467,7 +467,7 @@ reshape a scan locally without leaving Kitbasher. Warp is desktop only.
    `Shift` + click to add it to the selection. Move selected points with the same tools as
    parts: the move arrows, the combined Transform tool, `Shift + G` / `Shift + R` pointer
    placement, `Shift` for fine adjustment, and step buttons. While warping, `G` / `R` / `S` /
-   `T` and the toolbar's Move, Rotate, Scale and Transform buttons switch how points move. A
+   `T` and the Move, Rotate, Scale and Transform buttons beside the viewport switch how points move. A
    single point only moves; rotate and scale need two or more points. `Delete` removes the
    selected points, and `Ctrl/⌘ + Z` steps back through your strokes and point edits without
    touching the scene's undo history.
@@ -724,7 +724,7 @@ context menu. The File and Edit menus expose the same commands and shortcuts.
 
 ## Preferences
 
-Open Preferences from the gear in the top bar, **File ▸ Preferences…**, or `Ctrl/⌘ + ,`.
+Open Preferences from the bottom-right controls, **File ▸ Preferences…**, or `Ctrl/⌘ + ,`.
 It opens as a side panel rather than a dialog, so the viewport stays usable and each
 change can be tried immediately. Settings are saved in this browser, apply to every
 scene, and sync between open tabs.
@@ -736,7 +736,7 @@ scene, and sync between open tabs.
   suits trackpads; above 1, fast scrolling accelerates. A chart shows the zoom for one
   notch and for a fine step. _Smoothing_ sets how long the glide lasts, or turns it off.
   The direction can be inverted. A trackpad pinch always follows your fingers.
-- **Orbit.** The same _Orbit around selection_ preference as the Camera panel.
+- **Orbit.** The same _Orbit around selection_ preference as the camera controls beside the viewport.
 - **Point markers.** Anchors, pivots, picked points, measurements, joints, and painted
   patches share one size, set in screen pixels, so they stay the same size at any zoom.
   Labels can sit beside their point or appear as CAD-style callouts: the label sits

@@ -20,6 +20,27 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-11',
+    title: 'A new workbench layout',
+    changes: [
+      {
+        kind: 'improved',
+        text: 'Select and transform parts on the left of the viewport. Orbit and pan on the right. On a phone, open Tools for more operations.',
+        guide: 'interface',
+      },
+      {
+        kind: 'new',
+        text: 'Preview shapes in the Parts panel, filter by visibility or lock state, and press Enter to select the first search result.',
+        guide: 'parts',
+      },
+      {
+        kind: 'new',
+        text: 'Drag a panel edge to resize it or double-click to reset it. Use the sun or moon button to switch the viewport background. This browser remembers both choices.',
+        guide: 'interface',
+      },
+    ],
+  },
+  {
     date: '2026-11-25',
     title: 'Groups and range selection',
     changes: [
