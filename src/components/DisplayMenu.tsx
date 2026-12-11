@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Check, ChevronDown, Eraser, Palette, SlidersHorizontal } from 'lucide-react';
+import { Check, ChevronDown, Eraser, SlidersHorizontal } from 'lucide-react';
 import { partColorModes } from '../core/appearance';
 import {
   lightingLimits,
@@ -34,7 +34,7 @@ export function DisplayMenu() {
         title="Part colors and lighting"
         onClick={() => setOpen(!open)}
       >
-        <Palette size={12} />
+        <span className="display-sphere" aria-hidden="true" />
         <span className="display-menu-text">
           <span className="sr-only">Display: </span>
           {partColorModes.find((m) => m.id === mode)?.label}

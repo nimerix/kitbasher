@@ -20,7 +20,7 @@ export function InspectionToggle({ inspection }: { inspection: InspectionState }
         })
       }
     >
-      <Layers2 size={13} /> Interference
+      <Layers2 size={15} /> <span>Interference</span>
     </button>
   );
 }

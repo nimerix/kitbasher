@@ -13,11 +13,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { Joint, Part, SceneDocument, Vec3 } from './types';
 
-const ivory = '#c7c3b6',
-  dark = '#41474a',
-  graphite = '#2b3033',
-  orange = '#ce8050',
-  steel = '#787f7c';
+const ivory = '#dedbd2',
+  dark = '#404956',
+  graphite = '#202732',
+  orange = '#ff7027',
+  steel = '#687888';
 
 function piece(
   geometry: BufferGeometry,
@@ -96,13 +96,13 @@ export function createSample(): SceneDocument {
       [
         cylinder(32, 33, 3, graphite, [0, 1.5, 0]),
         cylinder(30.8, 31.5, 1.1, steel, [0, 3.5, 0]),
-        cylinder(30.5, 30.5, 0.65, '#565b56', [0, 4.1, 0]),
+        cylinder(30.5, 30.5, 0.65, '#414e60', [0, 4.1, 0]),
         ...Array.from({ length: 8 }, (_, i) =>
           box(
             0.6,
             0.4,
             5,
-            '#899085',
+            '#abb5bd',
             [Math.sin((i * Math.PI) / 4) * 25, 4.55, Math.cos((i * Math.PI) / 4) * 25],
             [0, (i * Math.PI) / 4, 0],
           ),
@@ -210,7 +210,7 @@ export function createSample(): SceneDocument {
         box(18, 15, 16, ivory),
         box(16, 6, 2.2, graphite, [0, 1, 8]),
         cylinder(3.5, 3.5, 2, steel, [3, 1, 10], [Math.PI / 2, 0, 0]),
-        cylinder(2.6, 2.6, 2.3, '#a4c5bc', [3, 1, 10.8], [Math.PI / 2, 0, 0]),
+        cylinder(2.6, 2.6, 2.3, '#5ddcef', [3, 1, 10.8], [Math.PI / 2, 0, 0]),
         box(4.5, 1.3, 1, orange, [-4.5, 1, 9.5]),
         box(8, 2, 2, dark, [0, -5, 8]),
         cylinder(0.8, 0.8, 14, steel, [-7, 13, 0]),
