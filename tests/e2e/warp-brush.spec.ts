@@ -36,7 +36,7 @@ async function brushes(page: Page) {
 test("Warp's brush is fitted to the part and has its own radius", async ({ page }) => {
   // The sample opens with its 31 mm torso selected.
   await page.goto('/');
-  await expect(page.locator('canvas')).toBeVisible();
+  await expect(page.locator('canvas[data-engine]')).toBeVisible();
   await page.keyboard.press('w');
   const radius = page.getByRole('spinbutton', { name: 'Brush radius', exact: true }),
     slider = page.getByRole('slider', { name: 'Brush radius slider' });
@@ -73,7 +73,8 @@ test("Warp's brush is fitted to the part and has its own radius", async ({ page 
 
 test("each key press moves Warp's brush slider and radius one step", async ({ page }) => {
   await page.goto('/');
-  await expect(page.locator('canvas')).toBeVisible();
+  // The canvas can be visible before the renderer and the store read by brushes exist.
+  await expect(page.locator('canvas[data-engine]')).toBeVisible();
   await page.keyboard.press('w');
   const slider = page.getByRole('slider', { name: 'Brush radius slider' });
   await slider.focus();
