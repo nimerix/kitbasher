@@ -337,7 +337,8 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
     }
   });
   return (
-    <mesh ref={surface} rotation-x={Math.PI / 2} name="ground-shadow">
+    // Composite behind the transparent grid even when their centers swap camera depth.
+    <mesh ref={surface} rotation-x={Math.PI / 2} name="ground-shadow" renderOrder={-1}>
       <planeGeometry />
       <meshBasicMaterial
         side={BackSide}

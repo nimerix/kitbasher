@@ -394,6 +394,35 @@ test('the ground shadow is visible without directional shadows and excludes over
   expect(result.restored).toEqual({ darker: 0, lighter: 0 });
 });
 
+test('tilting past the grid and floor depth crossover does not flash the grid', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'sample');
+  const changed = await bench.evaluate(({ root, OrthographicCamera, gl, pixels }) => {
+    const floor = root.scene.getObjectByName('ground-shadow')!;
+    const grid = root.scene.getObjectByName('studio-grid')!;
+    const w = gl.drawingBufferWidth,
+      h = gl.drawingBufferHeight;
+    const camera = new OrthographicCamera(-w / 12, w / 12, h / 12, -h / 12, 0.1, 1000);
+    // The two plane centers have equal camera depth at (0, 100, 200).
+    floor.position.z = grid.position.z + (grid.position.y - floor.position.y) / 2;
+    const tilt = (y: number) => {
+      camera.position.set(0, y, 200);
+      camera.lookAt(0, 0, 0);
+      root.gl.render(root.scene, camera);
+      return pixels();
+    };
+    const a = tilt(100 - 0.00002),
+      b = tilt(100 + 0.00002);
+    let count = 0;
+    for (let i = 4 * w * Math.floor(h / 3) + 1; i < 4 * w * Math.floor((2 * h) / 3); i += 4) {
+      if (Math.abs(a[i] - b[i]) > 2) count++;
+    }
+    return count;
+  });
+  expect(changed).toBeLessThan(100);
+});
+
 test('shadow edges follow the model pixel for pixel during an orthographic pan', async ({
   page,
 }) => {
