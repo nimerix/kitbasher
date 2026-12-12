@@ -1,3 +1,9 @@
+import {
+  autoCleanSize,
+  maxCleanDepth,
+  minCleanSize,
+  maxCleanSize,
+} from '../core/refine-clean-settings';
 import type { EdgeEnd } from '../core/refine-edge';
 import type { RefineModel } from '../core/refine-model';
 import type { RegionSolve } from '../core/refine-region';
@@ -40,7 +46,7 @@ export function autoRule(
 ) {
   switch (setting) {
     case 'size':
-      return 8 * model.step;
+      return autoCleanSize(model.step);
     case 'width':
       return Math.min(1, 6 * model.step);
     case 'scale':
@@ -53,8 +59,8 @@ export function autoRule(
 }
 
 /** Clean's largest Depth, and the range of its Size in mm, as refine-clean holds them. */
-export const cleanDepthMax = 3;
-export const cleanSizeRange = { min: 0.05, max: 5 };
+export const cleanDepthMax = maxCleanDepth;
+export const cleanSizeRange = { min: minCleanSize, max: maxCleanSize };
 
 /** A setting's first manual value: `start` held to the control's range, and whether that moved it. */
 export function manualStart(start: number, range: { min: number; max: number }) {
