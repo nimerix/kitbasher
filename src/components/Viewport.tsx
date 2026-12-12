@@ -1276,7 +1276,6 @@ function Scene({
           <PinOverlay />
           <LightHandles />
           <AssemblyAnnotations />
-          <ProjectionTracker projection={projection} />
           <GizmoHelper alignment="top-right" margin={[62, 66]}>
             <GizmoViewcube
               font="bold 21px Arial"
@@ -1287,6 +1286,7 @@ function Scene({
               faces={['RIGHT', 'LEFT', 'TOP', 'BOTTOM', 'FRONT', 'BACK']}
             />
           </GizmoHelper>
+          <ProjectionTracker projection={projection} />
         </>
       )}
       {/* Follow-camera lights must see the current step of a view cube turn. */}

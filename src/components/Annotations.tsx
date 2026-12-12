@@ -447,7 +447,16 @@ export function AnnotationLayer({ projection }: { projection: ViewProjection }) 
     draw(performance.now());
   }, [annotations, callout, markers, projection]);
 
+  const showing = annotations.length > 0;
   useLayoutEffect(() => {
+    // An empty layer has no markers to project or controls to measure each frame.
+    if (!showing) {
+      previousLayout.current = null;
+      nodes.current.clear();
+      offsets.current.clear();
+      displayed.current.clear();
+      return;
+    }
     layout();
     const unsubscribe = projection.subscribe(layout);
     // Fonts and viewport resizes can change label geometry without a camera frame.
@@ -459,7 +468,7 @@ export function AnnotationLayer({ projection }: { projection: ViewProjection }) 
       resize.disconnect();
       cancelAnimationFrame(animation.current);
     };
-  }, [layout, projection]);
+  }, [layout, projection, showing]);
 
   // Clickable anchor labels sit outside the canvas, so pass the wheel on to keep zooming.
   useEffect(() => {
