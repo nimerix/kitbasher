@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   BoxGeometry,
   Euler,
+  Group,
+  Mesh,
   OrthographicCamera,
   PerspectiveCamera,
   Quaternion,
@@ -10,6 +12,7 @@ import {
 import {
   displayedPosition,
   explodeFrame,
+  fitViewDepth,
   selectionOrbitCenter,
   setOrbitCenter,
   stepCamera,
@@ -36,6 +39,32 @@ function scan(id: string, position: Part['position']): Part {
 const close = (a: Vector3, b: Vector3) => expect(a.distanceTo(b)).toBeLessThan(1e-7);
 
 describe('camera navigation', () => {
+  it('reserves depth precision without clipping a transformed part or a close-up', () => {
+    const camera = new PerspectiveCamera(35, 1, 0.1, 50000);
+    const group = new Group();
+    const part = new Mesh(new BoxGeometry(10, 20, 30));
+    group.add(part);
+    group.scale.set(-2, 1, 3);
+    group.position.set(50, 0, 20);
+    camera.position.set(50, 0, 1000);
+    camera.lookAt(group.position);
+    fitViewDepth(camera, [part]);
+    const near = camera.near;
+    expect(near).toBeGreaterThan(1);
+    expect(near).toBeLessThan(935);
+    camera.position.z -= 0.1;
+    fitViewDepth(camera, [part]);
+    expect(camera.near).toBe(near);
+    group.position.z = camera.position.z - 45.2;
+    fitViewDepth(camera, [part]);
+    expect(camera.near).toBe(0.1);
+    expect(new Vector3(50, 0, group.position.z + 45).project(camera).z).toBeGreaterThan(-1);
+    group.visible = false;
+    camera.near = 20;
+    fitViewDepth(camera, [part]);
+    expect(camera.near).toBe(0.1);
+  });
+
   it('uses visible transformed scan bounds for one or several selected parts', () => {
     const a = scan('a', [20, 50, 10]);
     const b = scan('b', [-40, 0, 20]);
