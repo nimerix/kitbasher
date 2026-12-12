@@ -439,6 +439,53 @@ test('the ground shadow is visible without directional shadows and excludes over
   expect(result.restored).toEqual({ darker: 0, lighter: 0 });
 });
 
+test('zooming out keeps the grid and floor behind opaque parts', async ({ page }) => {
+  const bench = await lightingScene(page, 'sample');
+  const result = await bench.evaluate(({ root, draw, pixels }) => {
+    const grid = root.scene.getObjectByName('studio-grid')!;
+    const floor = root.scene.getObjectByName('ground-shadow')!;
+    const controls = root.controls as OrbitControls;
+    controls.enabled = false;
+    root.scene.background = null;
+    const camera = root.camera;
+    const origin = controls.target.clone();
+    const offset = camera.position.clone().sub(origin);
+    const samples = [];
+    for (const distance of [1, 3, 6, 10, 30]) {
+      camera.position.copy(offset).multiplyScalar(distance).add(origin);
+      camera.lookAt(origin);
+      draw();
+      // Draw just the scene in both cases to exclude the view cube. With no
+      // background, alpha identifies samples fully covered by the model.
+      root.gl.render(root.scene, camera);
+      const image = pixels();
+      floor.visible = grid.visible = false;
+      root.gl.render(root.scene, camera);
+      const model = pixels();
+      let covered = 0,
+        opaque = 0,
+        outside = 0;
+      for (let i = 0; i < model.length; i += 4) {
+        if (!model[i + 3] && image[i + 3] > 10) outside++;
+        if (model[i + 3] !== 255) continue;
+        opaque++;
+        if (Math.abs(model[i + 1] - image[i + 1]) > 4) covered++;
+      }
+      samples.push({ distance, opaque, outside, covered });
+      floor.visible = grid.visible = true;
+    }
+    camera.position.copy(origin).addScaledVector(offset, 0.1);
+    draw();
+    return { samples, close: camera.near };
+  });
+  expect(result.close).toBe(0.1);
+  for (const { distance, covered, outside, opaque } of result.samples) {
+    expect(opaque).toBeGreaterThan(50);
+    expect(outside).toBeGreaterThan(40);
+    expect(covered, `Floor covering the model at ${distance}× distance`).toBeLessThan(20);
+  }
+});
+
 test('tilting past the grid and floor depth crossover does not flash the grid', async ({
   page,
 }) => {

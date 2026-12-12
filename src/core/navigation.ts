@@ -4,8 +4,10 @@ import {
   PerspectiveCamera,
   Quaternion,
   Spherical,
+  Sphere,
   Vector3,
 } from 'three';
+import type { Mesh } from 'three';
 import { partPivot, sceneBounds, vec } from './geometry';
 import type { Part, Vec3 } from './types';
 
@@ -175,4 +177,37 @@ export function stepCamera(
     target.add(delta);
   }
   camera.updateMatrixWorld();
+}
+
+const depthSphere = new Sphere();
+const closeNear = 0.1;
+
+/** Preserve depth precision at a distance without cutting into close-up work. */
+export function fitViewDepth(camera: PerspectiveCamera, meshes: Iterable<Mesh>) {
+  camera.updateWorldMatrix(true, false);
+  let limit = Infinity;
+  for (const mesh of meshes) {
+    if (!mesh.visible || !mesh.parent?.visible) continue;
+    const { geometry } = mesh;
+    if (!geometry.boundingSphere) {
+      if (!geometry.getAttribute('position')?.count) continue;
+      geometry.computeBoundingSphere();
+    }
+    mesh.updateWorldMatrix(true, false);
+    depthSphere.copy(geometry.boundingSphere!).applyMatrix4(mesh.matrixWorld);
+    const distance = -depthSphere.center.applyMatrix4(camera.matrixWorldInverse).z;
+    if (distance + depthSphere.radius <= 0) continue;
+    // Keep the near plane within the first 1/64 of the empty space in front of
+    // the closest part. Leave ample room for editing handles in front of it.
+    limit = Math.min(limit, (distance - depthSphere.radius) / 64, camera.far / 64);
+    if (limit <= closeNear) break;
+  }
+  // Powers of two keep the projection stable through small changes in the view.
+  const near =
+    limit > closeNear && Number.isFinite(limit)
+      ? Math.max(closeNear, 2 ** Math.floor(Math.log2(limit)))
+      : closeNear;
+  if (near === camera.near) return;
+  camera.near = near;
+  camera.updateProjectionMatrix();
 }

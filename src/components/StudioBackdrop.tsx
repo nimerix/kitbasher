@@ -5,6 +5,9 @@ import { useXR } from '../core/xr-session';
 import { useEditor } from '../core/store';
 
 const key = 'kitbasher.dark-viewport';
+// The grid is transparent beyond this radius. Extending it hundreds of times farther
+// wastes fragments and loses enough depth precision for lines to show through parts.
+const gridRadius = 320;
 
 // The backdrop belongs to the editor, independent of the assembly's lights and materials.
 export function useDarkViewport() {
@@ -60,7 +63,7 @@ export function StudioBackdrop({ dark }: { dark: boolean }) {
         <Grid
           name="studio-grid"
           position={[0, -0.07, 0]}
-          args={[600, 600]}
+          args={[2 * gridRadius, 2 * gridRadius]}
           cellSize={10}
           sectionSize={50}
           cellThickness={0.68}
@@ -68,9 +71,8 @@ export function StudioBackdrop({ dark }: { dark: boolean }) {
           cellColor={dark || headset ? '#657084' : '#8c96a5'}
           sectionColor={dark || headset ? '#758094' : '#768294'}
           fadeFrom={0}
-          fadeDistance={320}
+          fadeDistance={gridRadius}
           fadeStrength={1.65}
-          infiniteGrid
         />
       ) : null}
     </>
