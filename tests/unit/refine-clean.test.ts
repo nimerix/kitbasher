@@ -308,19 +308,24 @@ describe('refine clean', () => {
     expect(inverted(model, mesh)).toBe(0);
   });
 
-  it('turns no triangle over at the strongest settings', () => {
-    for (const geometry of [rivetedPlate().geometry, softBox([2, 1.5, 1], 0.2)]) {
-      const model = modelOf(geometry);
-      const { mesh } = cleaned(model, {
-        smooth: 1,
-        sharpen: 1,
-        depth: maxCleanDepth,
-        size: maxCleanSize,
-      });
-      expect(inverted(model, mesh)).toBe(0);
-      expect(closedMesh(mesh)).toBe(true);
-    }
-  });
+  it.each([false, true])(
+    'turns no triangle over at the strongest settings with Polish and Repair folds %s',
+    (finish) => {
+      for (const geometry of [rivetedPlate().geometry, softBox([2, 1.5, 1], 0.2)]) {
+        const model = modelOf(geometry);
+        const { mesh } = cleaned(model, {
+          smooth: 1,
+          sharpen: 1,
+          polish: finish ? 1 : 0,
+          repairFolds: finish,
+          depth: maxCleanDepth,
+          size: maxCleanSize,
+        });
+        expect(inverted(model, mesh)).toBe(0);
+        expect(closedMesh(mesh)).toBe(true);
+      }
+    },
+  );
 
   it('moves only the painted area, easing in from its border', () => {
     const { geometry } = rivetedPlate({ noise: 0.01, ripple: 0 });
@@ -616,7 +621,7 @@ describe('refine clean square', () => {
     expect(turned(model, result)).toBe(0);
   });
 
-  it('squares only the painted area', () => {
+  it.each([false, true])('squares only the painted area with Hard surface %s', (hard) => {
     const model = modelOf(softStep(0.3, { ripple: 0 }));
     const { mesh: source } = model;
     const painted: number[] = [];
@@ -630,8 +635,7 @@ describe('refine clean square', () => {
     for (const t of painted)
       for (let k = 0; k < 3; k++) inPaint.add(weldedCorner(source, t, k as 0 | 1 | 2));
     const result = cleanSurface(model.mesh, model.topology, model.noise, model.step, {
-      ...off,
-      smooth: 0.5,
+      ...(hard ? hardSurfaceDefaults : { ...off, smooth: 0.5 }),
       square: 1,
       triangles: Uint32Array.from(painted),
     });
