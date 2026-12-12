@@ -154,10 +154,15 @@ test('compact pin callouts stay readable and stable while selecting and navigati
   await place(page, [10, 10, 1]);
   await place(page, [-1, 1, 1]);
   await page.getByRole('button', { name: 'Finish placing pins', exact: true }).click();
+  const marker = page.locator('.annotation-dot.is-anchor-actual').first();
+  const initial = await marker.boundingBox();
   await page.getByRole('button', { name: /^Preferences \(/ }).click();
   await page.getByRole('tab', { name: 'Markers' }).click();
   await page.getByRole('radio', { name: 'Callout', exact: true }).click();
   await page.keyboard.press('Escape');
+  // Preferences replaces the inspector with a wider panel. Wait for the restored
+  // canvas projection before comparing the labels across selection changes.
+  await expect.poll(() => marker.boundingBox()).toEqual(initial);
   const labels = page.locator('.annotation-label.anchor-marker');
   const leaders = page.locator('.annotation-leader');
   await expect(leaders).toHaveCount(3);
