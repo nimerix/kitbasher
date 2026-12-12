@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Eye, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { isTaskActive, useActivity } from '../core/activity';
-import { cleanDefaults } from '../core/refine-clean-settings';
+import { cleanDefaults, hardSurfaceDefaults } from '../core/refine-clean-settings';
 import type { EdgeInput, EdgePosition, EdgeSolve } from '../core/refine-edge';
 import type { RegionInput, RegionSolve, RegionShape, Treatment } from '../core/refine-region';
 import {
@@ -1076,14 +1076,18 @@ function CleanControls({ view, owned }: ModeProps) {
   const set = (options: Partial<Omit<RefineSession['clean'], 'running'>>) =>
     editor().setRefineClean(options);
   const idle =
-    !clean.smooth && !clean.sharpen && !clean.depth && !clean.square && !clean.repairFolds;
+    !clean.smooth &&
+    !clean.sharpen &&
+    !clean.polish &&
+    !clean.depth &&
+    !clean.square &&
+    !clean.repairFolds;
   const disabled = view.detect.running || idle || (clean.where === 'painted' && !painted);
   const autoSize = manualStart(autoRule('size', model), cleanSizeRange);
   return (
     <>
       <p className="anchor-help">
-        Start with Smooth and Sharpen. Use Depth for shallow relief. Use Square on painted corners
-        where the sides meet at about 90°.
+        Try Hard surface for panels and rims. Lower Polish to keep fine texture on curves.
       </p>
       <fieldset className="refine-settings" disabled={clean.running}>
         <Choice
@@ -1096,6 +1100,23 @@ function CleanControls({ view, owned }: ModeProps) {
           onChange={(where) => set({ where })}
         />
         {clean.where === 'painted' ? <PaintControls /> : null}
+        <div className="warp-gap-row">
+          <button
+            type="button"
+            className="button secondary"
+            onClick={() => set(hardSurfaceDefaults)}
+          >
+            Hard surface
+          </button>
+          <button
+            type="button"
+            className="button secondary"
+            aria-label="Reset clean settings"
+            onClick={() => set(cleanDefaults)}
+          >
+            Reset
+          </button>
+        </div>
         <SliderSetting
           label="Smooth"
           value={clean.smooth}
@@ -1107,6 +1128,12 @@ function CleanControls({ view, owned }: ModeProps) {
           value={clean.sharpen}
           owned={owned}
           onSet={(sharpen) => set({ sharpen })}
+        />
+        <SliderSetting
+          label="Polish"
+          value={clean.polish ?? 0}
+          owned={owned}
+          onSet={(polish) => set({ polish })}
         />
         <SliderSetting
           label="Depth"
@@ -1153,13 +1180,6 @@ function CleanControls({ view, owned }: ModeProps) {
         {clean.repairFolds ? (
           <p className="anchor-help">Untangle small patches where the scan crosses itself.</p>
         ) : null}
-        <button
-          type="button"
-          className="button secondary full-width refine-spaced"
-          onClick={() => set(cleanDefaults)}
-        >
-          Reset clean settings
-        </button>
       </fieldset>
       {clean.running ? (
         <>

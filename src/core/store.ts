@@ -4679,7 +4679,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   cleanRefine: async (action = 'add') => {
     const refine = readyRefine();
     if (!refine || refine.clean.running || refine.detect.running) return;
-    const { where, smooth, sharpen, depth, square, size, repairFolds } = refine.clean;
+    const { where, running: _running, ...settings } = refine.clean;
     if (where === 'painted' && !refine.triangles.length) return;
     const previous = action === 'update' ? refine.undo.at(-1) : null;
     if (action === 'update' && !canUpdateClean(refine)) return;
@@ -4700,12 +4700,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       result = await refineCode!.job.cleanRefineJob(
         model,
         {
-          smooth,
-          sharpen,
-          depth,
-          square,
-          size,
-          repairFolds,
+          ...settings,
           triangles:
             where === 'painted' ? Uint32Array.from(previous?.triangles ?? refine.triangles) : null,
         },
@@ -4746,7 +4741,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     completeTask(taskId);
     if (!result.moved.length && !result.mesh) {
       get().notify(
-        square > 0 && !result.squared
+        settings.square > 0 && !result.squared
           ? noSquareNotice
           : 'These settings leave the surface as it is.',
         'info',
@@ -4815,7 +4810,7 @@ export const useEditor = create<EditorState>((set, get) => ({
           ? 'Repaired 1 triangle crossing.'
           : `Repaired ${result.repaired} triangle crossings.`,
       );
-    if (square > 0 && !result.squared) notices.push(noSquareNotice);
+    if (settings.square > 0 && !result.squared) notices.push(noSquareNotice);
     else if (result.held) notices.push(heldNotice(result.held));
     if (notices.length) get().notify(notices.join(' '), 'info');
   },

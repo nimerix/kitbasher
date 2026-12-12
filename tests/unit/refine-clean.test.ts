@@ -7,6 +7,7 @@ import {
   cleanDefaults,
   cleanPlan,
   cleanSurface,
+  hardSurfaceDefaults,
   maxCleanDepth,
   maxCleanSize,
   minCleanSize,
@@ -191,6 +192,65 @@ describe('refine clean', () => {
     expect(after.rms).toBeLessThan(0.85 * before.rms);
     expect(inverted(model, mesh)).toBe(0);
     expect(closedMesh(mesh)).toBe(true);
+
+    const hard = cleaned(model, hardSurfaceDefaults).mesh;
+    const finish = profile(hard);
+    finish.gap.forEach((distance, i) => expect(distance).toBeLessThan(after.gap[i]));
+    expect(finish.rms).toBeLessThan(after.rms);
+    expect(inverted(model, hard)).toBe(0);
+    expect(closedMesh(hard)).toBe(true);
+  });
+
+  it('polishes the faces after aligning the edges, without erasing rivets', () => {
+    const { geometry, rivets } = rivetedPlate({ noise: 0.01, ripple: 0 });
+    const model = modelOf(geometry);
+    const base = { ...hardSurfaceDefaults, polish: 0, repairFolds: false };
+    const before = plate(cleaned(model, base).position, rivets);
+    const { mesh, position } = cleaned(model, { ...base, polish: 1 });
+    const finished = plate(position, rivets);
+    expect(finished.roughness).toBeLessThan(before.roughness * 0.9);
+    expect(finished.peak).toBeGreaterThan(before.peak * 0.94);
+    expect(closedMesh(mesh)).toBe(true);
+    expect(inverted(model, mesh)).toBe(0);
+  });
+
+  it('evens out skinny triangles within a flat panel without changing its height or border', () => {
+    const panel = new PlaneGeometry(12, 12, 12, 12);
+    panel.getAttribute('position').setX(84, 0.94);
+    const model = modelOf(panel);
+    const { mesh, step } = model;
+    const v = mesh.weldOf[84];
+    const { position, result } = cleaned(model, { polish: 1 });
+    const shift = mesh.position[3 * v] - position[3 * v];
+    expect(shift).toBeGreaterThan(step / 4);
+    expect(shift).toBeLessThanOrEqual(step / 3 + 1e-10);
+    for (const i of result.moved) {
+      expect(position[i * 3 + 2]).toBe(0);
+      expect(Math.abs(mesh.position[i * 3])).toBeLessThan(6);
+      expect(Math.abs(mesh.position[i * 3 + 1])).toBeLessThan(6);
+    }
+  });
+
+  it('uses the paint feather and pinned edges when Polish runs on its own', () => {
+    const model = modelOf(softStep(0.19, { step: 0.06, ripple: 0.006, noise: 0.005 }));
+    const { mesh, topology } = model;
+    const paint = Uint32Array.from(
+      Array.from({ length: mesh.triangleCount }, (_, i) => i).filter(
+        (t) => mesh.position[weldedCorner(mesh, t, 0) * 3] > 0.8,
+      ),
+    );
+    const inside = new Set(paint);
+    const withinPaint = (v: number) =>
+      topology.trianglesOf
+        .subarray(topology.triangleStart[v], topology.triangleStart[v + 1])
+        .every((t) => inside.has(t));
+    const pinned = cleaned(model, { polish: 1 }, paint).result.moved[0];
+    mesh.crease[pinned] = 1;
+    const { result } = cleaned(model, { polish: 1 }, paint);
+    const moved = new Set(result.moved);
+    expect(moved.size).toBeGreaterThan(0);
+    expect(moved.has(pinned)).toBe(false);
+    expect([...moved].every(withinPaint)).toBe(true);
   });
 
   it('leaves the triangles of a thin folded seam in place while cleaning its sides', () => {
@@ -203,6 +263,10 @@ describe('refine clean', () => {
     expect(result.moved.length).toBeGreaterThan(0);
     for (const v of result.moved)
       expect(Math.abs(model.mesh.position[v * 3])).toBeGreaterThan(0.11);
+    const polished = cleaned(model, hardSurfaceDefaults).result;
+    expect(polished.moved.length).toBeGreaterThan(0);
+    for (const v of polished.moved)
+      expect(Math.abs(model.mesh.position[v * 3])).toBeGreaterThan(0.21);
   });
 
   it('preserves a smooth sphere and uses Size to reach broader bends', () => {
@@ -363,7 +427,7 @@ describe('refine clean', () => {
 
   it('runs as a job the same as in-thread', async () => {
     const model = modelOf(softBox([1, 1, 1], 0.2));
-    const input = { ...cleanDefaults, triangles: null };
+    const input = { ...hardSurfaceDefaults, triangles: null };
     const direct = cleanSurface(model.mesh, model.topology, model.noise, model.step, input);
     const progress: number[] = [];
     const job = await cleanRefineJob(model, input, new AbortController().signal, (f) =>
