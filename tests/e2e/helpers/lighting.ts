@@ -9,19 +9,19 @@ export async function lightingScene(page: Page, scene: 'sample' | 'scan' | 'dens
   await expect(page.locator('canvas').first()).toBeVisible();
   return page.evaluateHandle(async (fixture) => {
     const urls = performance.getEntriesByType('resource').map((entry) => entry.name);
-    const { _roots } = await import(urls.find((url) => url.includes('/@react-three_fiber.js'))!);
-    const { useEditor, sceneLighting }: typeof import('../../../src/core/store') = await import(
-      urls.find((url) => /\/src\/core\/store\.ts/.test(url))!
-    );
+    const built = (window as any).__lightingTest;
+    const { _roots } =
+      built ?? (await import(urls.find((url) => url.includes('/@react-three_fiber.js'))!));
+    const { useEditor, sceneLighting }: typeof import('../../../src/core/store') =
+      built ?? (await import(urls.find((url) => /\/src\/core\/store\.ts/.test(url))!));
     const {
       useDisplayPerformance,
       displayProxy,
-    }: typeof import('../../../src/core/display-performance') = await import(
-      urls.find((url) => /\/src\/core\/display-performance\.ts/.test(url))!
-    );
-    const three: typeof import('three') = await import(
-      urls.find((url) => /\/deps\/three\.js/.test(url))!
-    );
+    }: typeof import('../../../src/core/display-performance') =
+      built ??
+      (await import(urls.find((url) => /\/src\/core\/display-performance\.ts/.test(url))!));
+    const three: typeof import('three') =
+      built?.three ?? (await import(urls.find((url) => /\/deps\/three\.js/.test(url))!));
     const state = (): RootState => _roots.get(document.querySelector('canvas'))?.store.getState();
     const tick = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     while (!state()?.controls) await tick();

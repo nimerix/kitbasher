@@ -3,13 +3,7 @@ import type { BufferAttribute } from 'three';
 import type { OrbitControls } from 'three-stdlib';
 import { lightingScene } from './helpers/lighting';
 
-// Opt in with KITBASHER_LIGHTING_BENCH=1. A second local Vite server can serve the same
-// workbench from an earlier revision, while using this test harness for both measurements.
-test.skip(!process.env.KITBASHER_LIGHTING_BENCH, 'Opt-in viewport benchmark');
-test.use({
-  baseURL: process.env.KITBASHER_LIGHTING_URL ?? 'http://127.0.0.1:5173',
-  deviceScaleFactor: 2,
-});
+test.use({ deviceScaleFactor: 2 });
 
 for (const fixture of ['sample', 'scan', 'multi', 'dense', 'auto', 'brush'] as const) {
   test(`times complete frames and shadow cost on ${fixture}`, async ({ page, browser }) => {
