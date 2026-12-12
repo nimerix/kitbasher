@@ -1,21 +1,18 @@
-import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
   BackSide,
   Layers,
   Mesh,
   OrthographicCamera,
-  PlaneGeometry,
   Quaternion,
   ShaderMaterial,
   Sphere,
-  UniformsUtils,
+  Vector2,
   Vector3,
   WebGLRenderTarget,
 } from 'three';
-import type { DirectionalLight, PointLight } from 'three';
-import { HorizontalBlurShader } from 'three/addons/shaders/HorizontalBlurShader.js';
-import { VerticalBlurShader } from 'three/addons/shaders/VerticalBlurShader.js';
+import type { DirectionalLight, MeshBasicMaterial, PlaneGeometry, PointLight } from 'three';
 import { sceneBounds, triangleCount } from '../core/geometry';
 import { sceneLighting, useEditor } from '../core/store';
 import { useXR } from '../core/xr-session';
@@ -157,19 +154,12 @@ function Lights({ casters }: { casters?: ShadowCasters }) {
   );
 }
 
-const blurMaterial = (shader: typeof HorizontalBlurShader | typeof VerticalBlurShader) => {
-  const material = new ShaderMaterial({
-    ...shader,
-    uniforms: UniformsUtils.clone(shader.uniforms),
-  });
-  material.depthTest = false;
-  return material;
-};
+const groundSize = 256;
 
 /** The nearest surface seen from below determines opacity, independent of draw order. */
-function groundResources() {
-  const target = new WebGLRenderTarget(256, 256);
-  const blurred = new WebGLRenderTarget(256, 256, { depthBuffer: false });
+function groundResources(plane: PlaneGeometry) {
+  const target = new WebGLRenderTarget(groundSize, groundSize);
+  const blurred = new WebGLRenderTarget(groundSize, groundSize, { depthBuffer: false });
   const camera = new OrthographicCamera();
   camera.layers.set(groundLayer);
   camera.rotation.x = Math.PI / 2;
@@ -181,23 +171,54 @@ function groundResources() {
       gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0 - gl_FragCoord.z);
     }`,
   });
-  const plane = new PlaneGeometry(1, 1).rotateX(Math.PI / 2);
-  const horizontal = blurMaterial(HorizontalBlurShader);
-  const vertical = blurMaterial(VerticalBlurShader);
-  const blurPlane = new Mesh(plane, horizontal);
+  // Convolve the original nine-tap filters at 2.5 and 1 texel spacing. Each
+  // bilinear lookup combines two adjacent weights, in one pass per axis.
+  const blur = new ShaderMaterial({
+    depthTest: false,
+    depthWrite: false,
+    uniforms: {
+      source: { value: target.texture },
+      direction: { value: new Vector2() },
+      coverage: { value: target.texture.repeat },
+    },
+    vertexShader: `uniform vec2 coverage;
+      varying vec2 vUv;
+      void main() {
+        vec2 p = (uv * 2.0 - 1.0) * coverage;
+        vUv = p * 0.5 + 0.5;
+        gl_Position = vec4(p, 0.0, 1.0);
+      }`,
+    fragmentShader: `uniform sampler2D source;
+      uniform vec2 direction;
+      varying vec2 vUv;
+      float pairAt(float distance) {
+        vec2 d = direction * distance;
+        return texture2D(source, vUv + d).a + texture2D(source, vUv - d).a;
+      }
+      void main() {
+        float alpha = texture2D(source, vUv).a * 0.059468565
+          + pairAt(1.48406045) * 0.122632338
+          + pairAt(3.49180820) * 0.111269530
+          + pairAt(5.49284860) * 0.091158178
+          + pairAt(7.45654054) * 0.070111233
+          + pairAt(9.40483931) * 0.044863170
+          + pairAt(11.37413605) * 0.022948470
+          + pairAt(13.35714286) * 0.007282800;
+        gl_FragColor = vec4(0.0, 0.0, 0.0, alpha);
+      }`,
+  });
+  const blurPlane = new Mesh(plane, blur);
+  blurPlane.frustumCulled = false;
   blurPlane.layers.set(groundLayer);
   return {
     target,
     blurred,
     camera,
     depth,
-    plane,
-    horizontal,
-    vertical,
+    blur,
     blurPlane,
     dispose() {
-      for (const resource of [target, blurred, depth, plane, horizontal, vertical])
-        resource.dispose();
+      for (const resource of [target, blurred, depth, blur]) resource.dispose();
     },
   };
 }
@@ -205,29 +226,43 @@ function groundResources() {
 // Keep the sample's softness at any scene scale. The textures themselves never resize.
 const groundReference = 76;
 function GroundShadow({ casters }: { casters: ShadowCasters }) {
-  const surface = useRef<Mesh>(null);
-  const kit = useMemo(groundResources, []);
-  useEffect(() => () => kit.dispose(), [kit]);
+  const surface = useRef<Mesh<PlaneGeometry, MeshBasicMaterial>>(null);
+  const resources = useRef<ReturnType<typeof groundResources>>(null);
+  useLayoutEffect(() => {
+    const mesh = surface.current!;
+    const kit = groundResources(mesh.geometry);
+    resources.current = kit;
+    mesh.material.map = kit.target.texture;
+    mesh.material.needsUpdate = true;
+    casters.reset();
+    return () => {
+      resources.current = null;
+      mesh.material.map = null;
+      kit.dispose();
+    };
+  }, [casters]);
   useFrame(({ gl, scene }) => {
+    const kit = resources.current;
+    if (!kit) return;
     const mesh = surface.current!;
     mesh.visible = !casters.empty;
     if (!mesh.visible || !casters.beginRender(mesh)) return;
     const { center, radius } = casters;
     const step = radius / groundReference;
     const size = 300 * step;
-    const cell = size / 256;
+    const cell = size / groundSize;
     mesh.position.set(
       Math.round(center.x / cell) * cell,
       -0.1 * Math.min(step, 1),
       Math.round(center.z / cell) * cell,
     );
-    const { camera, target, blurred, blurPlane, horizontal, vertical } = kit;
+    const { camera, target, blurred, blurPlane, blur } = kit;
     // Only blend the occupied rectangle and the 14-texel reach of the blur, with a
     // texel on each side for filtering and snapping the center. Keep the same UVs.
     const { min, max } = casters.bounds;
     const width = Math.min(size, max.x - min.x + 32 * cell);
     const depth = Math.min(size, max.z - min.z + 32 * cell);
-    mesh.scale.set(width, 1, depth);
+    mesh.scale.set(width, depth, 1);
     target.texture.repeat.set(width / size, depth / size);
     target.texture.offset.set((1 - width / size) / 2, (1 - depth / size) / 2);
     camera.position.copy(mesh.position);
@@ -247,20 +282,14 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
       scene.overrideMaterial = kit.depth;
       gl.setRenderTarget(target);
       gl.render(scene, camera);
-      blurPlane.position.copy(mesh.position);
-      blurPlane.position.y += camera.far / 2;
-      blurPlane.scale.setScalar(size);
-      horizontal.uniforms.tDiffuse.value = target.texture;
-      vertical.uniforms.tDiffuse.value = blurred.texture;
-      for (const amount of [2.5, 1]) {
-        horizontal.uniforms.h.value = vertical.uniforms.v.value = amount / 256;
-        blurPlane.material = horizontal;
-        gl.setRenderTarget(blurred);
-        gl.render(blurPlane, camera);
-        blurPlane.material = vertical;
-        gl.setRenderTarget(target);
-        gl.render(blurPlane, camera);
-      }
+      blur.uniforms.source.value = target.texture;
+      blur.uniforms.direction.value.set(1 / groundSize, 0);
+      gl.setRenderTarget(blurred);
+      gl.render(blurPlane, camera);
+      blur.uniforms.source.value = blurred.texture;
+      blur.uniforms.direction.value.set(0, 1 / groundSize);
+      gl.setRenderTarget(target);
+      gl.render(blurPlane, camera);
     } finally {
       gl.setRenderTarget(previous, face, level);
       scene.overrideMaterial = override;
@@ -268,12 +297,12 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
     }
   });
   return (
-    <mesh ref={surface} geometry={kit.plane} name="ground-shadow">
+    <mesh ref={surface} rotation-x={Math.PI / 2} name="ground-shadow">
+      <planeGeometry />
       <meshBasicMaterial
         side={BackSide}
         transparent
         toneMapped={false}
-        map={kit.target.texture}
         opacity={0.48}
         depthWrite={false}
       />
