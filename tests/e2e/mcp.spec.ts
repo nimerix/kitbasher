@@ -470,6 +470,32 @@ test('refusing an ordinary shared edit discards its queued undo', async ({ page 
   expect(undoRequests).toEqual([]);
 });
 
+async function startSharedSculpt(page: Page, name = 'Sculpt block') {
+  // The live host can load the part list before the viewport bundle. Wait for a
+  // painted canvas before sending camera shortcuts and the first pointer events.
+  await page.waitForFunction(() => {
+    const gl = document
+      .querySelector<HTMLCanvasElement>('canvas[data-engine]')
+      ?.getContext('webgl2');
+    if (!gl) return false;
+    const pixel = new Uint8Array(4);
+    gl.readPixels(
+      gl.drawingBufferWidth >> 1,
+      gl.drawingBufferHeight >> 1,
+      1,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      pixel,
+    );
+    return pixel[3] > 0;
+  });
+  await page.locator(part(name)).click();
+  await page.keyboard.press('1');
+  await page.keyboard.press('Home');
+  await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+}
+
 for (const replaceScene of [false, true]) {
   test(
     replaceScene
@@ -493,10 +519,7 @@ for (const replaceScene of [false, true]) {
       };
       await rename(acceptedName);
       await expect(page.getByRole('button', { name: /^Undo \((⌘|Ctrl)\+Z\)$/ })).toBeEnabled();
-      await page.locator(part('Sculpt block')).click();
-      await page.keyboard.press('1');
-      await page.keyboard.press('Home');
-      await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+      await startSharedSculpt(page);
       const canvas = (await page.locator('canvas').boundingBox())!;
       const point = { x: canvas.x + canvas.width / 2 + 8, y: canvas.y + canvas.height / 2 - 7 };
 
@@ -566,10 +589,7 @@ test('publishes Delete queued behind a stroke interrupted by a shared pose updat
   });
   const { url } = await call('open_live_view', { open_browser: false });
   await page.goto(url);
-  await page.locator(part('Sculpt block')).click();
-  await page.keyboard.press('1');
-  await page.keyboard.press('Home');
-  await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+  await startSharedSculpt(page);
   const radius = page.getByRole('spinbutton', { name: 'Radius', exact: true });
   await radius.fill('0.12');
   await radius.press('Enter');
@@ -866,10 +886,7 @@ for (const replyOrder of [
     );
     await page.getByRole('button', { name: 'Open scene', exact: true }).click();
     const original = await opening;
-    await page.locator(part('New block')).click();
-    await page.keyboard.press('1');
-    await page.keyboard.press('Home');
-    await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+    await startSharedSculpt(page, 'New block');
     const box = (await page.locator('canvas').boundingBox())!;
     await queueAfterPenRelease(
       page,
@@ -1111,10 +1128,7 @@ for (const failure of [
     });
     const { url } = await call('open_live_view', { open_browser: false });
     await page.goto(url);
-    await page.locator(part('Sculpt block')).click();
-    await page.keyboard.press('1');
-    await page.keyboard.press('Home');
-    await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+    await startSharedSculpt(page);
     const box = (await page.locator('canvas').boundingBox())!;
     const point = { x: box.x + box.width / 2 + 8, y: box.y + box.height / 2 - 7 };
     let settle = () => {};
@@ -1173,10 +1187,7 @@ test('shared sculpt strokes keep their checkpoints and refuse a stale target pos
   });
   const { url } = await call('open_live_view', { open_browser: false });
   await page.goto(url);
-  await page.locator(part('Sculpt block')).click();
-  await page.keyboard.press('1');
-  await page.keyboard.press('Home');
-  await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+  await startSharedSculpt(page);
   const radius = page.getByRole('spinbutton', { name: 'Radius', exact: true });
   await radius.fill('1.5');
   await radius.press('Enter');
@@ -1258,10 +1269,7 @@ test('an ordinary edit between queued strokes preserves a newer remote mesh', as
   });
   const { url } = await call('open_live_view', { open_browser: false });
   await page.goto(url);
-  await page.locator(part('Sculpt block')).click();
-  await page.keyboard.press('1');
-  await page.keyboard.press('Home');
-  await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+  await startSharedSculpt(page);
   const radius = page.getByRole('spinbutton', { name: 'Radius', exact: true });
   await radius.fill('1.5');
   await radius.press('Enter');
@@ -1342,10 +1350,7 @@ test('a remote mesh survives the delayed response for a single sculpt stroke', a
   });
   const { url } = await call('open_live_view', { open_browser: false });
   await page.goto(url);
-  await page.locator(part('Sculpt block')).click();
-  await page.keyboard.press('1');
-  await page.keyboard.press('Home');
-  await page.getByRole('button', { name: 'Sculpt', exact: true }).click();
+  await startSharedSculpt(page);
   const radius = page.getByRole('spinbutton', { name: 'Radius', exact: true });
   await radius.fill('1.5');
   await radius.press('Enter');
