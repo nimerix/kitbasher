@@ -19,7 +19,13 @@ import { sceneBounds, triangleCount } from '../core/geometry';
 import { sceneLighting, useEditor } from '../core/store';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
-import { fitShadow, groundLayer, ShadowCasters } from './shadow-casters';
+import {
+  denseTriangles,
+  fitShadow,
+  groundLayer,
+  shadowSize,
+  ShadowCasters,
+} from './shadow-casters';
 import type { Part, SceneLight } from '../core/types';
 
 export interface SceneFrame {
@@ -45,10 +51,6 @@ overlayLayers.set(overlayLayer);
 
 // About 0.2 mm on the sample assembly.
 const shadowBias = -0.00066;
-
-// A headset draws the scene twice each frame and has a phone's graphics, so past this many
-// triangles it goes without the extra pass that shadows need.
-const denseTriangles = 300_000;
 
 const eye = new Vector3();
 const turned = new Quaternion();
@@ -110,7 +112,7 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
       intensity={light.intensity}
       castShadow={!!casters}
       shadow-autoUpdate={false}
-      shadow-mapSize={[2048, 2048]}
+      shadow-mapSize={[shadowSize, shadowSize]}
       shadow-bias={shadowBias}
     />
   );
@@ -267,12 +269,12 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
   }, [casters]);
   useFrame(({ gl, scene, clock, invalidate }) => {
     const kit = resources.current;
-    if (!kit) return;
+    if (!kit || (casters.deferred && !kit.pending)) return;
     const mesh = surface.current!;
     mesh.visible = !casters.empty;
     if (!mesh.visible) return;
-    // A dense brush stroke changes vertices every frame. Keep direct shadows live
-    // and reuse the soft floor image for up to 50 ms. Always draw the final shape
+    // Dense brush strokes can reuse the soft floor image for up to 50 ms,
+    // independently of the sharper direct shadows. Always draw the final shape
     // on the first quiet frame, including when rendering on demand.
     const deforming = casters.deforming && casters.triangles > denseTriangles;
     if (deforming && clock.elapsedTime - kit.lastDeformation < 0.05) {
@@ -376,7 +378,11 @@ export const SceneLighting = memo(function SceneLighting() {
     return () => canvas.removeEventListener('webglcontextrestored', restore);
   }, [canvas, casters, invalidate]);
   // After the headset places held parts, before the lights and the ground camera.
-  useFrame(() => casters?.update(partMeshes.values()), -1);
+  useFrame(() => {
+    casters?.update(partMeshes.values());
+    // Flush a sub-texel stroke on the next frame even if input stops.
+    if (casters?.deferred) invalidate();
+  }, -1);
   return (
     <>
       <Lights casters={casters} />

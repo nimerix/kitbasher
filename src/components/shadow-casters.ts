@@ -32,6 +32,10 @@ export function stablePartShadows(shader: WebGLProgramParametersWithUniforms) {
   );
 }
 
+export const denseTriangles = 300_000;
+export const shadowSize = 2048;
+const shadowExtent = 1.12;
+
 const basis = new Matrix4();
 const origin = new Vector3();
 const axis = new Vector3();
@@ -44,7 +48,7 @@ export function fitShadow(
   radius: number,
 ) {
   const view = light.shadow.camera;
-  const extent = 1.12 * radius;
+  const extent = shadowExtent * radius;
   const texel = (2 * extent) / light.shadow.mapSize.x;
   const target = light.target.position.copy(center);
   basis.lookAt(direction, origin, view.up);
@@ -86,6 +90,61 @@ function sameShift(before: Matrix4, after: Matrix4, offset: Vector3, first: bool
   return offset.distanceToSquared(axis) < 1e-18;
 }
 
+// Compare only the vertices the brush uploads, against their positions at the last
+// shadow draw. A different footprint or a larger edit always renders immediately.
+class BrushFootprint {
+  private offsets = new Uint32Array(4096);
+  private points = new Float32Array(this.offsets.length * 3);
+  private count = 0;
+  mesh?: Mesh;
+
+  withinQuarterTexel(mesh: Mesh, radius: number) {
+    const position = mesh.geometry.getAttribute('position');
+    let reuse = this.mesh === mesh;
+    this.mesh = undefined;
+    if ('data' in position || position.itemSize !== 3 || position.normalized) return false;
+    const { array, updateRanges } = position;
+    if (
+      !(array instanceof Float32Array) ||
+      !updateRanges.length ||
+      updateRanges.length > this.offsets.length
+    )
+      return false;
+
+    const texel = (2 * shadowExtent * radius) / shadowSize;
+    const limit = texel / (4 * mesh.matrixWorld.getMaxScaleOnAxis());
+    let n = 0;
+    for (const { start, count } of updateRanges) {
+      const end = start + count;
+      if (start % 3 || count % 3 || end > array.length || n + count / 3 > this.offsets.length)
+        return false;
+      for (let i = start; reuse && i < end; i += 3) {
+        const j = 3 * n + i - start;
+        const x = array[i] - this.points[j];
+        const y = array[i + 1] - this.points[j + 1];
+        const z = array[i + 2] - this.points[j + 2];
+        reuse = this.offsets[j / 3] === i && x * x + y * y + z * z <= limit * limit;
+      }
+      n += count / 3;
+    }
+    if (!n) return false;
+    this.mesh = mesh;
+    if (reuse && n === this.count) return true;
+    // Leave the reference untouched on reused frames so small movements add up.
+    this.count = n;
+    n = 0;
+    for (const { start, count } of updateRanges) {
+      for (let i = start; i < start + count; i += 3, n++) {
+        this.offsets[n] = i;
+        this.points[3 * n] = array[i];
+        this.points[3 * n + 1] = array[i + 1];
+        this.points[3 * n + 2] = array[i + 2];
+      }
+    }
+    return false;
+  }
+}
+
 /**
  * Observe what will actually cast a shadow this frame. The editor document alone misses
  * isolation, explosion, a headset grab and in-place Sculpt, Refine and Warp previews.
@@ -93,6 +152,7 @@ function sameShift(before: Matrix4, after: Matrix4, offset: Vector3, first: bool
  */
 export class ShadowCasters {
   private previous: Caster[] = [];
+  private brush?: BrushFootprint;
   private proxyMaps = new WeakSet<object>();
   private usingProxy = false;
   private proxyChanged = false;
@@ -105,13 +165,15 @@ export class ShadowCasters {
   radius = 1;
   changed = true;
   deforming = false;
+  deferred = false;
   triangles = 0;
 
   update(meshes: Iterable<Mesh>) {
     let length = 0;
     let moved = 0;
     let changed = this.invalidated;
-    let deformed = false;
+    let deformed = 0;
+    let edited: Mesh | undefined;
     this.invalidated = false;
     this.usingProxy = this.proxyChanged = false;
     for (const mesh of meshes) {
@@ -153,7 +215,8 @@ export class ShadowCasters {
       } else {
         if (before.version !== version) {
           before.version = version;
-          deformed = true;
+          deformed++;
+          edited = mesh;
         }
         if (!before.matrix.equals(mesh.matrixWorld)) {
           if (!sameShift(before.matrix, mesh.matrixWorld, this.offset, moved === 0)) changed = true;
@@ -165,9 +228,28 @@ export class ShadowCasters {
       length++;
     }
     changed ||= length !== this.previous.length;
-    this.deforming = deformed && !moved && !changed && !this.proxyChanged;
+    this.deforming = deformed > 0 && !moved && !changed && !this.proxyChanged;
+    // The first frame without a matching edit must publish the exact final surface.
+    const pending = this.deferred;
+    this.deferred = false;
+    if (
+      this.deforming &&
+      deformed === 1 &&
+      edited &&
+      !this.usingProxy &&
+      this.triangles > denseTriangles
+    ) {
+      this.brush ??= new BrushFootprint();
+      this.deferred = this.brush.withinQuarterTexel(edited, this.radius);
+    } else if (this.brush) this.brush.mesh = undefined;
+    if (this.deferred) {
+      this.translation = null;
+      this.changed = false;
+      return;
+    }
+    changed ||= pending;
     this.translation = moved && moved === length && !changed && !deformed ? this.offset : null;
-    this.changed = changed || deformed || moved > 0;
+    this.changed = changed || deformed > 0 || moved > 0;
     if (!this.changed) return;
     if (this.translation) {
       this.bounds.translate(this.translation);

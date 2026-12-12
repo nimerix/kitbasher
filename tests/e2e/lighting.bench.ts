@@ -1,21 +1,30 @@
 import { expect, test } from '@playwright/test';
-import type { BufferAttribute } from 'three';
 import type { OrbitControls } from 'three-stdlib';
 import { lightingScene } from './helpers/lighting';
 
 test.use({ deviceScaleFactor: 2 });
 
-for (const fixture of ['sample', 'scan', 'multi', 'dense', 'auto', 'brush'] as const) {
+for (const fixture of [
+  'sample',
+  'scan',
+  'multi',
+  'dense',
+  'auto',
+  'brush',
+  'large',
+  'fast-stroke',
+] as const) {
   test(`times complete frames and shadow cost on ${fixture}`, async ({ page, browser }) => {
     test.setTimeout(180_000);
     const scene = await lightingScene(
       page,
-      fixture === 'auto' || fixture === 'brush' ? 'dense' : fixture,
+      fixture === 'auto' || fixture === 'brush' || fixture === 'fast-stroke' ? 'dense' : fixture,
     );
     const report = await scene.evaluate(
       async (
         {
           root,
+          brush,
           gl,
           part,
           lights,
@@ -36,10 +45,9 @@ for (const fixture of ['sample', 'scan', 'multi', 'dense', 'auto', 'brush'] as c
         const up = offset.clone().set(0, 1, 0);
         const pixel = new Uint8Array(4);
         const base = part('base');
-        const positions =
-          mode === 'brush'
-            ? (part('scan').geometry.getAttribute('position') as BufferAttribute)
-            : null;
+        const stamp =
+          mode === 'brush' || mode === 'large' || mode === 'fast-stroke' ? brush() : null;
+        const step = mode === 'large' ? 0.02 : mode === 'fast-stroke' ? 0.1 : 0.01;
         let maps = 0,
           ground = 0;
         base.onBeforeShadow = () => maps++;
@@ -49,11 +57,9 @@ for (const fixture of ['sample', 'scan', 'multi', 'dense', 'auto', 'brush'] as c
         const batch = () => {
           const start = performance.now();
           for (let i = 0; i < frames; i++) {
-            if (positions) {
-              // One small in-place surface update per simulated 60 Hz frame.
-              positions.setX(0, i / 100);
-              positions.addUpdateRange(0, 3);
-              positions.needsUpdate = true;
+            if (stamp) {
+              // Alternate directions at 60 Hz. The fast stroke moves more than one shadow texel per frame.
+              stamp(Math.abs(i - frames / 2) * step);
               root.advance(root.clock.elapsedTime + 1 / 60);
             } else {
               root.camera.position
