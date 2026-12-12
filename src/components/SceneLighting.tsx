@@ -1,8 +1,10 @@
 import { memo, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
+import type { RootState } from '@react-three/fiber';
 import {
   BackSide,
   Layers,
+  Matrix4,
   Mesh,
   OrthographicCamera,
   Quaternion,
@@ -48,8 +50,22 @@ const shadowBias = -0.00066;
 // triangles it goes without the extra pass that shadows need.
 const denseTriangles = 300_000;
 
-const scratch = new Vector3();
+const eye = new Vector3();
 const turned = new Quaternion();
+const scale = new Vector3();
+const headsetView = new Matrix4();
+
+function readView({ camera, gl }: RootState) {
+  if (gl.xr.isPresenting) {
+    // Three copies this frame's eye pose to the regular camera later, inside render().
+    headsetView.copy(gl.xr.getCamera().matrix);
+    if (camera.parent) headsetView.premultiply(camera.parent.matrixWorld);
+    headsetView.decompose(eye, turned, scale);
+  } else {
+    camera.updateWorldMatrix(true, false);
+    camera.matrixWorld.decompose(eye, turned, scale);
+  }
+}
 
 function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?: ShadowCasters }) {
   const ref = useRef<DirectionalLight>(null);
@@ -71,11 +87,11 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
     }
     invalidate();
   }, [direction, light.camera, casters, invalidate]);
-  useFrame(({ camera }) => {
+  useFrame((state) => {
     const current = ref.current!;
     if (light.camera) {
-      // In a headset the camera sits in the room, which is itself turned within the scene.
-      current.position.copy(direction).applyQuaternion(camera.getWorldQuaternion(turned));
+      readView(state);
+      current.position.copy(direction).applyQuaternion(turned);
     } else if (casters?.beginRender(current, current.shadow.needsUpdate)) {
       fitShadow(current, direction, casters.center, casters.radius);
     } else if (casters?.translation) {
@@ -106,17 +122,16 @@ function PointSceneLight({ light }: { light: SceneLight }) {
   useLayoutEffect(() => {
     invalidate();
   }, [light, invalidate]);
-  useFrame(({ camera }) => {
-    if (!ref.current) return;
+  useFrame((state) => {
+    const current = ref.current!;
+    if (!light.camera && !state.gl.xr.isPresenting) {
+      current.distance = light.range;
+      return;
+    }
+    readView(state);
     // The shader measures range from the camera, which a headset places in a room of meters.
-    ref.current.distance = light.range / camera.getWorldScale(scratch).x;
-    if (!light.camera) return;
-    camera.updateMatrixWorld();
-    // Not the camera's matrix, which in a headset also carries the scale of the room.
-    ref.current.position
-      .fromArray(light.position)
-      .applyQuaternion(camera.getWorldQuaternion(turned))
-      .add(camera.getWorldPosition(scratch));
+    current.distance = light.range / scale.x;
+    if (light.camera) current.position.fromArray(light.position).applyQuaternion(turned).add(eye);
   });
   return (
     <pointLight
