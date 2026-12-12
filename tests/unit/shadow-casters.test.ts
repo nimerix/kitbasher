@@ -98,6 +98,30 @@ describe('shadow updates', () => {
     expect(casters.changed).toBe(true);
   });
 
+  it('only carries a map along for a shared translation with unchanged geometry', () => {
+    const a = block(),
+      b = block();
+    const casters = new ShadowCasters();
+    const update = () => {
+      casters.update([a.mesh, b.mesh]);
+      return casters.beginRender(a.mesh);
+    };
+    expect(update()).toBe(true);
+    a.group.position.x = b.group.position.x = 2;
+    expect(update()).toBe(false);
+    expect(casters.translation?.toArray()).toEqual([2, 0, 0]);
+    expect(casters.bounds.min.x).toBe(-3);
+    a.group.position.x = 7;
+    b.group.position.x = 8;
+    expect(update()).toBe(true);
+    a.group.rotation.y = b.group.rotation.y = 0.5;
+    expect(update()).toBe(true);
+    a.group.position.y = b.group.position.y = 4;
+    a.mesh.geometry.getAttribute('position').needsUpdate = true;
+    expect(update()).toBe(true);
+    expect(casters.translation).toBeNull();
+  });
+
   it('does not resize the map repeatedly near a size boundary', () => {
     const { mesh, group } = block();
     const casters = new ShadowCasters();

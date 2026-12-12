@@ -76,6 +76,16 @@ interface Caster {
   wireframe: boolean;
 }
 
+/** An affine transform may change only its last column, by the same amount on every part. */
+function sameShift(before: Matrix4, after: Matrix4, offset: Vector3, first: boolean) {
+  const a = before.elements,
+    b = after.elements;
+  for (let i = 0; i < 12; i++) if (a[i] !== b[i]) return false;
+  axis.set(b[12] - a[12], b[13] - a[13], b[14] - a[14]);
+  if (first) offset.copy(axis);
+  return offset.distanceToSquared(axis) < 1e-18;
+}
+
 /**
  * Observe what will actually cast a shadow this frame. The editor document alone misses
  * isolation, explosion, a headset grab and in-place Sculpt, Refine and Warp previews.
@@ -87,6 +97,8 @@ export class ShadowCasters {
   private usingProxy = false;
   private proxyChanged = false;
   private invalidated = true;
+  private offset = new Vector3();
+  translation: Vector3 | null = null;
   readonly bounds = new Box3();
   private box = new Box3();
   readonly center = new Vector3();
@@ -97,6 +109,7 @@ export class ShadowCasters {
 
   update(meshes: Iterable<Mesh>) {
     let length = 0;
+    let moved = 0;
     let changed = this.invalidated;
     let deformed = false;
     this.invalidated = false;
@@ -123,8 +136,7 @@ export class ShadowCasters {
         before.indexVersion !== index?.version ||
         before.start !== drawRange.start ||
         before.count !== drawRange.count ||
-        before.wireframe !== wireframe ||
-        !before.matrix.equals(mesh.matrixWorld)
+        before.wireframe !== wireframe
       ) {
         changed = true;
         this.previous[length] = {
@@ -138,17 +150,30 @@ export class ShadowCasters {
           count: drawRange.count,
           wireframe,
         };
-      } else if (before.version !== version) {
-        before.version = version;
-        deformed = true;
+      } else {
+        if (before.version !== version) {
+          before.version = version;
+          deformed = true;
+        }
+        if (!before.matrix.equals(mesh.matrixWorld)) {
+          if (!sameShift(before.matrix, mesh.matrixWorld, this.offset, moved === 0)) changed = true;
+          moved++;
+          before.matrix.copy(mesh.matrixWorld);
+        }
       }
       this.previous[length].proxy = proxy;
       length++;
     }
     changed ||= length !== this.previous.length;
-    this.deforming = deformed && !changed && !this.proxyChanged;
-    this.changed = changed || deformed;
+    this.deforming = deformed && !moved && !changed && !this.proxyChanged;
+    this.translation = moved && moved === length && !changed && !deformed ? this.offset : null;
+    this.changed = changed || deformed || moved > 0;
     if (!this.changed) return;
+    if (this.translation) {
+      this.bounds.translate(this.translation);
+      this.center.add(this.translation);
+      return;
+    }
     this.previous.length = length;
     this.bounds.makeEmpty();
     this.triangles = 0;
@@ -170,7 +195,8 @@ export class ShadowCasters {
   // Keep full-detail maps through a camera-only swap. When the original returns,
   // refresh only the lights or ground that actually rendered a temporary mesh.
   beginRender(owner: object, dirty = false) {
-    if (!dirty && !this.changed && !(this.proxyChanged && this.proxyMaps.has(owner))) return false;
+    const refit = this.changed && !this.translation;
+    if (!dirty && !refit && !(this.proxyChanged && this.proxyMaps.has(owner))) return false;
     if (this.usingProxy) this.proxyMaps.add(owner);
     else this.proxyMaps.delete(owner);
     return true;
