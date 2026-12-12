@@ -1,14 +1,40 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { BoxGeometry } from 'three';
+import { BoxGeometry, BufferAttribute, InterleavedBuffer, InterleavedBufferAttribute } from 'three';
 import { snapshotGeometry } from '../../src/core/geometry-transfer';
 import { releaseIdleMeshWorker } from '../../src/core/mesh-job';
-import { displayProxy } from '../../src/core/display-performance';
+import { batchMeshUploads, displayProxy } from '../../src/core/display-performance';
 import { requestTaskCancellation, useActivity } from '../../src/core/activity';
 
 beforeEach(() => useActivity.setState({ tasks: [], notifications: [] }));
 afterEach(() => {
   releaseIdleMeshWorker();
   vi.unstubAllGlobals();
+});
+
+it('batches nearby GPU updates without dropping edits or uploading distant gaps', () => {
+  const geometry = new BoxGeometry();
+  const positions = new BufferAttribute(new Float32Array(20004), 3);
+  geometry.setAttribute('position', positions);
+  const interleaved = new InterleavedBuffer(new Float32Array(20004), 6);
+  geometry.setAttribute('normal', new InterleavedBufferAttribute(interleaved, 3, 0));
+  geometry.setAttribute('color', new InterleavedBufferAttribute(interleaved, 3, 3));
+  for (const buffer of [positions, interleaved]) {
+    buffer.addUpdateRange(15000, 30);
+    buffer.addUpdateRange(3753, 147);
+    buffer.addUpdateRange(0, 147);
+    buffer.addUpdateRange(33, 3);
+    buffer.addUpdateRange(14997, 6);
+  }
+  geometry.index!.addUpdateRange(24, 3);
+  geometry.index!.addUpdateRange(0, 3);
+  batchMeshUploads(geometry);
+  for (const buffer of [positions, interleaved])
+    expect(buffer.updateRanges).toEqual([
+      { start: 0, count: 3900 },
+      { start: 14997, count: 33 },
+    ]);
+  expect(geometry.index!.updateRanges).toEqual([{ start: 0, count: 27 }]);
+  expect((geometry.getAttribute('uv') as BufferAttribute).updateRanges).toEqual([]);
 });
 
 it('tracks queued display work once, skips a cancelled queued mesh, and keeps source buffers intact', async () => {

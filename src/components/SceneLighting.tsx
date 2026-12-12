@@ -377,12 +377,12 @@ export const SceneLighting = memo(function SceneLighting() {
     canvas.addEventListener('webglcontextrestored', restore);
     return () => canvas.removeEventListener('webglcontextrestored', restore);
   }, [canvas, casters, invalidate]);
-  // After the headset places held parts, before the lights and the ground camera.
+  // After the headset places held parts, before the viewport combines upload ranges.
   useFrame(() => {
     casters?.update(partMeshes.values());
     // Flush a sub-texel stroke on the next frame even if input stops.
     if (casters?.deferred) invalidate();
-  }, -1);
+  }, -2);
   return (
     <>
       <Lights casters={casters} />

@@ -289,6 +289,39 @@ test('small brush changes accumulate against the last shadow draw and settle exa
   expect(result.settled).toBe(0);
 });
 
+test('a local brush uploads one region with and without shadows', async ({ page }) => {
+  const bench = await lightingScene(page, 'dense');
+  const uploads = await bench.evaluate(
+    async ({ gl, brush, part, draw, editor, lighting, commit }) => {
+      const stamp = brush();
+      const array = part('scan').geometry.getAttribute('position').array;
+      const original = gl.bufferSubData;
+      const counts: number[] = [];
+      gl.bufferSubData = new Proxy(original, {
+        apply(fn, context, args) {
+          if (args[2] === array) counts.push(args[4] ?? array.length);
+          return Reflect.apply(fn, context, args);
+        },
+      });
+      try {
+        stamp(0.5);
+        draw();
+        const first = counts.splice(0);
+        editor().setLighting({ ...lighting, shadows: false });
+        await commit();
+        stamp(1);
+        draw();
+        return { first, second: counts, full: array.length };
+      } finally {
+        gl.bufferSubData = original;
+      }
+    },
+  );
+  expect(uploads.first).toHaveLength(1);
+  expect(uploads.first[0]).toBeLessThan(uploads.full / 4);
+  expect(uploads.second).toEqual(uploads.first);
+});
+
 test('WebGL context restoration redraws both shadow maps once', async ({ page }) => {
   const bench = await lightingScene(page, 'sample');
   const result = await bench.evaluate(async ({ root, part, draw, pixels, gl }) => {

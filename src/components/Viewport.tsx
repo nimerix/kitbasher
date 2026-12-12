@@ -11,7 +11,7 @@ import {
   useState,
 } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
-import { Canvas, useThree } from '@react-three/fiber';
+import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import type { ThreeEvent } from '@react-three/fiber';
 import {
   Billboard,
@@ -27,6 +27,7 @@ import {
 import { DoubleSide, Group, Mesh, Object3D, Quaternion, Vector3 } from 'three';
 import type { BufferAttribute, BufferGeometry } from 'three';
 import {
+  batchMeshUploads,
   displayProxy,
   displayTarget,
   proxyThreshold,
@@ -1131,6 +1132,11 @@ function Scene({
   inspection: InspectionState;
   projection: ViewProjection;
 }) {
+  // After shadow input tracking, before either the ground or main render uploads the mesh.
+  useFrame(() => {
+    for (const mesh of partMeshes.values())
+      if (mesh.visible && mesh.parent?.visible) batchMeshUploads(mesh.geometry);
+  }, -1);
   useEffect(() => {
     const finish = () => useEditor.getState().endPaintStroke();
     window.addEventListener('pointerup', finish);

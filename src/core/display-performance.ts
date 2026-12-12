@@ -1,5 +1,12 @@
 import { create } from 'zustand';
-import type { BufferGeometry, Intersection, Mesh, Raycaster } from 'three';
+import type {
+  BufferAttribute,
+  BufferGeometry,
+  InterleavedBufferAttribute,
+  Intersection,
+  Mesh,
+  Raycaster,
+} from 'three';
 import { triangleCount } from './geometry';
 import { processMeshInWorker } from './mesh-job';
 import type { Part } from './types';
@@ -34,6 +41,31 @@ export function markInteraction() {
   if (!useDisplayPerformance.getState().moving) useDisplayPerformance.setState({ moving: true });
   clearTimeout(idle);
   idle = setTimeout(() => useDisplayPerformance.setState({ moving: false }), 180);
+}
+
+// Each disjoint range becomes a bufferSubData call. A brush on a scan can touch
+// dozens of short rows in one frame. Upload up to 16 KiB of unchanged data across
+// a gap to avoid a driver copy, keeping distant edits separate.
+function batchAttribute(attribute: BufferAttribute | InterleavedBufferAttribute) {
+  const buffer = 'data' in attribute ? attribute.data : attribute;
+  const ranges = buffer.updateRanges;
+  if (ranges.length < 2) return;
+  const gap = (16 * 1024) / buffer.array.BYTES_PER_ELEMENT;
+  ranges.sort((a, b) => a.start - b.start);
+  let last = 0;
+  for (let i = 1; i < ranges.length; i++) {
+    const previous = ranges[last],
+      next = ranges[i];
+    if (next.start > previous.start + previous.count + gap) ranges[++last] = next;
+    else previous.count = Math.max(previous.count, next.start + next.count - previous.start);
+  }
+  ranges.length = last + 1;
+}
+
+/** Preserve the original dirty regions until the shadow cache has inspected the brush. */
+export function batchMeshUploads(geometry: BufferGeometry) {
+  if (geometry.index) batchAttribute(geometry.index);
+  for (const name in geometry.attributes) batchAttribute(geometry.attributes[name]);
 }
 
 export const proxyThreshold = 100_000;
