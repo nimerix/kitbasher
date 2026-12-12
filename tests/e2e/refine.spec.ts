@@ -1699,6 +1699,81 @@ test('a Parallel constraint holds through a drag, and its icon deletes it', asyn
   await expect.poll(async () => (await parallelism())?.kinds).toEqual([]);
 });
 
+test('switches guide placement, finds one feature type and reviews individual proposals', async ({
+  page,
+}) => {
+  await openRefine(page);
+  const choose = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  await choose('Fit to scan');
+  expect(await inStore(page, (s) => s.refine!.edge)).toMatchObject({
+    position: 'along',
+    fit: null,
+    path: false,
+  });
+  await choose('Exact path');
+  expect(await inStore(page, (s) => s.refine!.edge)).toMatchObject({
+    position: 'corner',
+    fit: 0,
+    path: true,
+  });
+  await choose('Detect');
+  for (const [choice, kind] of [
+    ['Surfaces', 'region'],
+    ['Edges', 'edge'],
+  ] as const) {
+    await choose(choice);
+    await page.getByRole('button', { name: 'Find ' + choice.toLowerCase(), exact: true }).click();
+    await expect.poll(() => inStore(page, (s) => s.refine!.detect.running)).toBe(false);
+    const features = await inStore(page, (s) =>
+      s.refine!.features.map((f) => ({ id: f.id, type: f.feature.type })),
+    );
+    expect(features.length).toBeGreaterThan(1);
+    expect(features.every((f) => f.type === kind)).toBe(true);
+    await page.getByRole('button', { name: 'Next proposal' }).click();
+    await expect.poll(() => inStore(page, (s) => s.refine!.selected)).toEqual([features[0].id]);
+    await page.getByRole('button', { name: 'Previous proposal' }).click();
+    await expect
+      .poll(() => inStore(page, (s) => s.refine!.selected))
+      .toEqual([features.at(-1)!.id]);
+  }
+});
+
+test('compares with the original and adjusts a clean without stacking passes', async ({ page }) => {
+  await openRefine(page, { scene: plateFixture, view: '7' });
+  await page.getByRole('radio', { name: 'Clean', exact: true }).click();
+  await expect(page.getByText(/Automatic size · [0-9.]+ mm/)).toBeVisible();
+  await page.getByRole('button', { name: 'Clean surface' }).click();
+  const hold = page.getByRole('button', { name: 'Hold for original' });
+  const original = () =>
+    inEditor(page, (store) => {
+      const r = store.useEditor.getState().refine!;
+      return store.shownRefinePreview(r, r.partId) === r.source;
+    });
+  await expect(hold).toBeEnabled();
+  await hold.hover();
+  await page.mouse.down();
+  await expect.poll(original).toBe(true);
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+  await page.mouse.move(300, 300);
+  await page.mouse.up();
+  await expect.poll(original).toBe(false);
+  await hold.focus();
+  await page.keyboard.down('Space');
+  await expect.poll(original).toBe(true);
+  await page.keyboard.up('Space');
+  await expect.poll(original).toBe(false);
+  const sharpen = page.getByRole('spinbutton', { name: 'Sharpen', exact: true });
+  await sharpen.fill('25');
+  await sharpen.press('Enter');
+  await page.getByRole('button', { name: 'Update clean' }).click();
+  await expect.poll(() => inStore(page, (s) => s.refine!.clean.running)).toBe(false);
+  expect(await steps(page)).toEqual({ undo: 1, redo: 0 });
+  await page.getByRole('button', { name: 'Reset clean settings' }).click();
+  await expect(sharpen).toHaveValue('70');
+  await page.getByRole('button', { name: 'Clean again' }).click();
+  await expect.poll(() => steps(page)).toEqual({ undo: 2, redo: 0 });
+});
+
 test('cleans the whole part, steps back, then cleans a painted area and applies', async ({
   page,
 }) => {

@@ -86,7 +86,7 @@ import type { RefineBrush } from './refine-brush';
 import type { CleanResult } from './refine-clean';
 import { cleanDefaults, type CleanSettings } from './refine-clean-settings';
 import type { EdgeCurve, GuideJoint, GuideKind } from './refine-curve';
-import type { RefineProposal } from './refine-detect';
+import type { DetectOptions, RefineProposal } from './refine-detect';
 import type {
   EdgeEnd,
   EdgeInput,
@@ -483,6 +483,8 @@ export interface RefineSession {
   draggingHandle: boolean;
   /** Never in the scene or history. Face t is triangle t of the working surface. */
   preview: BufferGeometry | null;
+  /** Showing the session input while the compare button is held. */
+  comparing: boolean;
   mode: RefineMode;
   features: RefineFeature[];
   selected: string[];
@@ -515,7 +517,10 @@ export interface RefineSession {
   };
   region: Omit<RegionInput, 'triangles'>;
   brush: { kind: RefineBrush; strength: number };
-  detect: { where: 'part' | 'painted'; sensitivity: number; minLength: number; running: boolean };
+  detect: Required<Omit<DetectOptions, 'triangles'>> & {
+    where: 'part' | 'painted';
+    running: boolean;
+  };
   clean: CleanSettings & { where: 'part' | 'painted'; running: boolean };
   /** Triangles of the working surface that the last accept folded over. */
   folds: Uint32Array;
@@ -722,6 +727,7 @@ interface EditorState {
   undoRefine: () => void;
   redoRefine: () => void;
   setRefineMode: (mode: RefineMode) => void;
+  compareRefine: (comparing: boolean) => void;
   /**
    * Kind and joint are always for the next segment. Width, strength and ends go to the selected
    * pending edges when there are any, each with its own entry of `each` on top, and otherwise to
@@ -821,8 +827,8 @@ interface EditorState {
   endRefineDrag: () => void;
   detectRefine: () => Promise<void>;
   cancelRefineDetect: () => void;
-  /** Cleans the whole working surface or its painted area as one session step. */
-  cleanRefine: () => Promise<void>;
+  /** Update recomputes the last clean from the same input and keeps its undo step. */
+  cleanRefine: (action?: 'add' | 'update') => Promise<void>;
   cancelRefineClean: () => void;
   setRefineBrushRadius: (radius: number) => void;
   setOperation: (patch: Partial<AssemblyOperation>) => void;
@@ -3745,7 +3751,15 @@ export const useEditor = create<EditorState>((set, get) => ({
   applyRefine: () => {
     const state = get(),
       refine = state.refine;
-    if (!refine?.model || refine.stage !== 'ready' || !refineEdited(refine)) return false;
+    if (
+      !refine?.model ||
+      refine.stage !== 'ready' ||
+      !refineEdited(refine) ||
+      refine.comparing ||
+      refine.clean.running ||
+      refine.detect.running
+    )
+      return false;
     const part = state.scene.parts.find((p) => p.id === refine.partId);
     if (!part || part.geometry !== refine.source || state.sceneEpoch !== refine.epoch) {
       state.notify('The part changed, so the refinement could not be applied.', 'error');
@@ -3812,6 +3826,10 @@ export const useEditor = create<EditorState>((set, get) => ({
     refineDrag = null;
     set({ refine: showRefine({ ...get().refine!, ...step, ...kept, ...unsteppedRefine }) });
     scheduleRefineDraft();
+  },
+  compareRefine: (comparing) => {
+    const { refine } = get();
+    if (refine && refine.comparing !== comparing) set({ refine: { ...refine, comparing } });
   },
   setRefineMode: (mode) => {
     const changed = get().refine?.mode !== mode;
@@ -4569,9 +4587,9 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
   detectRefine: async () => {
     const refine = readyRefine();
-    if (!refine || refine.detect.running) return;
+    if (!refine || refine.detect.running || refine.clean.running) return;
     const model = refine.model!;
-    const { where, sensitivity, minLength } = refine.detect;
+    const { where, kind, sensitivity, minLength } = refine.detect;
     const controller = new AbortController();
     refineJobs.add(controller);
     refineDetect = controller;
@@ -4589,6 +4607,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         model,
         {
           triangles: where === 'painted' ? Uint32Array.from(refine.triangles) : null,
+          kind,
           sensitivity,
           minLength,
         },
@@ -4657,12 +4676,14 @@ export const useEditor = create<EditorState>((set, get) => ({
       scheduleRefineDraft();
   },
   cancelRefineDetect: () => refineDetect?.abort(),
-  cleanRefine: async () => {
+  cleanRefine: async (action = 'add') => {
     const refine = readyRefine();
-    if (!refine || refine.clean.running) return;
+    if (!refine || refine.clean.running || refine.detect.running) return;
     const { where, smooth, sharpen, depth, square, size } = refine.clean;
     if (where === 'painted' && !refine.triangles.length) return;
-    const model = refine.model!;
+    const previous = action === 'update' ? refine.undo.at(-1) : null;
+    if (action === 'update' && !canUpdateClean(refine)) return;
+    const model = previous?.model ?? refine.model!;
     const controller = new AbortController();
     refineJobs.add(controller);
     refineClean = controller;
@@ -4684,7 +4705,8 @@ export const useEditor = create<EditorState>((set, get) => ({
           depth,
           square,
           size,
-          triangles: where === 'painted' ? Uint32Array.from(refine.triangles) : null,
+          triangles:
+            where === 'painted' ? Uint32Array.from(previous?.triangles ?? refine.triangles) : null,
         },
         controller.signal,
         (progress) => updateTask(taskId, { progress }),
@@ -4708,7 +4730,14 @@ export const useEditor = create<EditorState>((set, get) => ({
       return;
     }
     set({ refine: { ...current!, clean } });
-    if (current!.model !== model || readyRefine() !== get().refine) {
+    const live = readyRefine();
+    if (
+      !live ||
+      live.id !== refine.id ||
+      live.model !== refine.model ||
+      (where === 'painted' && live.triangles !== refine.triangles) ||
+      (previous && (live.undo.at(-1) !== previous || !canUpdateClean(live)))
+    ) {
       cancelTask(taskId);
       get().notify('The surface changed, so cleaning was stopped.', 'info');
       return;
@@ -4726,6 +4755,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     // A stroke or drag under way began on the surface this replaces.
     discardRefineStroke();
     const latest = get().refine!;
+    // A prior Square may have split triangles. Start again with the original paint,
+    // features and warnings, so a changed cut cannot leave stale triangle references.
+    const source = previous ?? latest;
+    const { folds, skipped } = previous ? cleanRecords.get(refine.model!)! : latest;
+    const publish = (next: Pick<RefineStep, 'model' | 'features'> & Partial<RefineSession>) => {
+      const triangles = next.triangles ?? source.triangles;
+      cleanRecords.set(next.model, { where, features: next.features, triangles, folds, skipped });
+      commitRefine({ folds, skipped, triangles, ...next }, action === 'update');
+    };
     if (result.mesh) {
       // Square cut the surface: paint, regions and marked folds follow each split triangle into
       // the triangles it became.
@@ -4737,9 +4775,9 @@ export const useEditor = create<EditorState>((set, get) => ({
         children.set(parent, [...(children.get(parent) ?? [parent]), child]);
       }
       const remap = (t: Uint32Array) => refineCode!.cut.remapTriangles(t, children);
-      commitRefine({
+      publish({
         model: { ...model, mesh, topology: result.topology ?? model.topology },
-        features: latest.features.map((f) =>
+        features: source.features.map((f) =>
           refreshSketchTriangles(
             f.feature.type === 'region'
               ? {
@@ -4753,9 +4791,9 @@ export const useEditor = create<EditorState>((set, get) => ({
             mesh,
           ),
         ),
-        triangles: [...remap(Uint32Array.from(latest.triangles))],
-        folds: remap(latest.folds),
-        skipped: remap(latest.skipped),
+        triangles: [...remap(Uint32Array.from(source.triangles))],
+        folds: remap(folds),
+        skipped: remap(skipped),
       });
     } else {
       const { moved, position, triangles, corners, topology } = result;
@@ -4764,9 +4802,9 @@ export const useEditor = create<EditorState>((set, get) => ({
       triangles.forEach((t, i) => mesh.corners.set(corners.subarray(i * 3, i * 3 + 3), t * 3));
       for (let i = 0; i < moved.length; i++)
         moveVertex(mesh, moved[i], position[i * 3], position[i * 3 + 1], position[i * 3 + 2]);
-      commitRefine({
+      publish({
         model: { ...model, mesh, topology: topology ?? model.topology },
-        features: latest.features.map((f) => refreshSketchTriangles(f, mesh)),
+        features: source.features.map((f) => refreshSketchTriangles(f, mesh)),
       });
     }
     if (square > 0 && !result.squared) get().notify(noSquareNotice, 'info');
@@ -6233,7 +6271,7 @@ export const refineHoldsWork = (
 
 /** The geometry drawn in place of the part while a session on it has one. */
 export const shownRefinePreview = (refine: RefineSession | null, partId: string) =>
-  refine?.partId === partId ? refine.preview : null;
+  refine?.partId === partId ? (refine.comparing ? refine.source : refine.preview) : null;
 
 const newRefineSession = (part: Part, epoch: number): RefineSession => ({
   id: uid(),
@@ -6248,6 +6286,7 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
   draftStatus: null,
   draggingHandle: false,
   preview: null,
+  comparing: false,
   mode: 'edge',
   features: [],
   selected: [],
@@ -6275,7 +6314,7 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
   },
   brush: { kind: 'smooth', strength: 0.5 },
   // detectDefaults, written out so the store does not load detection before a session needs it.
-  detect: { where: 'part', sensitivity: 0.5, minLength: 1.5, running: false },
+  detect: { where: 'part', kind: 'both', sensitivity: 0.5, minLength: 1.5, running: false },
   clean: { where: 'part', ...cleanDefaults, running: false },
   folds: noFolds,
   skipped: noFolds,
@@ -6524,9 +6563,9 @@ export function trimRefineSteps(
 
 /**
  * Records the session as it is as one undo step, clears redo, then takes `next` and brings the
- * preview to it. Every change to the working surface goes through here.
+ * preview to it. Updating a clean retains the same undo entry.
  */
-export function commitRefine(next: Partial<RefineSession>) {
+export function commitRefine(next: Partial<RefineSession>, replaceLast = false) {
   const { refine } = useEditor.getState();
   if (!refine?.model || refine.stage !== 'ready') return;
   refineDrag = null;
@@ -6538,11 +6577,30 @@ export function commitRefine(next: Partial<RefineSession>) {
   };
   const kept = trimRefineSteps(
     updated.model!,
-    [...refine.undo, refineStep(refine)].slice(-refineUndoLimit),
+    replaceLast ? refine.undo : [...refine.undo, refineStep(refine)].slice(-refineUndoLimit),
     [],
   );
   useEditor.setState({ refine: showRefine({ ...updated, ...kept }) });
   scheduleRefineDraft();
+}
+
+// Key by the output so undo/redo restores the option to update. Never hold an extra mesh
+// outside the history budget. Paint and proposals can change without replacing the model.
+const cleanRecords = new WeakMap<
+  RefineModel,
+  Pick<RefineSession, 'features' | 'triangles' | 'folds' | 'skipped'> &
+    Pick<RefineSession['clean'], 'where'>
+>();
+export function canUpdateClean(refine: RefineSession) {
+  const step = refine.undo.at(-1);
+  const record = refine.model && cleanRecords.get(refine.model);
+  return (
+    !!step &&
+    step.model !== refine.model &&
+    record?.where === refine.clean.where &&
+    record.features === refine.features &&
+    record.triangles === refine.triangles
+  );
 }
 
 /** The detection running in the session, which Cancel aborts. */
@@ -7466,11 +7524,13 @@ const noWallNotice =
   'No wall found beside this guide. Set Position to Along, or turn off Use guide plane.';
 const wallAngleNotice =
   'The wall here is more than 5° off Wall angle. Change Wall angle or set it to Automatic.';
-/** The settings a guide placed by hand starts with: its guide is the edge. */
+/** Exact places the corner on the guide. Scan looks for where the two sides meet. */
+export const guidePlacements = {
+  exact: { position: 'corner', fit: 0, path: true },
+  scan: { position: 'along', fit: null, path: false },
+} as const;
 const handGuideDefaults = {
-  position: 'corner',
-  fit: 0,
-  path: true,
+  ...guidePlacements.exact,
   wallAngle: null,
   usePlane: true,
 } satisfies Partial<RefineSession['edge']>;
@@ -7501,13 +7561,14 @@ export function refineBrushRadius(state: Pick<EditorState, 'scene' | 'refine' | 
 /** Whether a press on the part paints triangles: Region, or Detect or Clean in a painted area. */
 export const paintingRefine = (state: Pick<EditorState, 'tool' | 'refine'>) =>
   state.tool === 'refine' &&
+  !state.refine?.comparing &&
   (state.refine?.mode === 'region' ||
     (state.refine?.mode === 'detect' && state.refine.detect.where === 'painted') ||
     (state.refine?.mode === 'clean' && state.refine.clean.where === 'painted'));
 
 /** Whether a press on the part makes a brush stroke. */
 export const brushingRefine = (state: Pick<EditorState, 'tool' | 'refine'>) =>
-  state.tool === 'refine' && state.refine?.mode === 'brush';
+  state.tool === 'refine' && state.refine?.mode === 'brush' && !state.refine.comparing;
 
 /** The guide still being drawn: the one selected open pending edge while a segment takes points. */
 export function drawingRefineGuide(refine: RefineSession) {

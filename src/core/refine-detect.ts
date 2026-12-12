@@ -32,6 +32,8 @@ import type { Vec3 } from './types';
 export type RefineProposal =
   { type: 'edge'; input: EdgeInput } | { type: 'region'; input: RegionInput };
 export interface DetectOptions {
+  /** Which proposals to return. Surface boundaries still use the same edge bands. */
+  kind?: 'both' | RefineProposal['type'];
   /** Triangles to look in; null is the whole part. */
   triangles: Uint32Array | null;
   /** 0 to 1. Higher proposes softer edges. */
@@ -39,7 +41,7 @@ export interface DetectOptions {
   /** mm. Shorter edges, and surfaces smaller than its square, are not proposed. */
   minLength: number;
 }
-export const detectDefaults = { sensitivity: 0.5, minLength: 1.5 };
+export const detectDefaults = { kind: 'both' as const, sensitivity: 0.5, minLength: 1.5 };
 
 /** Curvature is read over this many median edge lengths: the curvature scale. */
 const curvatureEdges = 4;
@@ -238,9 +240,9 @@ export function detectFeatures(
   };
   markEdgeVertices(context, 0.45, 0.5);
   const { proposals: edges, proposed } = proposeEdges(context, 0.5, 0.6);
-  const regions = proposeRegions(context, proposed, 0.6, 1);
+  const regions = options.kind === 'edge' ? [] : proposeRegions(context, proposed, 0.6, 1);
   progress.at(1);
-  return [...edges, ...regions];
+  return options.kind === 'region' ? regions : [...edges, ...regions];
 }
 
 function scopeOf(mesh: RefineMesh, triangles: Uint32Array | null) {
