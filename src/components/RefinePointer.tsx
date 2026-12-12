@@ -410,6 +410,7 @@ export const refineRegionAt = (refine: RefineSession, triangle: number) =>
   );
 
 const blocked = (state: ReturnType<typeof useEditor.getState>) =>
+  !!state.refine?.comparing ||
   !!state.navigationMode ||
   state.temporaryOrbit ||
   state.pivotPicking ||

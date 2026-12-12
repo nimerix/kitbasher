@@ -29,6 +29,7 @@ import { patchRefinedGeometry } from '../../src/core/refine-preview';
 import { solveEdge } from '../../src/core/refine-edge';
 import {
   brushingRefine,
+  canUpdateClean,
   commitRefine,
   fittedWarpBrushRadius,
   heldRefineState,
@@ -1132,6 +1133,62 @@ describe('refine clean', () => {
     expect(closed(editor().scene.parts[0].geometry)).toBe(true);
     await vi.waitFor(() => expect(session().stage).toBe('ready'));
     expect(session().mode).toBe('clean');
+  });
+
+  it('updates the last clean from its input and keeps one undo step, even after redo', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineMode('clean');
+    const start = session().model;
+    expect(canUpdateClean(session())).toBe(false);
+    await editor().cleanRefine();
+    expect(canUpdateClean(session())).toBe(true);
+    editor().undoRefine();
+    expect(canUpdateClean(session())).toBe(false);
+    editor().redoRefine();
+    editor().setRefineClean({ sharpen: 0.25 });
+    await editor().cleanRefine('update');
+    expect(session().undo).toHaveLength(1);
+    const updated = session().model!.mesh;
+    editor().undoRefine();
+    expect(session().model).toBe(start);
+    await editor().cleanRefine();
+    const fresh = session().model!;
+    expect(updated.position).toEqual(fresh.mesh.position);
+    expect(updated.corners).toEqual(fresh.mesh.corners);
+    await editor().cleanRefine();
+    expect(session().undo).toHaveLength(2);
+    editor().undoRefine();
+    expect(session().model).toBe(fresh);
+  });
+
+  it('updates from the paint before Square split it and never drops later work', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineMode('clean');
+    editor().setRefineClean({ where: 'painted' });
+    paint([[0.3, 1.5, 0.2]]);
+    const before = session();
+    editor().setRefineClean({ where: 'part', square: 1 });
+    await editor().cleanRefine();
+    expect(session().model!.mesh.triangleCount).toBeGreaterThan(before.model!.mesh.triangleCount);
+    editor().setRefineClean({ square: 0 });
+    await editor().cleanRefine('update');
+    expect(session().model!.mesh.triangleCount).toBe(before.model!.mesh.triangleCount);
+    expect(session().triangles).toEqual(before.triangles);
+    const cleaned = session().model;
+    const updating = editor().cleanRefine('update');
+    editor().setRefineClean({ where: 'painted' });
+    expect(canUpdateClean(session())).toBe(false);
+    paint([[1, 1.5, 0.2]]);
+    const mask = session().triangles;
+    await updating;
+    editor().setRefineClean({ where: 'part' });
+    expect(canUpdateClean(session())).toBe(false);
+    await editor().cleanRefine('update');
+    expect(session().model).toBe(cleaned);
+    expect(session().triangles).toBe(mask);
+    expect(session().clean.running).toBe(false);
   });
 
   it('cleans only a painted area, and nothing before one is painted', async () => {

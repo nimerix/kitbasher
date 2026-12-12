@@ -20,7 +20,7 @@ function refineHints(mode: RefineMode | 'building', smaller: string, larger: str
     case 'building':
       return 'Preparing the surface…';
     case 'edge':
-      return 'Click along a rounded edge to place a guide. Enter accepts, Esc dismisses.';
+      return 'Use Clean for the whole scan or place an edge guide. Enter accepts, Esc dismisses.';
     case 'region':
       return 'Paint the area to treat. Alt erases.';
     case 'brush':

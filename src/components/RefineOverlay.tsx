@@ -340,11 +340,13 @@ const tintStyles = [
 function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   const invalidate = useThree((s) => s.invalidate);
   const preview = refine.preview!;
-  const pending = refine.features.filter(
+  const features = refine.mode === 'clean' ? [] : refine.features;
+  const paint = refine.mode === 'clean' && refine.clean.where === 'part' ? null : refine.triangles;
+  const pending = features.filter(
     (f): f is RefineFeature & { feature: { type: 'region' } } =>
       f.state === 'pending' && f.feature.type === 'region',
   );
-  const edgeSolves = refine.features.flatMap((f) => {
+  const edgeSolves = features.flatMap((f) => {
     if (f.state !== 'pending' || f.feature.type !== 'edge' || !refine.selected.includes(f.id))
       return [];
     const solve = refineSolved(refine, f) as EdgeSolve | null;
@@ -355,7 +357,7 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   const next: unknown[] = [
     preview,
     refine.model,
-    refine.triangles,
+    paint,
     refine.folds,
     refine.skipped,
     ...pending.flatMap((f) => [f.feature.input.triangles, refine.selected.includes(f.id)]),
@@ -400,7 +402,7 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   useLayoutEffect(() => {
     const { geometry } = tint;
     const selected = new Set(refine.selected);
-    const sets: ArrayLike<number>[][] = [[], [], [], [refine.triangles], []];
+    const sets: ArrayLike<number>[][] = [[], [], [], paint ? [paint] : [], []];
     for (const f of pending) sets[selected.has(f.id) ? 1 : 0].push(f.feature.input.triangles);
     if (edgeSolves.length) sets[2].push(bandTriangles(refine, edgeSolves));
     sets[4].push(refine.folds, refine.skipped);
@@ -624,7 +626,9 @@ export function RefineOverlay({ onPress }: { onPress: () => void }) {
         material.gapSize = gap * pixel;
       }
   });
-  if (!refine?.model || !refine.preview || !part?.visible || hidden) return null;
+  if (!refine?.model || !refine.preview || !part?.visible || hidden || refine.comparing)
+    return null;
+  if (refine.mode === 'clean') return <Tints refine={refine} part={part} />;
   const outlines = refine.features.flatMap((f) => {
     if (f.state !== 'pending' || f.feature.type !== 'region' || !refine.selected.includes(f.id))
       return [];

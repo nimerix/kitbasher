@@ -291,6 +291,7 @@ const PartMesh = memo(function PartMesh({
     const { refine } = state;
     if (state.tool === 'refine' && refine) {
       if (
+        refine.comparing ||
         refine.stage !== 'ready' ||
         refine.partId !== part.id ||
         event.faceIndex == null ||

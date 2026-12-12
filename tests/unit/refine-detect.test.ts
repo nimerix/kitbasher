@@ -69,6 +69,16 @@ describe('detectFeatures', () => {
     expect(faces.every((f) => f.input.treatment === 'flatten')).toBe(true);
   });
 
+  it('can find just edges or just surfaces without changing their boundaries', () => {
+    const { mesh, topology, noise } = modelOf(softBox([2, 1.5, 1], 0.3));
+    const options = { triangles: null, ...detectDefaults };
+    const all = detectFeatures(mesh, topology, noise, options);
+    for (const kind of ['edge', 'region'] as const) {
+      const found = detectFeatures(mesh, topology, noise, { ...options, kind });
+      expect(found).toEqual(all.filter((f) => f.type === kind));
+    }
+  });
+
   it('proposes each piece as one open segment, sharp and of estimated width', () => {
     const { mesh, topology, noise } = modelOf(softBox([2, 1.5, 1], 0.3));
     const found = detectFeatures(mesh, topology, noise, { triangles: null, ...detectDefaults });

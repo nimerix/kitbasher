@@ -1,11 +1,14 @@
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
-import { LoaderCircle, TriangleAlert } from 'lucide-react';
+import { Eye, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { isTaskActive, useActivity } from '../core/activity';
+import { cleanDefaults } from '../core/refine-clean-settings';
 import type { EdgeInput, EdgePosition, EdgeSolve } from '../core/refine-edge';
 import type { RegionInput, RegionSolve, RegionShape, Treatment } from '../core/refine-region';
 import {
+  canUpdateClean,
   cleanTitle,
+  guidePlacements,
   refineDraftLimit,
   refineFailure,
   refinePickingPrompt,
@@ -62,6 +65,8 @@ const panelView = (refine: RefineSession | null) =>
     brush: refine.brush,
     detect: refine.detect,
     clean: refine.clean,
+    comparing: refine.comparing,
+    updateClean: canUpdateClean(refine),
     folds: refine.folds.length,
     skipped: refine.skipped.length,
     edited: refineEdited(refine),
@@ -205,12 +210,14 @@ function SwitchRow({
  */
 function AutoSetting({
   label,
+  autoValue,
   values,
   seed,
   onSet,
   children,
 }: {
   label: string;
+  autoValue?: string;
   values: readonly (number | null)[];
   seed: () => boolean;
   onSet: (value: number | null) => void;
@@ -227,7 +234,7 @@ function AutoSetting({
   return (
     <>
       <SwitchRow
-        title={`Automatic ${label.toLowerCase()}`}
+        title={`Automatic ${label.toLowerCase()}${auto && autoValue ? ' · ' + autoValue : ''}`}
         label={`Choose ${label.toLowerCase()} automatically`}
         checked={auto}
         mixed={!auto && values.includes(null)}
@@ -393,6 +400,16 @@ function EdgeControls({ view, targets, owned }: ModeProps) {
   const position = settingOf(inputs, (i) => i.position ?? 'along', view.edge.position);
   const fits = inputs.length ? inputs.map((i) => i.fit ?? null) : [view.edge.fit];
   const path = settingOf(inputs, (i) => !!i.path, view.edge.path);
+  const placement = (['exact', 'scan'] as const).find((key) => {
+    const preset = guidePlacements[key];
+    return (
+      !position.mixed &&
+      position.value === preset.position &&
+      !path.mixed &&
+      path.value === preset.path &&
+      fits.every((fit) => fit === preset.fit)
+    );
+  });
   const walls = inputs.length ? inputs.map((i) => i.wallAngle ?? null) : [view.edge.wallAngle];
   const planed = inputs.filter((i) => i.plane);
   const usePlane = settingOf(planed, (i) => i.usePlane !== false, view.edge.usePlane);
@@ -458,6 +475,20 @@ function EdgeControls({ view, targets, owned }: ModeProps) {
   return (
     <>
       <Picking view={view} />
+      <Choice
+        label="Placement"
+        value={placement ?? null}
+        options={[
+          { id: 'exact', label: 'Exact path' },
+          { id: 'scan', label: 'Fit to scan' },
+        ]}
+        onChange={(choice) => editor().setRefineEdge(guidePlacements[choice])}
+      />
+      <p className="anchor-help">
+        {placement === 'scan'
+          ? 'Trace the rounded edge. Refine fits a corner where the two sides meet.'
+          : 'Place the corner yourself, or use Fit to scan to trace a rounded edge.'}
+      </p>
       <div className="refine-choice">
         <span>Plane</span>
         <select
@@ -898,41 +929,63 @@ function DetectControls({ view, targets, owned }: ModeProps) {
   );
   const pending = useMemo(() => features.filter((f) => f.state === 'pending'), [features]);
   const ids = targets.map((f) => f.id);
+  const index = ids.length === 1 ? pending.findIndex((f) => f.id === ids[0]) : -1;
+  const review = (direction: 1 | -1) => {
+    const next =
+      index < 0
+        ? direction === 1
+          ? 0
+          : pending.length - 1
+        : (index + direction + pending.length) % pending.length;
+    editor().selectRefine([pending[next].id]);
+  };
   return (
     <>
-      <Choice
-        label="Look in"
-        value={detect.where}
-        options={[
-          { id: 'part', label: 'Whole part' },
-          { id: 'painted', label: 'Painted area' },
-        ]}
-        onChange={(where) => editor().setRefineDetect({ where })}
-      />
-      {detect.where === 'painted' ? <PaintControls /> : null}
-      <SliderSetting
-        label="Sensitivity"
-        value={detect.sensitivity}
-        live
-        begin={() => {
-          const saved = detect.sensitivity;
-          return () => editor().setRefineDetect({ sensitivity: saved });
-        }}
-        owned={owned}
-        onSet={(sensitivity) => editor().setRefineDetect({ sensitivity })}
-      />
-      <label className="brush-radius">
-        <span>Minimum length</span>
-        <NumericInput
-          label="Minimum length"
-          value={detect.minLength}
-          min={0}
-          max={100}
-          step={0.1}
-          onCommit={(minLength) => editor().setRefineDetect({ minLength })}
+      <fieldset className="refine-settings" disabled={detect.running}>
+        <Choice
+          label="Find"
+          value={detect.kind}
+          options={[
+            { id: 'both', label: 'Both' },
+            { id: 'edge', label: 'Edges' },
+            { id: 'region', label: 'Surfaces' },
+          ]}
+          onChange={(kind) => editor().setRefineDetect({ kind })}
         />
-        <small>mm</small>
-      </label>
+        <Choice
+          label="Look in"
+          value={detect.where}
+          options={[
+            { id: 'part', label: 'Whole part' },
+            { id: 'painted', label: 'Painted area' },
+          ]}
+          onChange={(where) => editor().setRefineDetect({ where })}
+        />
+        {detect.where === 'painted' ? <PaintControls /> : null}
+        <SliderSetting
+          label="Sensitivity"
+          value={detect.sensitivity}
+          live
+          begin={() => {
+            const saved = detect.sensitivity;
+            return () => editor().setRefineDetect({ sensitivity: saved });
+          }}
+          owned={owned}
+          onSet={(sensitivity) => editor().setRefineDetect({ sensitivity })}
+        />
+        <label className="brush-radius">
+          <span>Minimum length</span>
+          <NumericInput
+            label="Minimum length"
+            value={detect.minLength}
+            min={0}
+            max={100}
+            step={0.1}
+            onCommit={(minLength) => editor().setRefineDetect({ minLength })}
+          />
+          <small>mm</small>
+        </label>
+      </fieldset>
       {detect.running ? (
         <>
           <div className="job-inline-progress" role="status">
@@ -952,14 +1005,37 @@ function DetectControls({ view, targets, owned }: ModeProps) {
       ) : (
         <button
           className="button primary full-width refine-spaced"
-          disabled={detect.where === 'painted' && !painted}
+          disabled={view.clean.running || (detect.where === 'painted' && !painted)}
           onClick={() => void editor().detectRefine()}
         >
-          Find edges and surfaces
+          {detect.kind === 'edge'
+            ? 'Find edges'
+            : detect.kind === 'region'
+              ? 'Find surfaces'
+              : 'Find edges and surfaces'}
         </button>
       )}
       {pending.length ? (
         <>
+          <div className="refine-review">
+            <button
+              className="button secondary"
+              aria-label="Previous proposal"
+              onClick={() => review(-1)}
+            >
+              Previous
+            </button>
+            <span role="status">
+              {index < 0 ? `${ids.length} selected` : `${index + 1} of ${pending.length}`}
+            </span>
+            <button
+              className="button secondary"
+              aria-label="Next proposal"
+              onClick={() => review(1)}
+            >
+              Next
+            </button>
+          </div>
           <button
             className="button secondary full-width refine-spaced"
             onClick={() => editor().selectRefine(pending.map((f) => f.id))}
@@ -1000,68 +1076,80 @@ function CleanControls({ view, owned }: ModeProps) {
   const set = (options: Partial<Omit<RefineSession['clean'], 'running'>>) =>
     editor().setRefineClean(options);
   const idle = !clean.smooth && !clean.sharpen && !clean.depth && !clean.square;
+  const disabled = view.detect.running || idle || (clean.where === 'painted' && !painted);
+  const autoSize = manualStart(autoRule('size', model), cleanSizeRange);
   return (
     <>
       <p className="anchor-help">
-        Removes scan noise, crisps edges and deepens detail, as sharpening does for a photo. Square
-        rebuilds rounded edges between faces at about 90° as sharp corners.
+        Start with Smooth and Sharpen. Use Depth for shallow relief. Use Square on painted corners
+        where the sides meet at about 90°.
       </p>
-      <Choice
-        label="Area"
-        value={clean.where}
-        options={[
-          { id: 'part', label: 'Whole part' },
-          { id: 'painted', label: 'Painted area' },
-        ]}
-        onChange={(where) => set({ where })}
-      />
-      {clean.where === 'painted' ? <PaintControls /> : null}
-      <SliderSetting
-        label="Smooth"
-        value={clean.smooth}
-        owned={owned}
-        onSet={(smooth) => set({ smooth })}
-      />
-      <SliderSetting
-        label="Sharpen"
-        value={clean.sharpen}
-        owned={owned}
-        onSet={(sharpen) => set({ sharpen })}
-      />
-      <SliderSetting
-        label="Depth"
-        value={clean.depth}
-        most={cleanDepthMax}
-        owned={owned}
-        onSet={(depth) => set({ depth })}
-      />
-      <SliderSetting
-        label="Square"
-        value={clean.square}
-        owned={owned}
-        onSet={(square) => set({ square })}
-      />
-      <AutoSetting
-        label="Size"
-        values={[clean.size]}
-        seed={() => {
-          const start = manualStart(autoRule('size', model), cleanSizeRange);
-          set({ size: start.value });
-          return start.adjusted;
-        }}
-        onSet={(size) => set({ size })}
-      >
-        {(size, mixed, setSize) => (
-          <SliderSetting
-            label="Size"
-            value={size}
-            mixed={mixed}
-            range={cleanSizeRange}
-            owned={owned}
-            onSet={setSize}
-          />
-        )}
-      </AutoSetting>
+      <fieldset className="refine-settings" disabled={clean.running}>
+        <Choice
+          label="Area"
+          value={clean.where}
+          options={[
+            { id: 'part', label: 'Whole part' },
+            { id: 'painted', label: 'Painted area' },
+          ]}
+          onChange={(where) => set({ where })}
+        />
+        {clean.where === 'painted' ? <PaintControls /> : null}
+        <SliderSetting
+          label="Smooth"
+          value={clean.smooth}
+          owned={owned}
+          onSet={(smooth) => set({ smooth })}
+        />
+        <SliderSetting
+          label="Sharpen"
+          value={clean.sharpen}
+          owned={owned}
+          onSet={(sharpen) => set({ sharpen })}
+        />
+        <SliderSetting
+          label="Depth"
+          value={clean.depth}
+          most={cleanDepthMax}
+          owned={owned}
+          onSet={(depth) => set({ depth })}
+        />
+        <SliderSetting
+          label="Square"
+          value={clean.square}
+          owned={owned}
+          onSet={(square) => set({ square })}
+        />
+        <AutoSetting
+          label="Size"
+          values={[clean.size]}
+          autoValue={`${autoSize.value.toFixed(2)} mm`}
+          seed={() => {
+            set({ size: autoSize.value });
+            return autoSize.adjusted;
+          }}
+          onSet={(size) => set({ size })}
+        >
+          {(size, mixed, setSize) => (
+            <SliderSetting
+              label="Size"
+              value={size}
+              mixed={mixed}
+              range={cleanSizeRange}
+              owned={owned}
+              onSet={setSize}
+            />
+          )}
+        </AutoSetting>
+        <p className="anchor-help">Match Size to the width of the softened detail.</p>
+        <button
+          type="button"
+          className="button secondary full-width refine-spaced"
+          onClick={() => set(cleanDefaults)}
+        >
+          Reset clean settings
+        </button>
+      </fieldset>
       {clean.running ? (
         <>
           <div className="job-inline-progress" role="status">
@@ -1078,16 +1166,78 @@ function CleanControls({ view, owned }: ModeProps) {
             Cancel
           </button>
         </>
+      ) : view.updateClean ? (
+        <>
+          <div className="warp-gap-row">
+            <button
+              className="button secondary"
+              disabled={disabled}
+              onClick={() => void editor().cleanRefine()}
+            >
+              Clean again
+            </button>
+            <button
+              className="button primary"
+              disabled={disabled}
+              onClick={() => void editor().cleanRefine('update')}
+            >
+              Update clean
+            </button>
+          </div>
+          <p className="anchor-help">
+            Update clean replaces the last pass. Clean again adds another.
+          </p>
+        </>
       ) : (
         <button
           className="button primary full-width refine-spaced"
-          disabled={idle || (clean.where === 'painted' && !painted)}
+          disabled={disabled}
           onClick={() => void editor().cleanRefine()}
         >
           Clean surface
         </button>
       )}
     </>
+  );
+}
+
+/** Temporarily display the unedited part, even if a cut changed the preview's topology. */
+function CompareOriginal({ view }: { view: PanelView }) {
+  const release = () => editor().compareRefine(false);
+  useEffect(() => {
+    window.addEventListener('blur', release);
+    return () => {
+      window.removeEventListener('blur', release);
+      release();
+    };
+  }, []);
+  return (
+    <button
+      type="button"
+      className="button secondary full-width refine-spaced refine-compare"
+      disabled={!view.edited && !view.draft}
+      aria-pressed={view.comparing}
+      onPointerDown={(event) => {
+        if (!event.isPrimary || event.button !== 0) return;
+        event.currentTarget.setPointerCapture(event.pointerId);
+        editor().compareRefine(true);
+      }}
+      onPointerUp={release}
+      onPointerCancel={release}
+      onLostPointerCapture={release}
+      onBlur={release}
+      onKeyDown={(event) => {
+        if (event.key !== ' ' && event.key !== 'Enter') return;
+        event.preventDefault();
+        event.stopPropagation();
+        editor().compareRefine(true);
+      }}
+      onKeyUp={(event) => {
+        if (event.key === ' ' || event.key === 'Enter') release();
+      }}
+    >
+      <Eye size={14} aria-hidden="true" /> Hold for original
+    </button>
   );
 }
 
@@ -1163,6 +1313,7 @@ export function RefineControls() {
             onChange={(mode) => editor().setRefineMode(mode)}
           />
         )}
+        {building ? null : <CompareOriginal view={view} />}
       </Section>
       {building ? null : (
         <Section title={modeTitles[view.mode]}>
@@ -1181,7 +1332,13 @@ export function RefineControls() {
         </Section>
       )}
       <p className="anchor-help refine-counts" role="status">
-        {counts}
+        {view.comparing
+          ? 'Showing the original surface'
+          : view.mode === 'clean' && !view.features.length
+            ? view.edited
+              ? 'Apply saves the current surface to the part.'
+              : 'Clean surface previews the result before Apply.'
+            : counts}
         {view.failure && <span className="refine-refusal">{view.failure}</span>}
       </p>
       {view.folds ? (
@@ -1210,7 +1367,14 @@ export function RefineControls() {
         </button>
         <button
           className="button primary"
-          disabled={building || !view.edited || part.locked}
+          disabled={
+            building ||
+            !view.edited ||
+            part.locked ||
+            view.comparing ||
+            view.clean.running ||
+            view.detect.running
+          }
           title={
             part.locked
               ? `Unlock ${part.name} to apply the refinement.`
