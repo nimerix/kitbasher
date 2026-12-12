@@ -63,7 +63,7 @@ export async function lightingScene(page: Page, scene: 'sample' | 'scan' | 'dens
     while (useDisplayPerformance.getState().moving) await tick();
     const root = state();
     root.setFrameloop('never');
-    const draw = () => root.advance(performance.now());
+    const draw = () => root.advance(performance.now() / 1000);
     const commit = async () => {
       await tick();
       await tick();
