@@ -21,6 +21,8 @@ export default defineConfig({
   // Relative asset URLs let dist/ run from any path, such as a GitHub Pages project site.
   base: './',
   plugins: [react()],
+  // The mesh worker first imports this during an edit. Late optimization reloads the editor.
+  optimizeDeps: { include: ['three-bvh-csg'] },
   define: {
     'import.meta.env.VITE_BUILD_COMMIT': JSON.stringify(buildCommit()),
     'import.meta.env.VITE_RELEASE_COMMITS': JSON.stringify(JSON.stringify(releaseCommits())),
