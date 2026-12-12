@@ -178,15 +178,40 @@ presets, the limits, and `sanitizeLighting`, which every store change, scene fil
 live-view message, and saved default passes through. Valid lighting comes back unchanged, so it
 can run any number of times. Brightness is the renderer's tone-mapping exposure.
 
-`src/components/SceneLighting.tsx` draws the lights. A directional light's position is an
-offset from the center of the visible parts' bounding sphere, and only its direction counts.
-The light sits three radii out, aims at the center, and fits its shadow camera to the sphere,
-so shadows hold at any scene scale. Point lights are world positions with no decay, fading out by
-their range. Lights that follow the camera are placed in its frame on every rendered frame and
-cast no shadows. The ground contact shadow shows only with Shadows on. It is drei's
-ContactShadows adapted to blur where it sits rather than at the origin and to free its render
-targets when replaced, so it follows the parts anywhere. Its size steps by powers of two from the
-sample's, so ordinary edits never resize it.
+`src/components/SceneLighting.tsx` draws the lights. Only the direction of a directional
+light's position matters. Point lights are world positions with no decay, fading out by their
+range. Lights that follow the camera use its current pose and cast no shadows.
+
+`src/components/shadow-casters.ts` tracks the visible casting meshes, including live surface
+edits, exploded views and headset grabs. Each shadow-casting light keeps a 2048 × 2048 depth
+map. Camera motion, selection, colors and brightness reuse these maps. Turning a light updates
+only its map. Translating all the parts together moves each projection with them. A temporary
+Automatic mesh can keep the original shadows. Only maps drawn with a temporary mesh need a
+refresh when full detail returns.
+
+The shadow camera fits the casting parts in steps with overlapping size ranges. Its center
+snaps to whole shadow texels and the five filter samples keep a fixed orientation. This keeps
+shadow edges stable when the view moves or the bounds change slightly.
+
+The desktop perspective camera uses the empty space in front of the nearest visible part to
+improve depth precision. Its near plane moves in powers of two and returns to 0.1 mm for
+close-ups. The grid ends at its fade radius, so faraway geometry does not waste pixels or let
+grid lines show through a solid part.
+
+On desktop, the ground shadow uses a separate camera that sees only casting parts. The closest
+surface above the floor determines opacity. Two blur passes cover the occupied area of the
+256 × 256 image. The floor draws before the transparent grid so a change in camera angle cannot
+reverse their order.
+
+During continuous edits above 300,000 triangles, the renderer compares up to 4,096 vertices
+in the brush against the last direct shadow draw. If the same vertices move by less than a
+quarter of a shadow texel, the map can be reused. A different brush footprint, a larger move
+or a mesh change triggers an immediate update. The softer floor image can wait up to 50 ms
+between updates. Both shadows catch up on the first quiet frame.
+
+After the shadow check, the viewport combines nearby edits to each vertex or index buffer
+before the first draw. It includes gaps of up to 16 KiB in a single upload. This keeps a
+local brush from making a separate graphics driver call for each row of the mesh.
 
 The lighting panel is non-modal, docked at the viewport's top left, clear of the view cube and
 beside the Interference panel, and becomes a bottom sheet on narrow windows. Every slider,

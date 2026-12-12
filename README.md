@@ -25,6 +25,7 @@ npm run headset      # Share a scene with a headset on your network
 npm test             # Geometry, constraints, scene and export tests
 npm run test:e2e     # Interaction and WebGL tests in installed Google Chrome
 npm run test:e2e:drive # Drive autosave UI tests with mocked Google services
+npm run test:e2e:lighting # Production lighting and viewport benchmark in Chrome
 npm run format       # Format source and tests
 ```
 
@@ -291,8 +292,12 @@ visible while processing or if a proxy cannot be built.
 
 These meshes are display-only. Picking, No clip, mating, anchors, saved scenes, and exports
 use the original geometry. Desktop surface tools, wireframe, and interference inspection draw full
-detail. Dense scenes also omit shadow passes while moving. These measures reduce rendering
-and contact work but do not guarantee a headset frame rate, especially in large assemblies.
+detail. On desktop, shadows stay visible while moving. Camera motion reuses full-detail shadows
+even when Automatic draws a lightweight mesh. If an edit changes a shadow during movement, the
+viewport updates it again when full detail returns. Headsets have [separate limits](#assemble-in-a-headset).
+See [lighting checks and timings](docs/verification.md#shadow-stability-and-performance) for
+the test scenes and how to compare two builds.
+
 Collision checks reject distant parts by their bounds before building or querying surface
 indexes. Repeated moves reuse transforms and proven exterior clearance; no contact samples
 are removed by this cache. Stationary viewport meshes also skip React work during another
