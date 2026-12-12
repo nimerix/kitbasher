@@ -37,6 +37,43 @@ test('dense parts keep the same lit image through motion and rest', async ({ pag
   expect(result).toMatchObject({ kept: true, moving: 0, rested: 0, restored: 0 });
 });
 
+test('an automatic detail swap reuses full shadows until an edit needs the proxy', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'dense');
+  const result = await bench.evaluate(
+    async ({ editor, useDisplayPerformance, displayProxy, commit, draw, part }) => {
+      const scan = part('scan');
+      const source = scan.geometry;
+      useDisplayPerformance.setState({ detail: 'auto' });
+      const proxy = await displayProxy(source);
+      await commit();
+      let maps = 0;
+      const base = part('base');
+      base.onBeforeShadow = () => maps++;
+      const move = async (moving: boolean) => {
+        useDisplayPerformance.setState({ moving });
+        await commit();
+        return scan.geometry === (moving ? proxy : source);
+      };
+      const switched = [await move(true), await move(false), await move(true)];
+      const navigation = maps;
+      editor().setView({ explode: 40 });
+      await commit();
+      const edit = maps;
+      switched.push(await move(false));
+      draw();
+      return { switched, navigation, edit, settled: maps };
+    },
+  );
+  expect(result).toEqual({
+    switched: [true, true, true, true],
+    navigation: 0,
+    edit: 1,
+    settled: 2,
+  });
+});
+
 test('only changed casters or light directions redraw shadow maps', async ({ page }) => {
   const bench = await lightingScene(page, 'multi');
   const counts = await bench.evaluate(

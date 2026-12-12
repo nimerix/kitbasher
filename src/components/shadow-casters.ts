@@ -1,6 +1,7 @@
 import { Box3, Layers, Matrix4, ShaderChunk, Vector3 } from 'three';
 import type {
   BufferAttribute,
+  BufferGeometry,
   InterleavedBufferAttribute,
   DirectionalLight,
   Mesh,
@@ -13,6 +14,9 @@ export const groundLayer = 3;
 export const casterLayers = new Layers();
 casterLayers.enable(groundLayer);
 export const viewLayers = new Layers();
+
+/** The full surface behind each temporary Auto mesh. Fast and tool previews stand alone. */
+export const motionSources = new WeakMap<Mesh, BufferGeometry>();
 
 // Three normally rotates the PCF kernel using screen-space noise. Keep all five filtered
 // samples but fix their angle, so the same surface point always sees the same shadow.
@@ -61,6 +65,7 @@ export function fitShadow(
 
 interface Caster {
   mesh: Mesh;
+  renderedProxy?: BufferGeometry;
   matrix: Matrix4;
   position: BufferAttribute | InterleavedBufferAttribute;
   version: number;
@@ -78,6 +83,7 @@ interface Caster {
  */
 export class ShadowCasters {
   private previous: Caster[] = [];
+  private proxies: Caster[] = [];
   readonly bounds = new Box3();
   private box = new Box3();
   readonly center = new Vector3();
@@ -87,18 +93,21 @@ export class ShadowCasters {
   update(meshes: Iterable<Mesh>) {
     let length = 0;
     let changed = false;
+    this.proxies.length = 0;
     for (const mesh of meshes) {
       if (!mesh.castShadow || !mesh.visible || !mesh.parent?.visible) continue;
       mesh.updateWorldMatrix(true, false);
-      const { geometry, material } = mesh;
+      const source = motionSources.get(mesh);
+      const geometry = source ?? mesh.geometry;
       const { index, drawRange } = geometry;
       const position = geometry.getAttribute('position');
       const version = 'data' in position ? position.data.version : position.version;
-      const wireframe = 'wireframe' in material && !!material.wireframe;
+      const wireframe = 'wireframe' in mesh.material && !!mesh.material.wireframe;
       const before = this.previous[length];
       if (
         !before ||
         before.mesh !== mesh ||
+        (before.renderedProxy && before.renderedProxy !== mesh.geometry) ||
         before.position !== position ||
         before.version !== version ||
         before.index !== index ||
@@ -121,6 +130,7 @@ export class ShadowCasters {
           wireframe,
         };
       }
+      if (source) this.proxies.push(this.previous[length]);
       length++;
     }
     this.changed = changed || length !== this.previous.length;
@@ -128,7 +138,7 @@ export class ShadowCasters {
     this.previous.length = length;
     this.bounds.makeEmpty();
     for (const { mesh, matrix } of this.previous) {
-      const geometry = mesh.geometry;
+      const geometry = motionSources.get(mesh) ?? mesh.geometry;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       this.bounds.union(this.box.copy(geometry.boundingBox!).applyMatrix4(matrix));
     }
@@ -139,6 +149,13 @@ export class ShadowCasters {
     if (radius < 0.94 * this.radius || radius > 1.06 * this.radius) {
       this.radius = 2 ** (Math.round(8 * Math.log2(radius)) / 8);
     }
+  }
+
+  // A camera-only swap can retain full-detail maps. If an edit actually rendered a
+  // proxy, refresh once when the original returns, even for a light-only edit.
+  rendering() {
+    for (const caster of this.proxies) caster.renderedProxy = caster.mesh.geometry;
+    this.proxies.length = 0;
   }
 
   reset() {

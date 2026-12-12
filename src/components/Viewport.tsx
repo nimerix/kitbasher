@@ -115,7 +115,7 @@ import { LightingPanel } from './LightingPanel';
 import { HeadsetButton, HeadsetView } from './Headset';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
-import { casterLayers, stablePartShadows, viewLayers } from './shadow-casters';
+import { casterLayers, motionSources, stablePartShadows, viewLayers } from './shadow-casters';
 
 class ViewportBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
@@ -185,7 +185,6 @@ const PartMesh = memo(function PartMesh({
     navigationMode = useEditor((s) => (s.temporaryOrbit ? 'orbit' : s.navigationMode));
   const group = useRef<Group>(null);
   const detail = useDisplayPerformance((s) => s.detail);
-  const moving = useDisplayPerformance((s) => s.moving);
   const headset = useXR((s) => !!s.session);
   const pivotPicking = useEditor((s) => s.pivotPicking);
   const warpPreview = useEditor((s) => shownWarpPreview(s.warp, part.id));
@@ -213,15 +212,22 @@ const PartMesh = memo(function PartMesh({
     (!headset && (pivotPicking || toolsPicking.includes(tool)));
   // Display proxies use the original face IDs. Warp keeps the same IDs on the preview; Refine's
   // preview face t is triangle t of its working surface.
-  const drawing =
-    refinePreview ??
-    warpPreview ??
-    (proxy?.source === part.geometry && shouldDrawProxy(detail, moving, headset, precision)
-      ? proxy.geometry
-      : part.geometry);
+  // A motion transition only needs to re-render parts that actually switch detail.
+  const drawing = useDisplayPerformance(
+    (s) =>
+      refinePreview ??
+      warpPreview ??
+      (proxy?.source === part.geometry && shouldDrawProxy(s.detail, s.moving, headset, precision)
+        ? proxy.geometry
+        : part.geometry),
+  );
   useLayoutEffect(() => {
     const mesh = partMeshes.get(part.id);
-    if (mesh) restoreSculptPreview(mesh);
+    if (!mesh) return;
+    restoreSculptPreview(mesh);
+    if (!headset && detail === 'auto' && mesh.geometry === proxy?.geometry)
+      motionSources.set(mesh, part.geometry);
+    else motionSources.delete(mesh);
   });
   const [brushHit, setBrushHit] = useState<SurfacePoint | null>(null);
   const register = useCallback(

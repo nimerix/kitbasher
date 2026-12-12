@@ -76,6 +76,7 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
       // In a headset the camera sits in the room, which is itself turned within the scene.
       current.position.copy(direction).applyQuaternion(camera.getWorldQuaternion(turned));
     } else if (casters && (casters.changed || current.shadow.needsUpdate)) {
+      casters.rendering();
       fitShadow(current, direction, casters.center, casters.radius);
     }
   });
@@ -208,6 +209,7 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
     const mesh = surface.current!;
     mesh.visible = !casters.empty;
     if (!mesh.visible || !casters.changed) return;
+    casters.rendering();
     const { center, radius } = casters;
     const step = radius / groundReference;
     const size = 300 * step;
