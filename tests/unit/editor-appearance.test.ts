@@ -186,6 +186,23 @@ describe('editor colors in the store', () => {
 });
 
 describe('scene lighting in the store', () => {
+  it('keeps unchanged lights stable as a slider updates the scene', () => {
+    const initial = sceneLighting(state());
+    state().setLighting({ ...initial, exposure: 2 });
+    const brighter = sceneLighting(state());
+    expect(brighter.lights).toBe(initial.lights);
+    const [key, fill] = brighter.lights;
+    const lights = [...brighter.lights];
+    lights[0] = { ...key, intensity: key.intensity + 0.1 };
+    state().setLighting({ ...brighter, lights });
+    const updated = sceneLighting(state());
+    expect(updated.lights[1]).toBe(fill);
+    expect(updated.lights[0]).not.toBe(key);
+    expect(updated.lights[0].intensity).toBe(key.intensity + 0.1);
+    state().undo();
+    expect(sceneLighting(state())).toEqual(brighter);
+  });
+
   it('gives the scene its own lighting as one undo step', () => {
     const before = state().scene;
     state().setLighting(custom);

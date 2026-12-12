@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 import { Lightbulb, Plus, RotateCcw, Save, Sun, Trash2, Video, X } from 'lucide-react';
 import {
@@ -307,7 +307,7 @@ function OpenLightingPanel({ projection }: { projection: ViewProjection }) {
   );
 }
 
-function LightEditor({
+const LightEditor = memo(function LightEditor({
   ref,
   light,
   shadows,
@@ -465,7 +465,7 @@ function LightEditor({
       </button>
     </section>
   );
-}
+});
 
 function LightingField({ label, children }: { label: string; children: ReactNode }) {
   return (

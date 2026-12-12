@@ -71,6 +71,7 @@ import {
   shownRefinePreview,
   useEditor,
 } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import { PrecisionDrag } from '../core/precision';
 import { FreeTransformController, FreeTransformPrompt } from './FreeTransform';
 import { CombinedTransform } from './CombinedTransform';
@@ -500,7 +501,7 @@ function TransformGizmo() {
   const freeTransform = useEditor((s) => !!s.freeTransform);
   const selected = useEditor((s) => s.selected),
     tool = useEditor((s) => s.tool),
-    scene = useEditor((s) => s.scene),
+    scene = useAssembly(),
     view = useEditor((s) => s.view),
     isolated = useEditor((s) => s.isolated),
     nearbyParts = useEditor((s) => s.nearbyParts),
@@ -725,7 +726,7 @@ function AnchorHandle({ part, anchor }: { part: Part; anchor: FitAnchor }) {
 }
 
 function PinOverlay() {
-  const scene = useEditor((s) => s.scene),
+  const parts = useEditor((s) => s.scene.parts),
     selected = useEditor((s) => s.selected);
   const isolated = useEditor((s) => s.isolated),
     nearby = useEditor((s) => s.nearbyParts);
@@ -733,7 +734,7 @@ function PinOverlay() {
   if (exploded) return null;
   return (
     <>
-      {scene.parts
+      {parts
         .filter(
           (p) => selected.includes(p.id) && p.visible && !hiddenByIsolation(isolated, nearby, p.id),
         )
@@ -796,6 +797,9 @@ function AnchorOverlay() {
 
 const handleAccent = '#ed9b54',
   handleIdle = '#959aa3';
+// Reposition a single segment. Changing drei's points array would recreate the
+// geometry and dispose the line material at each step of a light drag.
+const handleLine = [new Vector3(), new Vector3(0, 0, 1)];
 
 /**
  * Where a world light's handle sits. Only a directional light's direction counts, so its handle
@@ -807,17 +811,20 @@ function lightHandlePosition(light: SceneLight, frame: SceneFrame, onSphere = tr
   return (onSphere ? position.setLength(1.2 * frame.radius) : position).add(frame.center);
 }
 
-function LightMarker({
+const LightMarker = memo(function LightMarker({
   light,
-  position,
+  dragging,
   frame,
   active,
 }: {
   light: SceneLight;
-  position: Vector3;
+  dragging: boolean;
   frame: SceneFrame;
   active: boolean;
 }) {
+  // While dragged, a directional handle follows the pointer off its sphere.
+  const position = lightHandlePosition(light, frame, !dragging);
+  const length = position.distanceTo(frame.center);
   const [hovered, setHovered] = useState(false);
   const hovering = useRef(false);
   useEffect(
@@ -838,7 +845,14 @@ function LightMarker({
     <>
       {light.kind === 'directional' ? (
         <Line
-          points={[frame.center, position]}
+          points={handleLine}
+          position={frame.center}
+          quaternion={new Quaternion().setFromUnitVectors(
+            handleLine[1],
+            vec(light.position).normalize(),
+          )}
+          scale={length}
+          dashScale={length}
           color={active ? handleAccent : handleIdle}
           lineWidth={1}
           dashed
@@ -899,7 +913,7 @@ function LightMarker({
       </ScreenSizer>
     </>
   );
-}
+});
 
 function LightHandles() {
   const open = useEditor((s) => s.lightingPanel);
@@ -908,7 +922,7 @@ function LightHandles() {
 
 /** Markers for the world lights and a translate gizmo on the active one. */
 function LightHandleLayer() {
-  const lights = useEditor(sceneLighting).lights.filter((light) => !light.camera),
+  const lights = useEditor((s) => sceneLighting(s).lights).filter((light) => !light.camera),
     active = useEditor((s) => s.activeLight);
   // Other tools have their own gizmos or picks, which a light's gizmo would overlap.
   const movable = useEditor(
@@ -996,8 +1010,7 @@ function LightHandleLayer() {
         <LightMarker
           key={light.id}
           light={light}
-          // While dragged, a directional handle follows the pointer off its sphere.
-          position={lightHandlePosition(light, frame, !(drag?.id === light.id && drag.moved))}
+          dragging={drag?.id === light.id && drag.moved}
           frame={frame}
           active={light.id === active}
         />
@@ -1060,7 +1073,7 @@ function LightHandleLayer() {
 
 /** Lines between picked points. The points and labels are drawn by the annotation layer. */
 function AssemblyAnnotations() {
-  const scene = useEditor((s) => s.scene),
+  const scene = useAssembly(),
     op = useEditor((s) => s.operation),
     tool = useEditor((s) => s.tool),
     isolated = useEditor((s) => s.isolated),

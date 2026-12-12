@@ -16,6 +16,7 @@ import type { TransformPatch } from '../core/free-transform';
 import { translationIsPinned } from '../core/constraints';
 import { transformSelection, warpMovesFromPatches } from '../core/transform-selection';
 import { finishWarpDrag, useEditor, type WarpBaseline } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import { usePreferences } from '../core/preferences';
 
 const colors = ['#ed8883', '#9bc78b', '#88b4ef'];
@@ -60,7 +61,7 @@ function AxisLabel({ axis, letter, color }: { axis: Vector3; letter: string; col
 }
 
 export function CombinedTransform({ onPress }: { onPress: () => void }) {
-  const scene = useEditor((s) => s.scene),
+  const scene = useAssembly(),
     selected = useEditor((s) => s.selected),
     view = useEditor((s) => s.view),
     isolated = useEditor((s) => s.isolated),
