@@ -21,6 +21,32 @@ export interface Release {
 export const releases: Release[] = [
   {
     date: '2026-12-11',
+    title: 'Sharper scan edges and adjustable cleanup',
+    changes: [
+      {
+        kind: 'improved',
+        text: 'Clean smooths broad faces and tightens rounded edges while protecting thin folded seams. Depth now starts at zero, and Automatic size shows the width in mm.',
+        guide: 'refine',
+      },
+      {
+        kind: 'new',
+        text: 'Hold for original compares the surface with the start of your Refine session. Update clean lets you try different settings without adding another pass.',
+        guide: 'refine',
+      },
+      {
+        kind: 'new',
+        text: 'Choose Fit to scan to trace a rounded edge. Detect can now find edges or surfaces separately and step through proposals one at a time.',
+        guide: 'refine',
+      },
+      {
+        kind: 'fixed',
+        text: 'STL import skips triangles with repeated corners that could interfere with surface cleanup.',
+        guide: 'refine',
+      },
+    ],
+  },
+  {
+    date: '2026-12-11',
     title: 'A new workbench layout',
     changes: [
       {
