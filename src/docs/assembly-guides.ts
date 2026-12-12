@@ -537,7 +537,7 @@ export const assemblyGuides: DocArticle[] = [
         steps: [
           'Select one visible, unlocked part and press E, or choose Refine (the sparkles button) in the toolbar.',
           'Wait while the panel shows Preparing the surface…',
-          'For a first pass, choose Clean, leave Size on Automatic and choose Clean surface. Zoom in on a rim and the face beside it. Hold for original shows the surface at the start of this session. Release to inspect the result at the same angle.',
+          'Choose Clean. Keep the default settings for rounded details or choose Hard surface for panels and rims. Leave Size on Automatic and choose Clean surface. Zoom in on a rim and the face beside it. Hold for original shows the surface at the start of this session. Release to inspect the result at the same angle.',
           'If a recess needs a crisper edge, use Edge with Fit to scan, or trace it with the Crease brush. To reduce ripples on a curved panel, paint just that panel in Region and use Smooth with Keep detail. Use Flatten only on a face that should be planar.',
           'Use Detect to find more edges or surfaces in a painted area. Preview and accept the proposals you want. Check thin rims and gaps from several angles, then choose Apply before exporting.',
         ],
@@ -748,10 +748,10 @@ export const assemblyGuides: DocArticle[] = [
         ],
         steps: [
           'In Clean mode, choose Whole part or Painted area under Area. For Painted area, paint where to clean.',
-          'Start with Smooth at 50% and Sharpen at 70%. Leave Depth and Square at 0 for the first pass. Automatic size shows the detail width in mm based on the spacing of the scan.',
+          'For curved or textured parts, start with Smooth at 50% and Sharpen at 70%. For panels and recessed rims, choose Hard surface. It sets Smooth to 60%, Sharpen to 90% and Polish to 100%, turns on Repair folds and leaves Depth and Square at zero. Both use Automatic size, based on the spacing of the scan.',
           'Choose Clean surface. Progress shows in the panel, and the Cancel button below it stops the clean.',
           'Hold for original compares against the start of this session. Check the width of recessed lines, the smoothness of broad faces and the outline of the part. You can hold Space or Enter with the button focused.',
-          'Change one setting and choose Update clean to replace the last pass in the same undo step. This is available while the area, paint and features are unchanged. Clean again adds a separate pass to the current surface. Reset clean settings restores the controls and keeps your paint.',
+          'Try another setting or preset and choose Update clean to replace the last pass in the same undo step. This is available while the area, paint and features are unchanged. Clean again adds a separate pass to the current surface. Reset restores the default settings and keeps your paint.',
           'For a local pass, choose Painted area and brush over the detail and both sides of its edge. Hold Alt to erase paint. Choose Clean surface, then Apply when you want to keep the result.',
         ],
         table: {
@@ -766,6 +766,10 @@ export const assemblyGuides: DocArticle[] = [
               'Tightens the bend at a rounded lip or groove. Lower Sharpen if it brings out texture on the adjacent face. Raise it if the edge still looks soft.',
             ],
             [
+              'Polish',
+              'Evens out triangle spacing and smooths the faces on each side of a sharpened rim. Lower it if fine texture fades, or paint only the panel you want to polish.',
+            ],
+            [
               'Depth',
               'Deepens recesses and raises relief that stands out above the scan noise. Try it on painted details such as shallow engraving. Leave it off to preserve the original relief on a broad face.',
             ],
@@ -777,11 +781,15 @@ export const assemblyGuides: DocArticle[] = [
               'Size',
               'Sets the width Sharpen samples, the scale of relief for Depth and the reach of Square. Turn off Automatic size and match Size to the width of a softened edge. Reduce it if nearby details start to change.',
             ],
+            [
+              'Repair folds',
+              'Checks small patches where a surface doubles back and crosses itself. Paint the entire fold and a margin around it. To repair folds alone, set Smooth, Sharpen, Polish, Depth and Square to zero. A notice reports how many triangle crossings were repaired.',
+            ],
           ],
         },
         note: {
           title: 'What Clean keeps',
-          text: 'The effect fades at the edge of the paint. Clean holds open borders, rebuilt edges and tightly folded seams in place. It limits moves that would fold triangles and can turn triangles to follow an edge. Square can add triangles along a new cut. Clean does not repair holes or existing self-intersections. Inspect the result before export.',
+          text: 'The effect fades at the edge of the paint. Clean holds open borders and rebuilt edges in place. It protects thin folded seams during shaping and can turn triangles to follow an edge. Square can add triangles along a new cut. Repair folds skips large intersections and separate sheets. It leaves holes open. Inspect the result before export.',
         },
       },
       {

@@ -30,6 +30,11 @@ export const releases: Release[] = [
       },
       {
         kind: 'new',
+        text: 'Try Hard surface for panels and recessed rims. Polish evens out the faces after sharpening. Repair folds untangles small patches of a scan that cross themselves.',
+        guide: 'refine',
+      },
+      {
+        kind: 'new',
         text: 'Hold for original compares the surface with the start of your Refine session. Update clean lets you try different settings without adding another pass.',
         guide: 'refine',
       },

@@ -326,16 +326,24 @@ choose visible or selected parts to export only the processed result.
 Select a visible, unlocked part and press **E**. Start with the full-resolution scan.
 Check the scale before working on details measured in millimetres.
 
-1. In **Clean**, try **Clean surface** with Smooth at 50%, Sharpen at 70%, Depth and
-   Square off, and Size on Automatic. Zoom in on a rounded lip and the face beside it.
-2. **Hold for original** shows the surface at the start of the session. Adjust one setting
-   and choose **Update clean** to replace the last pass. **Clean again** adds another pass.
+1. In **Clean**, keep the defaults for rounded or textured parts. For panels and recessed
+   rims, choose **Hard surface**. Leave Size on Automatic and choose **Clean surface**.
+2. Zoom in on a lip and the face beside it. **Hold for original** shows the start of the
+   session. If a rim still looks soft, raise Sharpen. Lower Polish if fine texture fades.
+   Choose **Update clean** to try a different setting or preset on the same input.
+   **Clean again** adds another pass to the current result.
 3. For individual edges, choose **Edge → Fit to scan** and trace the rounding. Use
    **Detect** on a painted area to find edges or surfaces and review them one at a time.
    Use **Region → Smooth** with **Keep detail** for wavy panels. Reserve **Square** for
    painted corners between faces that meet at about 90°.
 4. Accept the guides and regions you want, inspect seams and thin edges, then choose
    **Apply** before exporting. Undo steps back within Refine. Apply records one scene edit.
+
+**Hard surface** sets Smooth to 60%, Sharpen to 90% and Polish to 100%. Polish evens out
+triangle spacing and smooths each side of a rim after sharpening. The preset also turns on
+**Repair folds** for small patches where a surface crosses itself. Repair skips separate
+sheets and large intersections. It leaves holes open. To run it alone, turn the sliders
+down to zero and leave Repair folds on.
 
 ## Isolate a part
 
