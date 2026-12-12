@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { chooseTransformTool, stepSelection } from '../core/commands';
 import { useEditor } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import { usePreferences, useShortcut, withShortcut } from '../core/preferences';
 import { activeTransformTool, transformSelection } from '../core/transform-selection';
 import { NumericInput } from './ui';
@@ -21,7 +22,7 @@ export const rotationSteps = [0.1, 1, 5, 15, 45, 90];
 
 export function TransformAdjustments() {
   const scaling = usePreferences((s) => s.transform.scaling);
-  const scene = useEditor((s) => s.scene),
+  const scene = useAssembly(),
     selected = useEditor((s) => s.selected),
     view = useEditor((s) => s.view),
     isolated = useEditor((s) => s.isolated),

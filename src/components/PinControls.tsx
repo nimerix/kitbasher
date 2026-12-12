@@ -5,14 +5,14 @@ import { useEditor } from '../core/store';
 import { IconButton, NumericInput, Section } from './ui';
 
 export function PinControls() {
-  const scene = useEditor((s) => s.scene),
+  const parts = useEditor((s) => s.scene.parts),
     selected = useEditor((s) => s.selected);
   const tool = useEditor((s) => s.tool),
     picking = useEditor((s) => s.pinPicking);
   const active = useEditor((s) => s.activePin),
     exploded = useEditor((s) => s.view.explode > 0);
   const slider = useRef<boolean | null>(null);
-  const part = scene.parts.find((p) => p.id === selected[0]);
+  const part = parts.find((p) => p.id === selected[0]);
   const pins = part?.pins ?? [],
     gaps = part ? pinGaps(part) : [];
   const current = pins.find((pin) => pin.id === active) ?? pins[0];
@@ -35,7 +35,7 @@ export function PinControls() {
             }}
           >
             <option value="">Choose a part</option>
-            {scene.parts.map((p) => (
+            {parts.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
                 {p.locked ? ' (locked)' : ''}

@@ -24,6 +24,13 @@ const Viewport = lazy(() =>
   import('./components/Viewport').then((module) => ({ default: module.Viewport })),
 );
 
+// Recovery observes every document revision, including each step of a lighting drag.
+// Keep that subscription out of the component that renders the entire workbench.
+function Recovery() {
+  useRecovery();
+  return null;
+}
+
 function BusyOverlay() {
   const busy = useEditor((s) => s.busy);
   return busy ? (
@@ -72,7 +79,6 @@ export default function App() {
     active: false,
     pending: null as { target: Element; event: MouseEvent } | null,
   });
-  useRecovery();
   useEffect(() => driveAutosave.start(), []);
   useLiveSession();
   useKeyboard(openScene, searchParts);
@@ -253,6 +259,7 @@ export default function App() {
           e.target.value = '';
         }}
       />
+      <Recovery />
       <Header openScene={openScene} />
       <Toolbar
         left={showParts}

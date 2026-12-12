@@ -47,15 +47,17 @@ import { IconButton, Logo, useDismiss } from './ui';
 
 export function Header({ openScene }: { openScene: () => void }) {
   const name = useEditor((s) => s.scene.name),
-    revision = useEditor((s) => s.revision),
-    savedRevision = useEditor((s) => s.savedRevision),
     driveFile = useEditor((s) => s.driveFile);
   const driveSavedRevision = useDrive((s) => s.savedRevision);
+  const unsaved = useEditor(
+    (s) => s.revision !== (s.driveFile ? driveSavedRevision : s.savedRevision),
+  );
   const undoable = useEditor(undoAvailable),
     redoable = useEditor(redoAvailable);
   const undoKey = useShortcut('undo'),
     redoKey = useShortcut('redo');
   useEditor((state) => state.selected);
+  useEditor((state) => state.scene.parts);
   useEditor((state) => state.isolated);
   useEditor((state) => state.view.isolation);
   useEditor((state) => state.clipboard);
@@ -327,7 +329,7 @@ export function Header({ openScene }: { openScene: () => void }) {
         ) : (
           <button title="Rename assembly" onClick={rename}>
             <span>{name}</span>
-            {revision !== (driveFile ? driveSavedRevision : savedRevision) ? (
+            {unsaved ? (
               <span
                 className="unsaved-dot"
                 title={driveFile ? 'Changes not yet saved to Drive' : 'Changes since file download'}

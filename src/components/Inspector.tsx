@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { Euler, Quaternion, Vector3 } from 'three';
 import { useEditor } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
 import { isJointConnected, translationIsPinned } from '../core/constraints';
 import { solveAlignment } from '../core/alignment';
@@ -485,7 +486,7 @@ function AssemblyInspector() {
     cancelKey = useShortcut('cancel');
   const tool = useEditor((s) => s.tool),
     op = useEditor((s) => s.operation),
-    scene = useEditor((s) => s.scene),
+    scene = useAssembly(),
     clip = useEditor((s) => s.view.clip),
     setOperation = useEditor((s) => s.setOperation);
   const parts = scene.parts;
@@ -933,9 +934,9 @@ export function Inspector({ onClose }: { onClose: () => void }) {
   const focusKey = useShortcut('focus'),
     frameAllKey = useShortcut('frameAll');
   const selected = useEditor((s) => s.selected),
-    scene = useEditor((s) => s.scene),
+    parts = useEditor((s) => s.scene.parts),
     tool = useEditor((s) => s.tool);
-  const part = scene.parts.find((p) => p.id === selected[0]);
+  const part = parts.find((p) => p.id === selected[0]);
   const scroll = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (scroll.current) scroll.current.scrollTop = 0;
@@ -1034,7 +1035,7 @@ export function Inspector({ onClose }: { onClose: () => void }) {
             </div>
             <div className="multi-selection-appearance">
               <Section title="Appearance">
-                <EditorColor parts={scene.parts.filter((p) => selected.includes(p.id))} />
+                <EditorColor parts={parts.filter((p) => selected.includes(p.id))} />
               </Section>
             </div>
           </>

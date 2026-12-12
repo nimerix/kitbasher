@@ -8,6 +8,7 @@ import {
   paintingWarpRegion,
   useEditor,
 } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import { contactColors, patchGeometry } from '../core/surfaces';
 import { worldNormal, worldPoint } from '../core/geometry';
 import { solveAlignment } from '../core/alignment';
@@ -88,7 +89,7 @@ function FlushPreview() {
     [],
   );
   useEffect(() => () => material.dispose(), [material]);
-  const scene = useEditor((state) => state.scene),
+  const scene = useAssembly(),
     operation = useEditor((state) => state.operation),
     painting = useEditor((state) => state.painting),
     clip = useEditor((state) => state.view.clip);

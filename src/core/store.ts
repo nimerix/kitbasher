@@ -5372,6 +5372,17 @@ export const useEditor = create<EditorState>((set, get) => ({
   setLighting: (lighting, checkpoint = true) =>
     set((state) => {
       const next = lighting ? sanitizeLighting(lighting, state.defaultLighting) : undefined;
+      if (next) {
+        // Sanitizing makes fresh copies. Keep unchanged lights and their viewport handles
+        // stable while another light or the scene's brightness is being adjusted.
+        const previous = sceneLighting(state).lights;
+        let unchanged = next.lights.length === previous.length;
+        next.lights.forEach((light, i) => {
+          if (same(light, previous[i])) next.lights[i] = previous[i];
+          else unchanged = false;
+        });
+        if (unchanged) next.lights = previous;
+      }
       if (same(next, state.scene.lighting)) return {};
       const { lighting: _, ...rest } = state.scene;
       return changed(state, next ? { ...rest, lighting: next } : rest, checkpoint);

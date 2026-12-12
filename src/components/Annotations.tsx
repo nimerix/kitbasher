@@ -17,6 +17,7 @@ import {
 import { partDisplay } from '../core/alignment-visibility';
 import { usePreferences } from '../core/preferences';
 import { useEditor } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import type { Part, SurfacePatch } from '../core/types';
 
 /** Shares the canvas camera with DOM overlays outside the canvas, once per rendered frame. */
@@ -70,7 +71,7 @@ function cachedPatchCenter(part: Part, patch: SurfacePatch) {
 
 /** Every point marker in the viewport: picks, pivots, joints, anchors, and painted patches. */
 function useAnnotations(): Annotation[] {
-  const scene = useEditor((s) => s.scene),
+  const scene = useAssembly(),
     op = useEditor((s) => s.operation),
     measurement = useEditor((s) => s.measurement),
     selected = useEditor((s) => s.selected),

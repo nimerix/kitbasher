@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEditor } from '../core/store';
+import { useAssembly } from '../hooks/useAssembly';
 import { referencePlanes } from '../core/references';
 import { triangleCount } from '../core/geometry';
 import { partTree, selectionRange, treeOrder } from '../core/part-tree';
@@ -31,7 +32,7 @@ import { IconButton } from './ui';
 import { ConstraintList } from './ConstraintList';
 
 export function PartsPanel({ onClose }: { onClose: () => void }) {
-  const scene = useEditor((s) => s.scene),
+  const scene = useAssembly(),
     selected = useEditor((s) => s.selected),
     isolated = useEditor((s) => s.isolated),
     view = useEditor((s) => s.view);
