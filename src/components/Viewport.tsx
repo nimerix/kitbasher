@@ -115,7 +115,7 @@ import { LightingPanel } from './LightingPanel';
 import { HeadsetButton, HeadsetView } from './Headset';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
-import { casterLayers, viewLayers } from './shadow-casters';
+import { casterLayers, stablePartShadows, viewLayers } from './shadow-casters';
 
 class ViewportBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
@@ -448,7 +448,8 @@ const PartMesh = memo(function PartMesh({
             // Three compiles vertex colors into the shader, so toggling them needs a new material.
             key={`${inspecting ? 'inspection' : ghost ? 'ghost' : nearby ? 'nearby' : 'solid'}:${vertexColors}`}
             // Both sides, because the facing surfaces of a cut-away part are seen from behind.
-            {...(nearby ? { onBeforeCompile: nearby.compile, side: DoubleSide } : {})}
+            onBeforeCompile={nearby?.compile ?? stablePartShadows}
+            {...(nearby ? { side: DoubleSide } : {})}
             color={inspecting || ghost ? '#a4aab4' : paint.color}
             transparent={inspecting || ghost}
             opacity={ghost ? 0.18 : inspecting ? (inspection.context ? 0.12 : 0) : 1}

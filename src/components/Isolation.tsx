@@ -20,6 +20,7 @@ import { useShortcut } from '../core/preferences';
 import { useEditor } from '../core/store';
 import { hasAlignmentView } from '../core/alignment-visibility';
 import { NumericInput } from './ui';
+import { stablePartShadows } from './shadow-casters';
 
 /** How the parts around an isolated one are drawn and picked. */
 export interface NearbySurfaces {
@@ -64,6 +65,7 @@ export function useNearbySurfaces() {
   const surfaces = useMemo<NearbySurfaces>(
     () => ({
       compile: (shader) => {
+        stablePartShadows(shader);
         Object.assign(shader.uniforms, uniforms);
         shader.vertexShader =
           `uniform mat4 nearbyMatrix;\nvarying vec3 vNearby;\n${shader.vertexShader}`.replace(

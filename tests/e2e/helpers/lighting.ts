@@ -80,6 +80,7 @@ export async function lightingScene(page: Page, scene: 'sample' | 'scan' | 'dens
     };
     return {
       root,
+      OrthographicCamera: three.OrthographicCamera,
       gl,
       part,
       lights,
