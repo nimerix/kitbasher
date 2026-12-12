@@ -4,6 +4,8 @@ export interface CleanSettings {
   smooth: number;
   /** How crisp edges and corners become, 0 to 1. */
   sharpen: number;
+  /** How far to smooth the faces after aligning sharp edges, 0 to 1. */
+  polish?: number;
   /** Extra relief, 0 to maxCleanDepth. A value of 1 doubles it. */
   depth: number;
   /** How far rounded edges between faces at about 90 degrees move to a sharp corner, 0 to 1. */
@@ -17,10 +19,18 @@ export interface CleanSettings {
 export const cleanDefaults: CleanSettings = {
   smooth: 0.5,
   sharpen: 0.7,
+  polish: 0,
   depth: 0,
   square: 0,
   repairFolds: false,
   size: null,
+};
+export const hardSurfaceDefaults: CleanSettings = {
+  ...cleanDefaults,
+  smooth: 0.6,
+  sharpen: 0.9,
+  polish: 1,
+  repairFolds: true,
 };
 export const maxCleanDepth = 3;
 export const autoCleanSize = (step: number) => 8 * step;
