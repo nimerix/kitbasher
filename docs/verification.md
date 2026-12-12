@@ -190,6 +190,62 @@ lighting and editor colors, and Reset to default returns to the default. Clickin
 picks that light without changing the part selection, also with a part behind the handle, and
 closing the panel removes the handles.
 
+### Shadow stability and performance
+
+`tests/e2e/lighting.spec.ts` checks rendered pixels and actual shadow draws in Chrome.
+It covers motion and rest, Automatic detail, pan, zoom, the grid crossing the floor, view
+cube turns, lighting edits, part movement, brush strokes and WebGL context restoration.
+`tests/e2e/headset.spec.ts` checks camera lights against an emulated headset pose.
+
+Run `npm run test:e2e:lighting` for timings. To measure another revision with the same harness,
+set `KITBASHER_LIGHTING_ROOT` to the absolute path of that source tree with its dependencies
+installed. The command builds into a test cache, serves it on port 5175 and prints one JSON
+record per scene. The test bindings are excluded from normal builds.
+
+The table compares `d8ec787` with `40719ec` on an Apple M3 in Chrome 158 (ANGLE Metal).
+Both builds used a 1440 × 1000 window, a 1698 × 1724 drawing buffer, antialiasing and
+2048 × 2048 directional maps. Times are median milliseconds per frame or slider input
+across three runs of each production build. Lower is faster.
+
+| Workload                                      | Before (ms) | After (ms) | Speedup |
+| --------------------------------------------- | ----------: | ---------: | ------: |
+| Brightness slider                             |       7.842 |      1.900 |   4.13× |
+| Azimuth slider                                |       9.000 |      2.033 |   4.43× |
+| Orbit, 25,152 triangles                       |       1.150 |      0.733 |   1.57× |
+| Orbit, 25,152 triangles, three casting lights |       1.715 |      0.873 |   1.97× |
+| Orbit, 249,012 triangles                      |       1.603 |      1.148 |   1.40× |
+| Orbit, 459,532 triangles                      |       1.895 |      1.488 |   1.27× |
+| Orbit, 459,532 triangles, Automatic in motion |       0.870 |      0.813 |   1.07× |
+| Brush, 459,532 triangles, 0.01 mm steps       |       4.265 |      1.353 |   3.15× |
+| Brush, 459,532 triangles, 0.1 mm steps        |       4.263 |      1.875 |   2.27× |
+| Brush, 1,997,512 triangles, 0.02 mm steps     |      37.165 |      3.443 |  10.80× |
+
+After two warm-up batches, each camera or brush run timed 17 batches of 40 frames per
+shadow setting. Each slider run timed 11 batches of 12 input events, including the work
+to update the editor and draw the frame. One pixel read at the end of a batch waited for
+the GPU. These measurements exclude display refresh limits. Ratios use unrounded timings.
+
+To estimate the cost of shadows alone, subtract each run's median with shadows off
+from its median with shadows on, then take the median of the three differences.
+On the four full-detail orbits, that cost fell by a factor of 2.17 to 4.61. On the
+three-light sample it fell from 0.958 to 0.208 ms. The original drew three shadow maps
+per frame and the new renderer reused all three. The smaller gains in the table include
+the rest of the frame. Small timing differences can vary with GPU load.
+
+The fixed-detail camera path keeps shadows enabled in both builds by disabling control
+events. The Automatic test enters motion and draws a proxy of about 50,000 triangles.
+The old renderer switched off shadows during this test. The new renderer keeps the
+full-detail maps and draws the proxy with them.
+
+Brush tests update 625 vertices per frame on 459,532 triangles and 2,401 vertices on
+1,997,512 triangles. They include mesh uploads and rendering, excluding the brush solver.
+The large patch went from 49 position uploads to one. Dense strokes can reuse direct shadows
+within a quarter texel and space soft floor updates 50 ms apart. The first quiet frame
+draws the final shape. The old floor stayed fixed during in-place strokes, so the new
+renderer does extra work in the fast stroke even as the complete frame gets faster.
+
+### Earlier manual checks
+
 The checks below were run once in Chrome with Playwright scripts kept outside the suite, against
 the Vite development server.
 
