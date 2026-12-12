@@ -65,7 +65,7 @@ export function fitShadow(
 
 interface Caster {
   mesh: Mesh;
-  renderedProxy?: BufferGeometry;
+  proxy?: BufferGeometry;
   matrix: Matrix4;
   position: BufferAttribute | InterleavedBufferAttribute;
   version: number;
@@ -83,7 +83,10 @@ interface Caster {
  */
 export class ShadowCasters {
   private previous: Caster[] = [];
-  private proxies: Caster[] = [];
+  private proxyMaps = new WeakSet<object>();
+  private usingProxy = false;
+  private proxyChanged = false;
+  private invalidated = true;
   readonly bounds = new Box3();
   private box = new Box3();
   readonly center = new Vector3();
@@ -92,8 +95,9 @@ export class ShadowCasters {
 
   update(meshes: Iterable<Mesh>) {
     let length = 0;
-    let changed = false;
-    this.proxies.length = 0;
+    let changed = this.invalidated;
+    this.invalidated = false;
+    this.usingProxy = this.proxyChanged = false;
     for (const mesh of meshes) {
       if (!mesh.castShadow || !mesh.visible || !mesh.parent?.visible) continue;
       mesh.updateWorldMatrix(true, false);
@@ -101,13 +105,16 @@ export class ShadowCasters {
       const geometry = source ?? mesh.geometry;
       const { index, drawRange } = geometry;
       const position = geometry.getAttribute('position');
+      if (!position?.count || !drawRange.count || index?.count === 0) continue;
       const version = 'data' in position ? position.data.version : position.version;
       const wireframe = 'wireframe' in mesh.material && !!mesh.material.wireframe;
       const before = this.previous[length];
+      const proxy = source ? mesh.geometry : undefined;
+      if (proxy) this.usingProxy = true;
+      if (before?.proxy && before.proxy !== proxy) this.proxyChanged = true;
       if (
         !before ||
         before.mesh !== mesh ||
-        (before.renderedProxy && before.renderedProxy !== mesh.geometry) ||
         before.position !== position ||
         before.version !== version ||
         before.index !== index ||
@@ -130,7 +137,7 @@ export class ShadowCasters {
           wireframe,
         };
       }
-      if (source) this.proxies.push(this.previous[length]);
+      this.previous[length].proxy = proxy;
       length++;
     }
     this.changed = changed || length !== this.previous.length;
@@ -151,15 +158,17 @@ export class ShadowCasters {
     }
   }
 
-  // A camera-only swap can retain full-detail maps. If an edit actually rendered a
-  // proxy, refresh once when the original returns, even for a light-only edit.
-  rendering() {
-    for (const caster of this.proxies) caster.renderedProxy = caster.mesh.geometry;
-    this.proxies.length = 0;
+  // Keep full-detail maps through a camera-only swap. When the original returns,
+  // refresh only the lights or ground that actually rendered a temporary mesh.
+  beginRender(owner: object, dirty = false) {
+    if (!dirty && !this.changed && !(this.proxyChanged && this.proxyMaps.has(owner))) return false;
+    if (this.usingProxy) this.proxyMaps.add(owner);
+    else this.proxyMaps.delete(owner);
+    return true;
   }
 
   reset() {
-    this.previous.length = 0;
+    this.invalidated = true;
   }
 
   get empty() {

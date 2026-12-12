@@ -64,6 +64,10 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
     // Brightness and color do not change the view from a light.
     current.shadow.needsUpdate = !!casters;
     if (!casters) {
+      // Three keeps its depth target when castShadow changes on a mounted light.
+      current.shadow.dispose();
+      current.shadow.map = null;
+      current.shadow.mapPass = null;
       current.target.position.set(0, 0, 0);
       current.target.updateMatrixWorld();
       current.position.copy(direction);
@@ -75,8 +79,7 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
     if (light.camera) {
       // In a headset the camera sits in the room, which is itself turned within the scene.
       current.position.copy(direction).applyQuaternion(camera.getWorldQuaternion(turned));
-    } else if (casters && (casters.changed || current.shadow.needsUpdate)) {
-      casters.rendering();
+    } else if (casters?.beginRender(current, current.shadow.needsUpdate)) {
       fitShadow(current, direction, casters.center, casters.radius);
     }
   });
@@ -208,8 +211,7 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
   useFrame(({ gl, scene }) => {
     const mesh = surface.current!;
     mesh.visible = !casters.empty;
-    if (!mesh.visible || !casters.changed) return;
-    casters.rendering();
+    if (!mesh.visible || !casters.beginRender(mesh)) return;
     const { center, radius } = casters;
     const step = radius / groundReference;
     const size = 300 * step;
