@@ -16,7 +16,9 @@ test('dense parts keep the same lit image through motion and rest', async ({ pag
         return changed;
       };
       const key = lights.find((light) => light.castShadow)!;
-      const map = key.shadow.map;
+      const map = key.shadow.map!;
+      let disposed = 0;
+      map.addEventListener('dispose', () => disposed++);
       useDisplayPerformance.setState({ moving: true });
       await commit();
       const moving = difference();
@@ -27,14 +29,15 @@ test('dense parts keep the same lit image through motion and rest', async ({ pag
       editor().setLighting({ ...lighting, shadows: false });
       await commit();
       const disabled = difference();
+      const released = key.shadow.map === null && disposed === 1;
       editor().setLighting(lighting);
       await commit();
-      return { moving, kept, rested, disabled, restored: difference() };
+      return { moving, kept, rested, disabled, released, restored: difference() };
     },
   );
   // Verify there really is a shadow in the region being compared.
   expect(result.disabled).toBeGreaterThan(1000);
-  expect(result).toMatchObject({ kept: true, moving: 0, rested: 0, restored: 0 });
+  expect(result).toMatchObject({ kept: true, moving: 0, rested: 0, released: true, restored: 0 });
 });
 
 test('an automatic detail swap reuses full shadows until an edit needs the proxy', async ({
@@ -42,36 +45,126 @@ test('an automatic detail swap reuses full shadows until an edit needs the proxy
 }) => {
   const bench = await lightingScene(page, 'dense');
   const result = await bench.evaluate(
-    async ({ editor, useDisplayPerformance, displayProxy, commit, draw, part }) => {
+    async ({
+      editor,
+      useDisplayPerformance,
+      displayProxy,
+      commit,
+      draw,
+      part,
+      pixels,
+      root,
+      lighting,
+    }) => {
       const scan = part('scan');
       const source = scan.geometry;
       useDisplayPerformance.setState({ detail: 'auto' });
       const proxy = await displayProxy(source);
       await commit();
-      let maps = 0;
+      let maps = 0,
+        ground = 0;
       const base = part('base');
       base.onBeforeShadow = () => maps++;
+      base.onBeforeRender = (_, __, camera) => {
+        if (camera !== root.camera) ground++;
+      };
+      const full = pixels();
+      const difference = () => {
+        const image = pixels();
+        let changed = 0;
+        for (let i = 1; i < image.length; i += 4) {
+          if (Math.abs(image[i] - full[i]) > 10) changed++;
+        }
+        return changed;
+      };
       const move = async (moving: boolean) => {
         useDisplayPerformance.setState({ moving });
         await commit();
         return scan.geometry === (moving ? proxy : source);
       };
-      const switched = [await move(true), await move(false), await move(true)];
-      const navigation = maps;
+      const switched = [await move(true)];
+      const simplified = difference();
+      switched.push(await move(false));
+      const restored = difference();
+      switched.push(await move(true));
+      const navigation = [ground, maps];
       editor().setView({ explode: 40 });
       await commit();
-      const edit = maps;
+      const edit = [ground, maps];
       switched.push(await move(false));
       draw();
-      return { switched, navigation, edit, settled: maps };
+      const settled = [ground, maps];
+      await move(true);
+      editor().setLighting({
+        ...lighting,
+        lights: lighting.lights.map((light) =>
+          light.id === 'key' ? { ...light, position: [1, 2, 3] } : light,
+        ),
+      });
+      await commit();
+      const turned = [ground, maps];
+      await move(false);
+      return {
+        switched,
+        navigation,
+        edit,
+        settled,
+        turned,
+        final: [ground, maps],
+        simplified,
+        restored,
+      };
     },
   );
-  expect(result).toEqual({
+  // Allow the simplified silhouette to move a few pixels. A shadow popping off
+  // changes tens of thousands of pixels on this curved scan and its base.
+  expect(result.simplified).toBeLessThan(1500);
+  expect(result).toMatchObject({
     switched: [true, true, true, true],
-    navigation: 0,
-    edit: 1,
-    settled: 2,
+    navigation: [0, 0],
+    edit: [1, 1],
+    settled: [2, 2],
+    turned: [2, 3],
+    final: [2, 4],
+    restored: 0,
   });
+});
+
+test('WebGL context restoration redraws both shadow maps once', async ({ page }) => {
+  const bench = await lightingScene(page, 'sample');
+  const result = await bench.evaluate(async ({ root, part, draw, pixels, gl }) => {
+    const ext = gl.getExtension('WEBGL_lose_context');
+    if (!ext) return null;
+    const canvas = root.gl.domElement;
+    const once = (name: string) =>
+      new Promise<void>((resolve) =>
+        canvas.addEventListener(name, () => resolve(), { once: true }),
+      );
+    const before = pixels();
+    const base = part('base');
+    let maps = 0,
+      ground = 0;
+    base.onBeforeShadow = () => maps++;
+    base.onBeforeRender = (_, __, camera) => {
+      if (camera !== root.camera) ground++;
+    };
+    const lost = once('webglcontextlost');
+    ext.loseContext();
+    await lost;
+    // The loss event must finish dispatching before WebGL accepts a restore request.
+    await new Promise(requestAnimationFrame);
+    const restored = once('webglcontextrestored');
+    ext.restoreContext();
+    await restored;
+    draw();
+    draw();
+    const after = pixels();
+    let changed = 0;
+    for (let i = 0; i < before.length; i++) if (Math.abs(before[i] - after[i]) > 1) changed++;
+    return { maps, ground, changed };
+  });
+  test.skip(!result, 'The browser does not support WEBGL_lose_context');
+  expect(result).toEqual({ maps: 1, ground: 1, changed: 0 });
 });
 
 test('only changed casters or light directions redraw shadow maps', async ({ page }) => {

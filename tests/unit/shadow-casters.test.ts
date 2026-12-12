@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   BoxGeometry,
   BufferAttribute,
+  BufferGeometry,
   DirectionalLight,
   Group,
   InterleavedBuffer,
@@ -22,6 +23,24 @@ function block() {
 }
 
 describe('shadow updates', () => {
+  it('skips empty geometry and can invalidate a map with no casters', () => {
+    const casters = new ShadowCasters();
+    const mesh = new Mesh(new BufferGeometry());
+    mesh.castShadow = true;
+    new Group().add(mesh);
+    casters.update([mesh]);
+    expect(casters.empty).toBe(true);
+    mesh.geometry.setAttribute('position', new BufferAttribute(new Float32Array(0), 3));
+    casters.update([mesh]);
+    expect(casters.empty).toBe(true);
+    expect(casters.changed).toBe(false);
+    casters.reset();
+    casters.update([mesh]);
+    expect(casters.changed).toBe(true);
+    casters.update([mesh]);
+    expect(casters.changed).toBe(false);
+  });
+
   it('tracks visible casting surfaces, including direct headset grabs and in-place edits', () => {
     const { mesh, group } = block();
     const casters = new ShadowCasters();
