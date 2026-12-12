@@ -1,6 +1,6 @@
 import { resolve } from 'node:path';
 import { defineConfig, mergeConfig } from 'vite';
-import base from '../vite.config';
+import base from '../vite.config.ts';
 
 const root = resolve(process.env.KITBASHER_LIGHTING_ROOT ?? '.');
 
