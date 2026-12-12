@@ -12,7 +12,7 @@ import {
   Sphere,
   Vector3,
 } from 'three';
-import { fitShadow, ShadowCasters } from '../../src/components/shadow-casters';
+import { denseTriangles, fitShadow, ShadowCasters } from '../../src/components/shadow-casters';
 
 function block() {
   const mesh = new Mesh(new BoxGeometry(10, 10, 10), new MeshStandardMaterial());
@@ -120,6 +120,36 @@ describe('shadow updates', () => {
     a.mesh.geometry.getAttribute('position').needsUpdate = true;
     expect(update()).toBe(true);
     expect(casters.translation).toBeNull();
+  });
+
+  it('only defers small edits on the same dense brush footprint', () => {
+    const { mesh, group } = block();
+    mesh.geometry.setIndex(new BufferAttribute(new Uint32Array(3 * (denseTriangles + 1)), 1));
+    const position = mesh.geometry.getAttribute('position') as BufferAttribute;
+    const casters = new ShadowCasters();
+    casters.update([mesh]);
+    const edit = (vertex: number, amount: number, partial = true) => {
+      position.setX(vertex, position.getX(vertex) + amount);
+      position.clearUpdateRanges();
+      if (partial) position.addUpdateRange(vertex * 3, 3);
+      position.needsUpdate = true;
+      casters.update([mesh]);
+      return casters.deferred;
+    };
+    expect(edit(0, 0.001)).toBe(false);
+    expect(edit(0, 0.001)).toBe(true);
+    expect(edit(1, 0.001)).toBe(false);
+    expect(edit(1, 0.001, false)).toBe(false);
+    expect(edit(1, 0.001)).toBe(false);
+    expect(edit(1, 0.01)).toBe(false);
+    expect(edit(1, 0.001)).toBe(true);
+    // A translation cannot reuse the old map while there are pending vertices.
+    group.position.x = 2;
+    casters.update([mesh]);
+    expect(casters.translation).toBeNull();
+    expect(casters.beginRender(mesh)).toBe(true);
+    casters.update([mesh]);
+    expect(casters.beginRender(mesh)).toBe(false);
   });
 
   it('does not resize the map repeatedly near a size boundary', () => {

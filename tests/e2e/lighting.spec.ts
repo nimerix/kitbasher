@@ -244,6 +244,51 @@ test('dense brush edits keep direct shadows live and finish the ground on the ne
   expect(result).toEqual({ during: [2, 12], finished: [3, 12], idle: [3, 12] });
 });
 
+test('small brush changes accumulate against the last shadow draw and settle exactly', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'dense');
+  const result = await bench.evaluate(({ part, root, lights, brush, pixels }) => {
+    const stamp = brush();
+    const key = lights.find((light) => light.castShadow)!;
+    let maps = 0;
+    part('base').onBeforeShadow = () => maps++;
+    const start = root.clock.elapsedTime;
+    let tick = 0;
+    const next = () => root.advance(start + ++tick / 60);
+    const initial = pixels();
+    const counts = [0.85, 0.86, 0.87, 0.88, 0.89, 0.9].map((height) => {
+      stamp(height);
+      next();
+      return maps;
+    });
+    const preview = pixels();
+    next();
+    counts.push(maps);
+    const final = pixels();
+    next();
+    counts.push(maps);
+    key.shadow.needsUpdate = true;
+    next();
+    const changed = (image: Uint8Array, tolerance = 0) => {
+      let count = 0;
+      for (let i = 1; i < image.length; i += 4)
+        if (Math.abs(image[i] - final[i]) > tolerance) count++;
+      return count;
+    };
+    return {
+      counts,
+      edited: changed(initial, 2),
+      preview: changed(preview, 2),
+      settled: changed(pixels()),
+    };
+  });
+  expect(result.counts).toEqual([1, 1, 1, 2, 2, 2, 3, 3]);
+  expect(result.edited).toBeGreaterThan(10);
+  expect(result.preview).toBeLessThan(40);
+  expect(result.settled).toBe(0);
+});
+
 test('WebGL context restoration redraws both shadow maps once', async ({ page }) => {
   const bench = await lightingScene(page, 'sample');
   const result = await bench.evaluate(async ({ root, part, draw, pixels, gl }) => {
