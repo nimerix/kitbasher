@@ -216,6 +216,26 @@ describe('STL reader matches three.js', () => {
     expectSameGeometry(actual, new STLLoader().parse(data));
   });
 
+  it('skips collapsed facets without dropping thin triangles or shifting binary colors', async () => {
+    const tiny = [
+      [0, 0, 0],
+      [0, 1e-7, 0],
+      [1e-7, 0, 0],
+    ];
+    const [a, b] = triangles[0];
+    const header = 'COLOR=abcd';
+    const data = binaryStl([[a, a, a], triangles[0], [a, b, a], tiny], header, [0, 31, 0, 992]);
+    const kept = binaryStl([triangles[0], tiny], header, [31, 992]);
+    expectSameGeometry(await readStl(new Blob([data])), new STLLoader().parse(kept));
+  });
+
+  it('skips text facets with coincident corners and keeps the next normal', async () => {
+    const collapsed = 'facet normal 0 1 0 vertex 5 5 5 vertex 5 5 5 vertex 5 5 5 endfacet';
+    const face = 'facet normal 0 0 1 vertex 0 0 0 vertex 1 0 0 vertex 0 1 0 endfacet';
+    const actual = await readStl(new Blob([`solid scan\n${collapsed}\n${face}\nendsolid`]));
+    expectSameGeometry(actual, new STLLoader().parse(binaryStl([triangles[0]])));
+  });
+
   it('crosses read boundaries in binary files', async () => {
     const many = Array.from({ length: 400000 }, (_, i) => [
       [i, 0, 0],

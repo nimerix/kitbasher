@@ -241,10 +241,31 @@ async function readBinaryStl(file: Blob, head: DataView, onBytes?: OnBytes) {
     }
     onBytes?.(count * stlFaceLength);
   }
+  return stlGeometry(positions, normals, colors);
+}
+
+/** A scanner can leave facets collapsed to a point or a line, even far from the surface.
+ * Drop only exact repeated corners. Compact in place so a large scan needs no second buffer. */
+function stlGeometry(p: Float32Array, normals: Float32Array, colors?: Float32Array) {
+  const same = (a: number, b: number) =>
+    p[a] === p[b] && p[a + 1] === p[b + 1] && p[a + 2] === p[b + 2];
+  let end = 0;
+  for (let i = 0; i < p.length; i += 9) {
+    if (same(i, i + 3) || same(i + 3, i + 6) || same(i + 6, i)) {
+      // Leave invalid coordinates for the importer's error check.
+      if (p.subarray(i, i + 9).every(Number.isFinite)) continue;
+    }
+    if (end !== i) {
+      p.copyWithin(end, i, i + 9);
+      normals.copyWithin(end, i, i + 9);
+      colors?.copyWithin(end, i, i + 9);
+    }
+    end += 9;
+  }
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', attribute(positions));
-  geometry.setAttribute('normal', attribute(normals));
-  if (colors) geometry.setAttribute('color', attribute(colors));
+  geometry.setAttribute('position', attribute(p.subarray(0, end)));
+  geometry.setAttribute('normal', attribute(normals.subarray(0, end)));
+  if (colors) geometry.setAttribute('color', attribute(colors.subarray(0, end)));
   return geometry;
 }
 
@@ -303,10 +324,7 @@ async function readTextStl(file: Blob, onBytes?: OnBytes) {
   );
   if (positions.length % 9) throw new Error('The last facet does not have three vertices.');
   assertDrawable(positions.length);
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', attribute(positions.take()));
-  geometry.setAttribute('normal', attribute(normals.take()));
-  return geometry;
+  return stlGeometry(positions.take(), normals.take());
 }
 
 export async function readStl(file: Blob, onBytes?: OnBytes) {
