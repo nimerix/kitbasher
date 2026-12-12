@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { BufferAttribute } from 'three';
 import type { OrbitControls } from 'three-stdlib';
 import { lightingScene } from './helpers/lighting';
 
@@ -10,30 +11,64 @@ test.use({
   deviceScaleFactor: 2,
 });
 
-for (const fixture of ['sample', 'scan', 'multi'] as const) {
-  test(`times complete orbit frames and shadow cost on ${fixture}`, async ({ page, browser }) => {
+for (const fixture of ['sample', 'scan', 'multi', 'dense', 'auto', 'brush'] as const) {
+  test(`times complete frames and shadow cost on ${fixture}`, async ({ page, browser }) => {
     test.setTimeout(180_000);
-    const scene = await lightingScene(page, fixture);
+    const scene = await lightingScene(
+      page,
+      fixture === 'auto' || fixture === 'brush' ? 'dense' : fixture,
+    );
     const report = await scene.evaluate(
-      async ({ root, gl, part, lights, editor, lighting, draw, commit }) => {
+      async (
+        {
+          root,
+          gl,
+          part,
+          lights,
+          editor,
+          lighting,
+          draw,
+          commit,
+          useDisplayPerformance,
+          displayProxy,
+        },
+        mode,
+      ) => {
         const frames = 40;
         const rounds = 17;
-        const target = (root.controls as OrbitControls).target.clone();
+        const controls = root.controls as OrbitControls;
+        const target = controls.target.clone();
         const offset = root.camera.position.clone().sub(target);
         const up = offset.clone().set(0, 1, 0);
         const pixel = new Uint8Array(4);
         const base = part('base');
-        let maps = 0;
+        const positions =
+          mode === 'brush'
+            ? (part('scan').geometry.getAttribute('position') as BufferAttribute)
+            : null;
+        let maps = 0,
+          ground = 0;
         base.onBeforeShadow = () => maps++;
-        const orbit = () => {
+        base.onBeforeRender = (_, __, camera) => {
+          if (camera !== root.camera) ground++;
+        };
+        const batch = () => {
           const start = performance.now();
           for (let i = 0; i < frames; i++) {
-            root.camera.position
-              .copy(offset)
-              .applyAxisAngle(up, (i * 2 * Math.PI) / frames)
-              .add(target);
-            root.camera.lookAt(target);
-            draw();
+            if (positions) {
+              // One small in-place surface update per simulated 60 Hz frame.
+              positions.setX(0, i / 100);
+              positions.addUpdateRange(0, 3);
+              positions.needsUpdate = true;
+              root.advance(root.clock.elapsedTime + 1 / 60);
+            } else {
+              root.camera.position
+                .copy(offset)
+                .applyAxisAngle(up, (i * 2 * Math.PI) / frames)
+                .add(target);
+              root.camera.lookAt(target);
+              draw();
+            }
           }
           // Synchronize with the GPU once per batch, amortizing readback and avoiding a vsync cap.
           gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
@@ -42,40 +77,57 @@ for (const fixture of ['sample', 'scan', 'multi'] as const) {
         const measure = async (shadows: boolean) => {
           editor().setLighting({ ...lighting, shadows });
           await commit();
-          orbit();
-          orbit();
-          maps = 0;
+          batch();
+          batch();
+          maps = ground = 0;
           root.gl.info.autoReset = false;
           root.gl.info.reset();
-          const times = Array.from({ length: rounds }, orbit).sort((a, b) => a - b);
+          const times = Array.from({ length: rounds }, batch).sort((a, b) => a - b);
           const { triangles, calls } = root.gl.info.render;
-          root.gl.info.autoReset = true;
           return {
             lightsCasting: lights.filter((light) => light.castShadow).length,
             mapsPerFrame: maps / (frames * rounds),
+            groundPerFrame: ground / (frames * rounds),
             trianglesPerFrame: triangles / (frames * rounds),
             callsPerFrame: calls / (frames * rounds),
             medianMs: times[rounds >> 1],
             p90Ms: times[Math.floor(rounds * 0.9)],
           };
         };
-        const on = await measure(true);
-        const off = await measure(false);
-        const debug = gl.getExtension('WEBGL_debug_renderer_info');
-        return {
-          gpu: debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL),
-          canvas: [gl.drawingBufferWidth, gl.drawingBufferHeight],
-          frames,
-          rounds,
-          on,
-          off,
-          shadowMs: on.medianMs - off.medianMs,
-          error: gl.getError(),
-        };
+        // Synthetic camera steps should not start damping or change the chosen detail mode.
+        const enabled = controls.enabled,
+          autoReset = root.gl.info.autoReset;
+        controls.enabled = false;
+        try {
+          if (mode === 'auto') {
+            const proxy = await displayProxy(part('scan').geometry);
+            useDisplayPerformance.setState({ detail: 'auto', moving: true });
+            await commit();
+            if (!proxy || part('scan').geometry !== proxy) throw new Error('Missing motion mesh');
+          }
+          const on = await measure(true);
+          const off = await measure(false);
+          const debug = gl.getExtension('WEBGL_debug_renderer_info');
+          return {
+            gpu: debug && gl.getParameter(debug.UNMASKED_RENDERER_WEBGL),
+            canvas: [gl.drawingBufferWidth, gl.drawingBufferHeight],
+            frames,
+            rounds,
+            on,
+            off,
+            shadowMs: on.medianMs - off.medianMs,
+            error: gl.getError(),
+          };
+        } finally {
+          controls.enabled = enabled;
+          root.gl.info.autoReset = autoReset;
+        }
       },
+      fixture,
     );
     console.log(JSON.stringify({ fixture, browser: browser.version(), ...report }));
-    expect(report.on.lightsCasting).toBe(fixture === 'multi' ? 3 : 1);
+    // The original renderer disabled shadows during Auto motion on dense scans.
+    if (fixture !== 'auto') expect(report.on.lightsCasting).toBe(fixture === 'multi' ? 3 : 1);
     expect(report.off.lightsCasting).toBe(0);
     expect(report.error).toBe(0);
   });
