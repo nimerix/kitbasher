@@ -20,7 +20,7 @@ import { sceneBounds, triangleCount } from '../core/geometry';
 import { sceneLighting, useEditor } from '../core/store';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
-import { groundLayer, ShadowCasters } from './shadow-casters';
+import { fitShadow, groundLayer, ShadowCasters } from './shadow-casters';
 import type { Part, SceneLight } from '../core/types';
 
 export interface SceneFrame {
@@ -44,12 +44,7 @@ export const overlayLayer = 1;
 export const overlayLayers = new Layers();
 overlayLayers.set(overlayLayer);
 
-// In scene radii. Directional lights sit inside their shadow camera's depth range, and on the
-// sample scene the shadow texels and the 0.2 mm bias match the editor's original fixed rig.
-const lightDistance = 3;
-const shadowExtent = 1.45;
-const shadowNear = 1;
-const shadowFar = 5;
+// About 0.2 mm on the sample assembly.
 const shadowBias = -0.00066;
 
 // A headset draws the scene twice each frame and has a phone's graphics, so past this many
@@ -81,17 +76,7 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
       // In a headset the camera sits in the room, which is itself turned within the scene.
       current.position.copy(direction).applyQuaternion(camera.getWorldQuaternion(turned));
     } else if (casters && (casters.changed || current.shadow.needsUpdate)) {
-      const { center, radius } = casters.frame;
-      current.target.position.copy(center);
-      current.target.updateMatrixWorld();
-      current.position.copy(center).addScaledVector(direction, lightDistance * radius);
-      const view = current.shadow.camera;
-      view.left = view.bottom = -shadowExtent * radius;
-      view.right = view.top = shadowExtent * radius;
-      view.near = shadowNear * radius;
-      view.far = shadowFar * radius;
-      view.updateProjectionMatrix();
-      current.shadow.needsUpdate = true;
+      fitShadow(current, direction, casters.center, casters.radius);
     }
   });
   return (
@@ -214,7 +199,7 @@ function groundResources() {
 }
 
 // Keep the sample's softness at any scene scale. The textures themselves never resize.
-const groundReference = 80;
+const groundReference = 76;
 function GroundShadow({ casters }: { casters: ShadowCasters }) {
   const surface = useRef<Mesh>(null);
   const kit = useMemo(groundResources, []);
@@ -223,8 +208,8 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
     const mesh = surface.current!;
     mesh.visible = !casters.empty;
     if (!mesh.visible || !casters.changed) return;
-    const { center, radius } = casters.frame;
-    const step = 2 ** Math.round(Math.log2(radius / groundReference));
+    const { center, radius } = casters;
+    const step = radius / groundReference;
     const size = 300 * step;
     const cell = size / 256;
     mesh.position.set(
@@ -232,8 +217,15 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
       -0.1 * Math.min(step, 1),
       Math.round(center.z / cell) * cell,
     );
-    mesh.scale.setScalar(size);
     const { camera, target, blurred, blurPlane, horizontal, vertical } = kit;
+    // Only blend the occupied rectangle and the 14-texel reach of the blur, with a
+    // texel on each side for filtering and snapping the center. Keep the same UVs.
+    const { min, max } = casters.bounds;
+    const width = Math.min(size, max.x - min.x + 32 * cell);
+    const depth = Math.min(size, max.z - min.z + 32 * cell);
+    mesh.scale.set(width, 1, depth);
+    target.texture.repeat.set(width / size, depth / size);
+    target.texture.offset.set((1 - width / size) / 2, (1 - depth / size) / 2);
     camera.position.copy(mesh.position);
     camera.left = camera.bottom = -size / 2;
     camera.right = camera.top = size / 2;

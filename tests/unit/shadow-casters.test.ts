@@ -1,0 +1,125 @@
+import { describe, expect, it } from 'vitest';
+import {
+  BoxGeometry,
+  BufferAttribute,
+  DirectionalLight,
+  Group,
+  InterleavedBuffer,
+  InterleavedBufferAttribute,
+  Mesh,
+  MeshStandardMaterial,
+  Sphere,
+  Vector3,
+} from 'three';
+import { fitShadow, ShadowCasters } from '../../src/components/shadow-casters';
+
+function block() {
+  const mesh = new Mesh(new BoxGeometry(10, 10, 10), new MeshStandardMaterial());
+  const group = new Group();
+  group.add(mesh);
+  mesh.castShadow = true;
+  return { mesh, group };
+}
+
+describe('shadow updates', () => {
+  it('tracks visible casting surfaces, including direct headset grabs and in-place edits', () => {
+    const { mesh, group } = block();
+    const casters = new ShadowCasters();
+    const update = () => {
+      casters.update([mesh]);
+      return casters.changed;
+    };
+    expect(update()).toBe(true);
+    expect(update()).toBe(false);
+    mesh.material.color.set('#00eeee');
+    mesh.geometry.getAttribute('normal').needsUpdate = true;
+    expect(update()).toBe(false);
+    group.position.x = 32;
+    expect(update()).toBe(true);
+    expect(casters.center.x).toBe(32);
+    mesh.geometry.getAttribute('position').needsUpdate = true;
+    expect(update()).toBe(true);
+    mesh.geometry.index!.needsUpdate = true;
+    expect(update()).toBe(true);
+    mesh.geometry.setDrawRange(0, 6);
+    expect(update()).toBe(true);
+    mesh.material.wireframe = true;
+    expect(update()).toBe(true);
+    group.visible = false;
+    expect(update()).toBe(true);
+    expect(casters.empty).toBe(true);
+    mesh.castShadow = false;
+    group.visible = true;
+    expect(update()).toBe(false);
+    mesh.castShadow = true;
+    expect(update()).toBe(true);
+    casters.reset();
+    expect(update()).toBe(true);
+    expect(update()).toBe(false);
+    casters.update([]);
+    expect(casters.changed).toBe(true);
+    expect(casters.empty).toBe(true);
+  });
+
+  it('detects a replaced attribute or index even at the same version', () => {
+    const { mesh } = block();
+    const casters = new ShadowCasters();
+    casters.update([mesh]);
+    mesh.geometry.setIndex(new BufferAttribute(mesh.geometry.index!.array.slice(), 1));
+    casters.update([mesh]);
+    expect(casters.changed).toBe(true);
+    const buffer = new InterleavedBuffer(new Float32Array(24 * 6), 6);
+    mesh.geometry.setAttribute('position', new InterleavedBufferAttribute(buffer, 3, 0));
+    casters.update([mesh]);
+    expect(casters.changed).toBe(true);
+    casters.update([mesh]);
+    expect(casters.changed).toBe(false);
+    buffer.needsUpdate = true;
+    casters.update([mesh]);
+    expect(casters.changed).toBe(true);
+  });
+
+  it('does not resize the map repeatedly near a size boundary', () => {
+    const { mesh, group } = block();
+    const casters = new ShadowCasters();
+    const sizes = new Set<number>();
+    for (const scale of [1, 1.0001, 0.9999, 1.0001, 1]) {
+      group.scale.setScalar(scale);
+      casters.update([mesh]);
+      sizes.add(casters.radius);
+    }
+    expect(sizes.size).toBe(1);
+    group.scale.setScalar(20);
+    casters.update([mesh]);
+    expect(casters.radius).toBeGreaterThan(150);
+  });
+
+  it.each([0.001, 80, 50000])('anchors the map to whole texels at radius %d', (radius) => {
+    const light = new DirectionalLight();
+    light.shadow.mapSize.set(2048, 2048);
+    const frame = new Sphere(new Vector3(12.34, -8, 2.345), radius);
+    for (const direction of [
+      new Vector3(3, 5, 3).normalize(),
+      new Vector3(0, 1, 0),
+      new Vector3(-1, 0, 0),
+    ]) {
+      const origin = () => {
+        fitShadow(light, direction, frame.center, radius);
+        light.updateMatrixWorld();
+        light.shadow.updateMatrices(light);
+        return new Vector3().applyMatrix4(light.shadow.matrix).multiplyScalar(2048);
+      };
+      const start = origin();
+      frame.center.x += radius * 0.0072;
+      const end = origin();
+      for (const value of [end.x - start.x, end.y - start.y])
+        expect(value).toBeCloseTo(Math.round(value), 5);
+      const view = light.shadow.camera;
+      const offset = frame.center.clone().applyMatrix4(view.matrixWorldInverse);
+      expect(Math.abs(offset.x) + radius).toBeLessThan(view.right);
+      expect(Math.abs(offset.y) + radius).toBeLessThan(view.top);
+      expect(-offset.z - radius).toBeGreaterThan(view.near);
+      expect(-offset.z + radius).toBeLessThan(view.far);
+    }
+  });
+});

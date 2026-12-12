@@ -149,3 +149,50 @@ test('the ground shadow is visible without directional shadows and excludes over
   expect(result.off.darker).toBe(0);
   expect(result.restored).toEqual({ darker: 0, lighter: 0 });
 });
+
+test('shadow edges follow the model pixel for pixel during an orthographic pan', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'sample');
+  const shimmer = await bench.evaluate(
+    async ({ root, gl, OrthographicCamera, editor, lighting, commit, pixels }) => {
+      editor().setView({ grid: false });
+      await commit();
+      const w = gl.drawingBufferWidth,
+        h = gl.drawingBufferHeight;
+      const scale = 6;
+      const camera = new OrthographicCamera(
+        -w / (2 * scale),
+        w / (2 * scale),
+        h / (2 * scale),
+        -h / (2 * scale),
+        0.1,
+        1000,
+      );
+      const pan = () => {
+        camera.position.set(0, 54, 250);
+        root.gl.render(root.scene, camera);
+        const a = pixels();
+        camera.position.x += 1 / scale;
+        root.gl.render(root.scene, camera);
+        return [a, pixels()];
+      };
+      const [a, b] = pan();
+      editor().setLighting({ ...lighting, shadows: false });
+      await commit();
+      const [unlitA, unlitB] = pan();
+      let changed = 0;
+      for (let y = Math.floor(h / 8); y < (7 * h) / 8; y++) {
+        for (let x = Math.floor(w / 4); x < (3 * w) / 4; x++) {
+          const green = (w * y + x) * 4 + 1;
+          // Exclude silhouette rasterization differences also present with shadows off.
+          if (Math.abs(unlitA[green] - unlitB[green - 4]) > 1) continue;
+          if (Math.abs(a[green] - b[green - 4]) > 2) changed++;
+        }
+      }
+      return changed;
+    },
+  );
+  // Independent of the GPU's rounding at the shadow edges.
+  expect(shimmer).toBeLessThan(40);
+});
