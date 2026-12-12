@@ -8,6 +8,8 @@ export interface CleanSettings {
   depth: number;
   /** How far rounded edges between faces at about 90 degrees move to a sharp corner, 0 to 1. */
   square: number;
+  /** Untangle small, confirmed local self-intersections after shaping. */
+  repairFolds?: boolean;
   /** Width of detail in mm for Sharpen, Depth and Square. Null uses the scan spacing. */
   size: number | null;
 }
@@ -17,6 +19,7 @@ export const cleanDefaults: CleanSettings = {
   sharpen: 0.7,
   depth: 0,
   square: 0,
+  repairFolds: false,
   size: null,
 };
 export const maxCleanDepth = 3;

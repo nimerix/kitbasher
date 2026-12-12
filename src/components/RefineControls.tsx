@@ -1075,7 +1075,8 @@ function CleanControls({ view, owned }: ModeProps) {
   );
   const set = (options: Partial<Omit<RefineSession['clean'], 'running'>>) =>
     editor().setRefineClean(options);
-  const idle = !clean.smooth && !clean.sharpen && !clean.depth && !clean.square;
+  const idle =
+    !clean.smooth && !clean.sharpen && !clean.depth && !clean.square && !clean.repairFolds;
   const disabled = view.detect.running || idle || (clean.where === 'painted' && !painted);
   const autoSize = manualStart(autoRule('size', model), cleanSizeRange);
   return (
@@ -1142,6 +1143,16 @@ function CleanControls({ view, owned }: ModeProps) {
           )}
         </AutoSetting>
         <p className="anchor-help">Match Size to the width of the softened detail.</p>
+        <SwitchRow
+          title="Repair folds"
+          label="Repair folds"
+          checked={!!clean.repairFolds}
+          mixed={false}
+          onChange={(repairFolds) => set({ repairFolds })}
+        />
+        {clean.repairFolds ? (
+          <p className="anchor-help">Untangle small patches where the scan crosses itself.</p>
+        ) : null}
         <button
           type="button"
           className="button secondary full-width refine-spaced"

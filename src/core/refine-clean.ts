@@ -5,8 +5,8 @@ import {
   buildTopology,
   cloneRefineMesh,
   moveVertex,
-  triangleNormal,
 } from './refine-mesh';
+import { foldedFanTest, repairScanFolds } from './refine-folds';
 import { squareCorners } from './refine-square';
 import {
   autoCleanSize,
@@ -31,6 +31,8 @@ export interface CleanInput extends CleanSettings {
 }
 
 export interface CleanResult {
+  /** Non-adjacent triangle pairs untangled at small local folds. */
+  repaired: number;
   /** Welded vertices that moved, ascending. */
   moved: Uint32Array;
   /** Their new positions, three values each. */
@@ -157,8 +159,28 @@ export function cleanSurface(
   const check = () => {
     if (signal?.aborted) throw cancelled();
   };
-  if (plan.square) return squaredClean(mesh, topology, noise, step, input, plan, report, check);
-  return cleanPass(mesh, topology, noise, step, input.triangles, plan, true, report, check);
+  const progress = input.repairFolds ? (f: number) => report(0.8 * f) : report;
+  const result = plan.square
+    ? squaredClean(mesh, topology, noise, step, input, plan, progress, check)
+    : cleanPass(mesh, topology, noise, step, input.triangles, plan, true, progress, check);
+  if (!input.repairFolds) return result;
+  check();
+  const work = result.mesh ?? cloneRefineMesh(mesh, false);
+  if (!result.mesh) {
+    if (result.triangles.length) work.corners = mesh.corners.slice();
+    applyPass(work, result);
+  }
+  let painted = input.triangles;
+  if (painted && result.split.length) {
+    const mask = new Set(painted);
+    for (let i = 0; i < result.split.length; i += 2)
+      if (mask.has(result.split[i + 1])) mask.add(result.split[i]);
+    painted = Uint32Array.from(mask);
+  }
+  result.repaired = repairScanFolds(work, result.topology ?? topology, painted, step, check);
+  if (result.repaired && !result.mesh) collectMoves(mesh, work, result);
+  report(1);
+  return result;
 }
 
 const emptyResult = (size: number): CleanResult => ({
@@ -172,6 +194,7 @@ const emptyResult = (size: number): CleanResult => ({
   mesh: null,
   split: new Uint32Array(0),
   squared: 0,
+  repaired: 0,
 });
 
 /** Writes a pass's moves and turned triangles into `mesh`; returns the topology it now has, or null. */
@@ -271,7 +294,11 @@ function squaredClean(
       for (const child of list) if (child !== t) split.push(child, t);
     return { ...out, mesh: result, topology: shape, split: Uint32Array.from(split) };
   }
-  // Nothing was cut: the moves alone, against the mesh as it came.
+  collectMoves(mesh, result, out);
+  return out;
+}
+
+function collectMoves(mesh: RefineMesh, result: RefineMesh, out: CleanResult) {
   const moved: number[] = [];
   for (let v = 0; v < mesh.weldedCount; v++)
     if (
@@ -283,7 +310,6 @@ function squaredClean(
   out.moved = Uint32Array.from(moved);
   out.position = new Float64Array(moved.length * 3);
   moved.forEach((v, i) => out.position.set(result.position.subarray(v * 3, v * 3 + 3), i * 3));
-  return out;
 }
 
 /**
@@ -297,21 +323,7 @@ function freeVertices(mesh: RefineMesh, topology: RefineTopology, painted: Uint3
   if (inside && painted) for (const t of painted) if (t < mesh.triangleCount) inside[t] = 1;
   const free = new Uint8Array(mesh.weldedCount);
   const region = new Uint8Array(mesh.weldedCount);
-  const normal = new Float32Array(3);
-  const scratch = new Float64Array(3);
-  let fan = new Float32Array(3 * 16);
-  const doublesBack = (from: number, to: number) => {
-    if (fan.length < (to - from) * 3) fan = new Float32Array((to - from) * 3);
-    for (let i = from; i < to; i++) {
-      triangleNormal(mesh, trianglesOf[i], normal, scratch);
-      const offset = (i - from) * 3;
-      for (let j = 0; j < offset; j += 3)
-        if (fan[j] * normal[0] + fan[j + 1] * normal[1] + fan[j + 2] * normal[2] < -0.5)
-          return true;
-      fan.set(normal, offset);
-    }
-    return false;
-  };
+  const doublesBack = foldedFanTest(mesh, topology);
   for (let v = 0; v < mesh.weldedCount; v++) {
     const from = triangleStart[v],
       to = triangleStart[v + 1];
@@ -330,7 +342,7 @@ function freeVertices(mesh: RefineMesh, topology: RefineTopology, painted: Uint3
       free[v] = 1;
   }
   for (let v = 0; v < mesh.weldedCount; v++) {
-    if (!region[v] || !doublesBack(triangleStart[v], triangleStart[v + 1])) continue;
+    if (!region[v] || !doublesBack(v)) continue;
     free[v] = 0;
     for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) free[neighbours[i]] = 0;
   }
