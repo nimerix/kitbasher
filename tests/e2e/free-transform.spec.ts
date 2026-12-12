@@ -282,6 +282,10 @@ test('allows rebinding free placement and leaves text editing alone', async ({ p
     .getByRole('button', { name: 'Change Shift+G for Free move with pointer', exact: true })
     .click();
   await page.keyboard.press('Alt+g');
+  // The recorder restores focus on the next frame. Escape needs to reach the panel.
+  await expect(
+    panel.getByRole('button', { name: /^Change (⌥|Alt)\+G for Free move with pointer$/ }),
+  ).toBeFocused();
   await page.keyboard.press('Escape');
   const x = page.getByRole('spinbutton', { name: 'Position X', exact: true });
   await x.focus();
