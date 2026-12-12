@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Matrix4 } from 'three';
+import { Matrix4, PlaneGeometry } from 'three';
 import {
   type CleanResult,
   type CleanSettings,
@@ -158,6 +158,65 @@ describe('refine clean', () => {
     expect(full).toBeLessThan(half);
     // The defaults sharpen it on balance, though Smooth alone softens a gentle edge.
     expect(stepWidth(cleaned(model, cleanDefaults).position, height)).toBeLessThan(before);
+  });
+
+  it('tightens both lips of a rounded step while smoothing the adjoining faces', () => {
+    const model = modelOf(softStep(0.2, { step: 0.05, ripple: 0.008, noise: 0.003 }));
+    const profile = (mesh: RefineMesh) => {
+      const corners: number[][] = [[], []];
+      let squares = 0,
+        count = 0;
+      for (let i = 0; i < mesh.position.length; i += 3) {
+        const x = mesh.position[i],
+          y = mesh.position[i + 1],
+          z = mesh.position[i + 2];
+        if (Math.abs(z) > 1 || Math.abs(y) > 0.3) continue;
+        if (Math.abs(x) < 0.3) corners[0].push(Math.hypot(x, y));
+        else if (Math.abs(2 - x) < 0.3) corners[1].push(Math.hypot(2 - x, y));
+        else if (x > 0.5 && x < 1.5) {
+          squares += y * y;
+          count++;
+        }
+      }
+      // The nearest strip of samples to each ideal corner, away from the end caps.
+      return {
+        gap: corners.map((d) => d.sort((a, b) => a - b)[Math.floor(0.08 * d.length)]),
+        rms: Math.sqrt(squares / count),
+      };
+    };
+    const before = profile(model.mesh);
+    const { mesh } = cleaned(model, cleanDefaults);
+    const after = profile(mesh);
+    after.gap.forEach((distance, i) => expect(distance).toBeLessThan(0.85 * before.gap[i]));
+    expect(after.rms).toBeLessThan(0.85 * before.rms);
+    expect(inverted(model, mesh)).toBe(0);
+    expect(closedMesh(mesh)).toBe(true);
+  });
+
+  it('leaves the triangles of a thin folded seam in place while cleaning its sides', () => {
+    const sheet = new PlaneGeometry(2, 2, 20, 20);
+    const p = sheet.getAttribute('position');
+    for (let i = 0; i < p.count; i++)
+      p.setZ(i, -4 * Math.abs(p.getX(i)) + 0.01 * Math.cos(30 * p.getY(i)));
+    const model = modelOf(sheet);
+    const { result } = cleaned(model, cleanDefaults);
+    expect(result.moved.length).toBeGreaterThan(0);
+    for (const v of result.moved)
+      expect(Math.abs(model.mesh.position[v * 3])).toBeGreaterThan(0.11);
+  });
+
+  it('preserves a smooth sphere and uses Size to reach broader bends', () => {
+    const sphere = modelOf(rippledSphere(1, { ripple: 0, noise: 0 }));
+    const { position } = cleaned(sphere, cleanDefaults);
+    let mean = 0;
+    for (let i = 0; i < position.length; i += 3)
+      mean += Math.hypot(position[i], position[i + 1], position[i + 2]);
+    expect(mean / sphere.mesh.weldedCount).toBeCloseTo(1, 3);
+
+    const step = modelOf(softStep(0.25, { ripple: 0, noise: 0 }));
+    const gap = (size: number) =>
+      squareness(cleaned(step, { sharpen: 0.7, size }).mesh, [[2, 0]]).nearest[0];
+    expect(gap(0.65)).toBeLessThan(gap(0.2) * 0.9);
   });
 
   it('deepens relief up to Size, more for a larger Size', () => {

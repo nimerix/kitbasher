@@ -5,25 +5,25 @@ import {
   buildTopology,
   cloneRefineMesh,
   moveVertex,
+  triangleNormal,
 } from './refine-mesh';
 import { squareCorners } from './refine-square';
+import {
+  autoCleanSize,
+  maxCleanDepth,
+  minCleanSize,
+  maxCleanSize,
+  type CleanSettings,
+} from './refine-clean-settings';
 
-/** How Clean treats the surface. Each setting reads 0 as leaving that part of the job out. */
-export interface CleanSettings {
-  /** How much noise and small unevenness to remove, 0 to 1. */
-  smooth: number;
-  /** How crisp edges and corners become, 0 to 1. */
-  sharpen: number;
-  /** How much deeper features become, 0 to `maxCleanDepth`: 1 doubles their relief. */
-  depth: number;
-  /** How far rounded edges between faces at about 90 degrees move to a sharp corner, 0 to 1. */
-  square: number;
-  /**
-   * The widest feature, mm, that Depth deepens and the widest rounding Square rebuilds; null takes
-   * `autoCleanSize` of the scan.
-   */
-  size: number | null;
-}
+export {
+  autoCleanSize,
+  cleanDefaults,
+  maxCleanDepth,
+  minCleanSize,
+  maxCleanSize,
+  type CleanSettings,
+} from './refine-clean-settings';
 
 export interface CleanInput extends CleanSettings {
   /** The painted triangles to clean, or null for the whole part. */
@@ -35,7 +35,7 @@ export interface CleanResult {
   moved: Uint32Array;
   /** Their new positions, three values each. */
   position: Float64Array;
-  /** The feature size Depth used, mm. */
+  /** The resolved feature size, mm. */
   size: number;
   /** Vertices kept in place because moving them would fold or collapse a triangle. */
   held: number;
@@ -56,19 +56,6 @@ export interface CleanResult {
   squared: number;
 }
 
-export const cleanDefaults: CleanSettings = {
-  smooth: 0.5,
-  sharpen: 0.5,
-  depth: 1,
-  square: 0,
-  size: null,
-};
-export const maxCleanDepth = 3;
-/** Depth's feature size when none is set: a few triangles across, where scans lose relief. */
-export const autoCleanSize = (step: number) => 8 * step;
-export const minCleanSize = 0.05;
-export const maxCleanSize = 5;
-
 /** Edge lengths over which a painted area eases from untouched to fully cleaned. */
 const featherRings = 4;
 /** Bilateral normal filtering rounds at full Smooth. */
@@ -77,11 +64,10 @@ const smoothRounds = 10;
 const squareRounds = 5;
 /** Normal difference (chord length) that still averages: differences across an edge are larger. */
 const range = 0.35;
-/** Sharpen's passes, the rounds of averaging that blur the normals it sharpens against, and the
- * amount of the difference it adds at full Sharpen. */
-const sharpenPasses = 3;
-const blurRounds = 3;
-const sharpenAmount = 1.2;
+// Bound the search on dense patches even when the rest of the part is much coarser.
+const sharpenRings = 8;
+/** Settle isolated peaks after sharpening, even with Smooth off. */
+const settleRounds = 3;
 /** Rounds fitting vertices to the filtered normals. */
 const fitRounds = 10;
 /** Relief within this many times the scan's noise is noise, and is not deepened. */
@@ -120,8 +106,7 @@ export function cleanPlan(settings: CleanSettings, step: number) {
   const pass = 0.5 * ((Math.PI * step) / (4 * size)) ** 2;
   return {
     rounds,
-    passes: sharpen > 0 ? sharpenPasses : 0,
-    amount: sharpenAmount * sharpen,
+    sharpen,
     depth: Math.min(maxCleanDepth, Math.max(0, settings.depth)),
     square: clamp01(settings.square),
     size,
@@ -142,10 +127,9 @@ const clamp01 = (value: number) => Math.min(1, Math.max(0, value || 0));
  * while the two sides of an edge stay apart. The vertices are then refitted to the filtered normals
  * (Sun et al. 2007). More Smooth runs more rounds.
  *
- * Sharpen is an unsharp mask on the normals: each face's normal moves away from a blurred copy of
- * the normals around it, which steepens the turn of a softened edge as sharpening steepens a
- * blurred edge in a photo, and the vertices are refitted. Each of its passes first filters the
- * normals once, so it sharpens edges and not noise.
+ * Sharpen reads the tangent planes on both sides of a bend. A single bounded move along the
+ * vertex normal tightens a rounded edge. Split Smooth around it so it reads a denoised surface
+ * and leaves smooth flanks. A shallow step has its own correction for the change of curvature.
  *
  * Depth is an unsharp mask along the surface normal. A Taubin-smoothed base, which keeps shapes
  * longer than about four times Size without shrinking them, stands in for the surface without its
@@ -223,7 +207,7 @@ function squaredClean(
       noise,
       step,
       input.triangles,
-      { ...plan, passes: 0, depth: 0 },
+      { ...plan, sharpen: 0, depth: 0 },
       false,
       band(0, 0.3),
       check,
@@ -240,7 +224,7 @@ function squaredClean(
     {
       strength: plan.square,
       reach: plan.size,
-      free: freeVertices(work, topology, input.triangles),
+      free: freeVertices(work, topology, input.triangles).free,
     },
     band(0.3, 0.55),
     check,
@@ -257,7 +241,7 @@ function squaredClean(
       noise,
       step,
       painted,
-      { ...plan, rounds: squareRounds, passes: 0, depth: 0 },
+      { ...plan, rounds: squareRounds, sharpen: 0, depth: 0 },
       false,
       band(0.55, 0.65),
       check,
@@ -303,25 +287,54 @@ function squaredClean(
 }
 
 /**
- * Vertices Square may move: in the painted area when there is one, away from its border, and not on
- * an open or non-manifold edge or a refined edge.
+ * A thin seam can double back within a single ring of triangles. Moving even one corner
+ * of the fan can push its sides through each other without flipping any triangle. Hold
+ * the whole fan when two of its faces turn more than 120 degrees apart.
  */
 function freeVertices(mesh: RefineMesh, topology: RefineTopology, painted: Uint32Array | null) {
-  const { triangleStart, trianglesOf, neighbourStart } = topology;
-  const n = mesh.weldedCount;
+  const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
   const inside = painted ? new Uint8Array(mesh.triangleCount) : null;
   if (inside && painted) for (const t of painted) if (t < mesh.triangleCount) inside[t] = 1;
-  const free = new Uint8Array(n);
-  for (let v = 0; v < n; v++) {
-    const around = triangleStart[v + 1] - triangleStart[v];
-    if (!around || around !== neighbourStart[v + 1] - neighbourStart[v] || mesh.crease[v]) continue;
-    let all = true;
-    if (inside)
-      for (let i = triangleStart[v]; i < triangleStart[v + 1] && all; i++)
-        all = inside[trianglesOf[i]] === 1;
-    free[v] = +all;
+  const free = new Uint8Array(mesh.weldedCount);
+  const region = new Uint8Array(mesh.weldedCount);
+  const normal = new Float32Array(3);
+  const scratch = new Float64Array(3);
+  let fan = new Float32Array(3 * 16);
+  const doublesBack = (from: number, to: number) => {
+    if (fan.length < (to - from) * 3) fan = new Float32Array((to - from) * 3);
+    for (let i = from; i < to; i++) {
+      triangleNormal(mesh, trianglesOf[i], normal, scratch);
+      const offset = (i - from) * 3;
+      for (let j = 0; j < offset; j += 3)
+        if (fan[j] * normal[0] + fan[j + 1] * normal[1] + fan[j + 2] * normal[2] < -0.5)
+          return true;
+      fan.set(normal, offset);
+    }
+    return false;
+  };
+  for (let v = 0; v < mesh.weldedCount; v++) {
+    const from = triangleStart[v],
+      to = triangleStart[v + 1];
+    let count = to - from;
+    if (inside) {
+      count = 0;
+      for (let i = from; i < to; i++) count += inside[trianglesOf[i]];
+    }
+    if (!count) continue;
+    region[v] = 1;
+    if (
+      count === to - from &&
+      count === neighbourStart[v + 1] - neighbourStart[v] &&
+      !mesh.crease[v]
+    )
+      free[v] = 1;
   }
-  return free;
+  for (let v = 0; v < mesh.weldedCount; v++) {
+    if (!region[v] || !doublesBack(triangleStart[v], triangleStart[v + 1])) continue;
+    free[v] = 0;
+    for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) free[neighbours[i]] = 0;
+  }
+  return { free, region };
 }
 
 /** One run of Smooth, Sharpen and Depth over the mesh as it stands, turning triangles when `flips`. */
@@ -337,7 +350,7 @@ function cleanPass(
   check: () => void,
 ): CleanResult {
   const empty = emptyResult(plan.size);
-  if (!plan.rounds && !plan.passes && !plan.depth) return empty;
+  if (!plan.rounds && !plan.sharpen && !plan.depth) return empty;
   const work = workingSet(mesh, topology, painted, plan, step);
   if (!work) return empty;
   check();
@@ -347,26 +360,27 @@ function cleanPass(
   for (let i = 0; i < count; i++)
     for (let a = 0; a < 3; a++) start[i * 3 + a] = mesh.position[work.vertex[i] * 3 + a];
   let position = start.slice();
-  if (plan.rounds || plan.passes) {
-    // Progress: Smooth's rounds and fit, then each Sharpen pass, share 0.05 to 0.6.
-    const units = (plan.rounds ? plan.rounds + 2 : 0) + 4 * plan.passes;
-    let done = 0;
-    const advance = (amount: number) => {
-      check();
-      done += amount;
-      report(Math.min(0.6, 0.05 + (0.55 * done) / units));
-    };
-    if (plan.rounds) {
-      const normals = filterNormals(work, position, plan.rounds, () => advance(1));
+  if (plan.rounds || plan.sharpen) {
+    const before = plan.sharpen ? Math.round(plan.rounds * 0.4) : plan.rounds;
+    const after = plan.sharpen ? Math.max(settleRounds, plan.rounds - before) : 0;
+    const smooth = (rounds: number, from: number, to: number) => {
+      if (!rounds) return;
+      let done = 0;
+      const normals = filterNormals(work, position, rounds, () => {
+        check();
+        report(from + ((to - from) * ++done) / (rounds + 2));
+      });
       fitToNormals(work, position, normals, fitRounds);
-      advance(2);
-    }
-    for (let pass = 0; pass < plan.passes; pass++) {
-      const filtered = filterNormals(work, position, 1, () => advance(1));
-      const sharpened = sharpenNormals(work, position, filtered, plan.amount);
-      advance(1);
-      fitToNormals(work, position, sharpened, fitRounds);
-      advance(2);
+      check();
+      report(to);
+    };
+    smooth(before, 0.05, plan.sharpen ? 0.2 : 0.6);
+    if (plan.sharpen) {
+      sharpenBends(work, position, plan.sharpen, plan.size / 2, step, (f) => {
+        check();
+        report(0.2 + 0.2 * f);
+      });
+      smooth(after, 0.4, 0.6);
     }
     for (let i = 0; i < count; i++)
       for (let a = 0; a < 3; a++) {
@@ -386,7 +400,7 @@ function cleanPass(
   const held = holdFolds(work, start, position);
   report(0.97);
   const flipped =
-    flips && (plan.rounds || plan.passes) ? alignEdges(work, start, position) : new Uint32Array(0);
+    flips && (plan.rounds || plan.sharpen) ? alignEdges(work, start, position) : new Uint32Array(0);
   let moved = 0;
   for (let i = 0; i < count; i++) if (changed(start, position, i)) moved++;
   const result: CleanResult = {
@@ -457,33 +471,16 @@ function workingSet(
   step: number,
 ): WorkingSet | null {
   const { weldedCount, triangleCount, weldOf, corners: geometryCorners } = mesh;
-  const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
+  const { triangleStart, neighbourStart, neighbours } = topology;
   const corner = (t: number, k: number) => weldOf[geometryCorners[t * 3 + k]];
-  const inside = painted ? new Uint8Array(triangleCount) : null;
-  const region = new Uint8Array(weldedCount);
-  if (inside) {
-    for (const t of painted!)
-      if (t < triangleCount) {
-        inside[t] = 1;
-        for (let k = 0; k < 3; k++) region[corner(t, k)] = 1;
-      }
-  } else
-    for (let v = 0; v < weldedCount; v++)
-      if (triangleStart[v + 1] > triangleStart[v]) region[v] = 1;
-  // Ring distance inside the region from the vertices that stay put: the painted border, open and
-  // non-manifold edges, and refined edges. -1 outside the region.
+  const { free, region } = freeVertices(mesh, topology, painted);
+  // Ring distance to the nearest held vertex, including the border of the paint.
   const ring = new Int32Array(weldedCount).fill(-1);
   const queue = new Uint32Array(weldedCount);
   let head = 0,
     tail = 0;
   for (let v = 0; v < weldedCount; v++) {
-    if (!region[v]) continue;
-    const around = triangleStart[v + 1] - triangleStart[v];
-    let held = !!mesh.crease[v] || around !== neighbourStart[v + 1] - neighbourStart[v];
-    if (inside)
-      for (let i = triangleStart[v]; i < triangleStart[v + 1] && !held; i++)
-        held = !inside[trianglesOf[i]];
-    if (!held) continue;
+    if (!region[v] || free[v]) continue;
     ring[v] = 0;
     queue[tail++] = v;
   }
@@ -501,7 +498,9 @@ function workingSet(
   // The margin the filters read: a ring for each normal round, with room for the fit, and Depth's
   // base, which reaches about three sizes.
   const margin = Math.max(
-    plan.rounds || plan.passes ? 2 * (plan.rounds + plan.passes * (1 + blurRounds)) + 2 : 0,
+    plan.rounds || plan.sharpen
+      ? 2 * plan.rounds + (plan.sharpen ? sharpenRings + 2 * settleRounds : 0) + 2
+      : 0,
     plan.depth ? Math.ceil((3 * plan.size) / Math.max(1e-9, step)) : 0,
   );
   const reach = new Int32Array(weldedCount).fill(-1);
@@ -735,61 +734,109 @@ function filterNormals(
 }
 
 /**
- * Each face's normal plus `amount` times its difference from the area-weighted mean of the normals
- * within `blurRounds` rounds of averaging over the faces that share a vertex with it.
+ * Estimate the missing height at a rounded edge from nearby tangent planes. For a convex
+ * bend, each sample lies below the centre's plane and its own plane passes above the centre.
+ * Use the smaller of those distances. The signs reverse in a recess. Weight the correction
+ * by how well the turns balance around the centre, so it fades out on either flank instead
+ * of raising a lip there. A step with nearly parallel sides has little net turn but a change
+ * of curvature, measured by the difference of the two plane distances.
  */
-function sharpenNormals(
+function sharpenBends(
   work: WorkingSet,
-  position: Float64Array,
-  normals: Float64Array,
-  amount: number,
+  p: Float64Array,
+  strength: number,
+  radius: number,
+  step: number,
+  progress: (fraction: number) => void,
 ) {
-  const { corners, faceStart, faces } = work;
-  const n = normals.length / 3;
-  const area = new Float64Array(n);
-  faceNormals(work, position, new Float64Array(n * 3), area);
-  const stamp = new Int32Array(n).fill(-1);
-  let blur = normals.slice();
-  let next = new Float64Array(n * 3);
-  for (let round = 0; round < blurRounds; round++) {
-    for (let f = 0; f < n; f++) {
-      let sx = area[f] * blur[f * 3],
-        sy = area[f] * blur[f * 3 + 1],
-        sz = area[f] * blur[f * 3 + 2];
-      const mark = f + round * n;
-      stamp[f] = mark;
-      for (let k = 0; k < 3; k++) {
-        const v = corners[f * 3 + k];
-        for (let i = faceStart[v]; i < faceStart[v + 1]; i++) {
-          const g = faces[i];
-          if (stamp[g] === mark) continue;
-          stamp[g] = mark;
-          sx += area[g] * blur[g * 3];
-          sy += area[g] * blur[g * 3 + 1];
-          sz += area[g] * blur[g * 3 + 2];
+  const { count, weight, neighbourStart, neighbours } = work;
+  const normal = vertexNormals(work, p);
+  const radius2 = radius * radius;
+  const limit = Math.min(step, radius / 4);
+  const offset = new Float64Array(count);
+  const stamp = new Int32Array(count).fill(-1);
+  const queue = new Uint32Array(count);
+  for (let i = 0; i < count; i++) {
+    if ((i & 8191) === 0) progress(i / count);
+    if (!weight[i]) continue;
+    const k = i * 3;
+    const nx = normal[k],
+      ny = normal[k + 1],
+      nz = normal[k + 2];
+    const x = p[k],
+      y = p[k + 1],
+      z = p[k + 2];
+    let nearestDot = 1,
+      bend = 0,
+      stepHeight = 0,
+      cornerHeight = 0,
+      total = 0;
+    let sx = 0,
+      sy = 0,
+      sz = 0,
+      spread = 0;
+    // Walk the connected surface. Stop at a steep wall instead of sampling its other side.
+    queue[0] = i;
+    stamp[i] = i;
+    let head = 0,
+      tail = 1;
+    for (let ring = 0; ring < sharpenRings && head < tail; ring++) {
+      const end = tail;
+      while (head < end) {
+        const u = queue[head++];
+        for (let r = neighbourStart[u]; r < neighbourStart[u + 1]; r++) {
+          const v = neighbours[r];
+          if (stamp[v] === i) continue;
+          stamp[v] = i;
+          const j = v * 3;
+          const dx = p[j] - x,
+            dy = p[j + 1] - y,
+            dz = p[j + 2] - z;
+          const d2 = dx * dx + dy * dy + dz * dz;
+          if (d2 >= radius2) continue;
+          const mx = normal[j],
+            my = normal[j + 1],
+            mz = normal[j + 2];
+          const dot = Math.min(1, nx * mx + ny * my + nz * mz);
+          if (!ring) nearestDot = Math.min(nearestDot, dot);
+          const w = 1 - d2 / radius2;
+          total += w;
+          if (dot <= 0.15) continue;
+          queue[tail++] = v;
+          const here = -(nx * dx + ny * dy + nz * dz);
+          const there = mx * dx + my * dy + mz * dz;
+          bend += w * (1 - dot);
+          // The distances cancel for constant curvature, including cylinders and spheres.
+          stepHeight += (w * clamp01((dot - 0.65) / 0.35) * (here - there)) / 2;
+          // Read corners only across turns of about 15 to 80 degrees.
+          if (dot >= 0.965 || here * there <= 0) continue;
+          const turn = w * Math.min(1, (0.965 - dot) / 0.1, (dot - 0.15) / 0.25);
+          cornerHeight += turn * Math.sign(here) * Math.min(Math.abs(here), Math.abs(there) / dot);
+          // Tangential components point in opposite directions on either side of a crest.
+          sx += turn * (mx - dot * nx);
+          sy += turn * (my - dot * ny);
+          sz += turn * (mz - dot * nz);
+          spread += turn * Math.sqrt(1 - dot * dot);
         }
       }
-      const length = Math.sqrt(sx * sx + sy * sy + sz * sz);
-      const scale = length > 0 ? 1 / length : 0;
-      next[f * 3] = sx * scale;
-      next[f * 3 + 1] = sy * scale;
-      next[f * 3 + 2] = sz * scale;
     }
-    [blur, next] = [next, blur];
+    if (!total || !bend) continue;
+    const balance = spread ? clamp01(1 - (sx * sx + sy * sy + sz * sz) / (spread * spread)) : 0;
+    // Fade out the step correction on both very flat faces and stronger bends. An abrupt
+    // turn in just one edge is already sharp, or too poorly sampled to sharpen reliably.
+    const variation = bend / total;
+    const shallow = Math.min(1, variation / 0.01, 0.045 / variation);
+    const height = (2.6 * balance * cornerHeight + 3.5 * shallow * stepHeight) / total;
+    offset[i] =
+      strength * clamp01((nearestDot - 0.55) / 0.35) * Math.max(-limit, Math.min(limit, height));
   }
-  const out = next;
-  for (let f = 0; f < n; f++) {
-    const k = f * 3;
-    const x = normals[k] + amount * (normals[k] - blur[k]),
-      y = normals[k + 1] + amount * (normals[k + 1] - blur[k + 1]),
-      z = normals[k + 2] + amount * (normals[k + 2] - blur[k + 2]);
-    const length = Math.sqrt(x * x + y * y + z * z);
-    const scale = length > 0 ? 1 / length : 0;
-    out[k] = x * scale;
-    out[k + 1] = y * scale;
-    out[k + 2] = z * scale;
+  // Apply together so a later vertex never samples the sharpened position of an earlier one.
+  for (let i = 0; i < count; i++) {
+    const k = i * 3;
+    p[k] += normal[k] * offset[i];
+    p[k + 1] += normal[k + 1] * offset[i];
+    p[k + 2] += normal[k + 2] * offset[i];
   }
-  return out;
 }
 
 /** Moves each weighted vertex toward the planes of its triangles under their filtered normals. */

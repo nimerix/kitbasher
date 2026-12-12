@@ -83,7 +83,8 @@ import {
 import type { FreeTransformMode, TransformAxis, TransformPatch } from './free-transform';
 import type { GuidePoint } from './refine-band';
 import type { RefineBrush } from './refine-brush';
-import type { CleanResult, CleanSettings } from './refine-clean';
+import type { CleanResult } from './refine-clean';
+import { cleanDefaults, type CleanSettings } from './refine-clean-settings';
 import type { EdgeCurve, GuideJoint, GuideKind } from './refine-curve';
 import type { RefineProposal } from './refine-detect';
 import type {
@@ -6275,16 +6276,7 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
   brush: { kind: 'smooth', strength: 0.5 },
   // detectDefaults, written out so the store does not load detection before a session needs it.
   detect: { where: 'part', sensitivity: 0.5, minLength: 1.5, running: false },
-  // cleanDefaults, written out for the same reason.
-  clean: {
-    where: 'part',
-    smooth: 0.5,
-    sharpen: 0.5,
-    depth: 1,
-    square: 0,
-    size: null,
-    running: false,
-  },
+  clean: { where: 'part', ...cleanDefaults, running: false },
   folds: noFolds,
   skipped: noFolds,
   drawing: false,

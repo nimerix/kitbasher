@@ -263,8 +263,12 @@ function normalizeInto(x: number, y: number, z: number, out: Float32Array) {
 }
 
 /** Outward unit normal of a triangle, honouring `flipped`. */
-export function triangleNormal(mesh: RefineMesh, triangle: number, out: Float32Array): void {
-  const cross = new Float64Array(3);
+export function triangleNormal(
+  mesh: RefineMesh,
+  triangle: number,
+  out: Float32Array,
+  cross = new Float64Array(3),
+): void {
   faceCross(mesh, mesh.position, triangle, cross);
   normalizeInto(cross[0], cross[1], cross[2], out);
 }
