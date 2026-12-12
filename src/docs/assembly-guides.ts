@@ -525,7 +525,7 @@ export const assemblyGuides: DocArticle[] = [
     group: 'Build & assemble',
     icon: 'zap',
     intro:
-      'A scan of a small part often rounds off edges that should be sharp and leaves ripples on faces that should be flat or round. Refine rebuilds an edge from a guide you lay along it, treats a painted area so it is smooth, flat or a true shape and can keep rivets and other detail, offers brushes for local fixes, and cleans the whole part at once, the way sharpening cleans up a photo. Review a selected guide or region on the part, accept the ones you want, and choose Apply to save the session’s working surface to the part.',
+      'Start with Clean to reduce surface ripple and sharpen rounded edges. Compare the result with the original, then use a guide for a particular edge or a painted region for a single face. Refine works on the full mesh and leaves the part unchanged until you choose Apply.',
     image: referenceImages.refine,
     sections: [
       {
@@ -537,7 +537,9 @@ export const assemblyGuides: DocArticle[] = [
         steps: [
           'Select one visible, unlocked part and press E, or choose Refine (the sparkles button) in the toolbar.',
           'Wait while the panel shows Preparing the surface…',
-          'Choose a mode: Edge, Region, Brush, Detect, or Clean.',
+          'For a first pass, choose Clean, leave Size on Automatic and choose Clean surface. Zoom in on a rim and the face beside it. Hold for original shows the surface at the start of this session. Release to inspect the result at the same angle.',
+          'If a recess needs a crisper edge, use Edge with Fit to scan, or trace it with the Crease brush. To reduce ripples on a curved panel, paint just that panel in Region and use Smooth with Keep detail. Use Flatten only on a face that should be planar.',
+          'Use Detect to find more edges or surfaces in a painted area. Preview and accept the proposals you want. Check thin rims and gaps from several angles, then choose Apply before exporting.',
         ],
         note: {
           title: 'What the settings change',
@@ -548,7 +550,7 @@ export const assemblyGuides: DocArticle[] = [
         id: 'guide-an-edge',
         title: 'Guide an edge',
         paragraphs: [
-          'A guide is the edge you want: place it where the sharp edge is, or should be, and the tool rebuilds the surfaces on either side to meet in it. Position, Fit and the other settings below say how much of the answer comes from the guide and how much from the scan.',
+          'Choose Fit to scan to mark a rounding and let Refine find where its sides meet. Choose Exact path to put the corner on the guide itself. These choices set Position, Fit and Use guide path together. You can still adjust them individually.',
         ],
         steps: [
           'In Edge mode, choose Line, Arc, or Spline under Guide.',
@@ -595,7 +597,7 @@ export const assemblyGuides: DocArticle[] = [
         },
         note: {
           title: 'Today’s solve',
-          text: 'New guides start at Corner, Fit 0 and Use guide path on, so the guide is the edge. For a guide that only marks a rounded edge, choose Along, turn on Automatic fit and turn off Use guide path. When a guide’s settings cannot hold, it is refused, and while it is selected the Refine panel and the status line at the bottom of the window say what to change, for example No wall found beside this guide. Set Position to Along, or turn off Use guide plane.',
+          text: 'New hand-drawn guides start on Exact path, with Position set to Corner, Fit at 0 and Use guide path on. Fit to scan sets Position to Along, Fit to Automatic and Use guide path off. If a guide cannot be fitted, the panel and the status line suggest what to change.',
         },
       },
       {
@@ -726,10 +728,10 @@ export const assemblyGuides: DocArticle[] = [
           'Detect looks for softened edges and surfaces and proposes guides and regions for you to review. New proposals are drawn on the part: edges as dashed guides and surfaces as tinted regions with a treatment already chosen.',
         ],
         steps: [
-          'In Detect mode, choose Whole part or Painted area under Look in. For Painted area, paint where to look.',
-          'Set Sensitivity: higher values admit softer, more rounded edges. Raise Minimum length to leave out shorter edges, such as small rivet outlines.',
-          'Choose Find edges and surfaces. Progress shows in the panel, and the Cancel button below it stops the search.',
-          'Click a proposal to select it, or Shift-click to add it to the selection or remove it. Select all proposed selects every pending guide and region.',
+          'Under Find, choose Edges, Surfaces or Both. Under Look in, choose Whole part or Painted area. On a detailed scan, paint one feature and its surroundings to keep the list short.',
+          'Raise Sensitivity to include softer edges. Raise Minimum length to leave out smaller features.',
+          'Choose Find edges, Find surfaces or Find edges and surfaces. Cancel below the progress bar stops the search.',
+          'Use Next and Previous to preview one proposal at a time, or click a proposal on the part. Shift-click adds or removes a proposal from the selection. Select all proposed includes every pending guide and region.',
           'To change a proposal’s settings, select it here, then switch to Edge for a guide or Region for a region.',
           'In Detect, choose Accept selected or Dismiss selected. In Edge or Region, choose Accept or Dismiss for the selected features of that mode.',
         ],
@@ -742,13 +744,15 @@ export const assemblyGuides: DocArticle[] = [
         id: 'clean',
         title: 'Clean and sharpen a scan',
         paragraphs: [
-          'Clean treats the whole part, or a painted area, in one step, the way sharpening treats a photo: it removes scan noise, crisps softened edges, and makes recessed and raised detail deeper. Square goes further on parts built from flat faces: it rebuilds rounded edges where faces meet at about 90° as sharp corners.',
+          'Clean reduces noise on broad faces and tightens rounded transitions by fitting the surface on both sides. Start on the full-resolution scan so small grooves and raised details still have enough triangles to work with.',
         ],
         steps: [
           'In Clean mode, choose Whole part or Painted area under Area. For Painted area, paint where to clean.',
-          'Set Smooth, Sharpen, Depth, and Square. Size is automatic; turn off Automatic size to set it in mm.',
+          'Start with Smooth at 50% and Sharpen at 70%. Leave Depth and Square at 0 for the first pass. Automatic size shows the detail width in mm based on the spacing of the scan.',
           'Choose Clean surface. Progress shows in the panel, and the Cancel button below it stops the clean.',
-          'Compare the result with Ctrl/⌘ + Z and Ctrl/⌘ + Shift + Z. To try other settings, undo, change them, and clean again. Choose Apply to keep the result.',
+          'Hold for original compares against the start of this session. Check the width of recessed lines, the smoothness of broad faces and the outline of the part. You can hold Space or Enter with the button focused.',
+          'Change one setting and choose Update clean to replace the last pass in the same undo step. This is available while the area, paint and features are unchanged. Clean again adds a separate pass to the current surface. Reset clean settings restores the controls and keeps your paint.',
+          'For a local pass, choose Painted area and brush over the detail and both sides of its edge. Hold Alt to erase paint. Choose Clean surface, then Apply when you want to keep the result.',
         ],
         table: {
           headers: ['Setting', 'Result'],
@@ -759,25 +763,25 @@ export const assemblyGuides: DocArticle[] = [
             ],
             [
               'Sharpen',
-              'Narrows softened edges and corners so they turn more crisply. It also brings out any ripple that Smooth leaves.',
+              'Tightens the bend at a rounded lip or groove. Lower Sharpen if it brings out texture on the adjacent face. Raise it if the edge still looks soft.',
             ],
             [
               'Depth',
-              'Makes recesses deeper and raised detail higher, up to Size across. 100% doubles their relief; detail within the scan’s noise is left as it is.',
+              'Deepens recesses and raises relief that stands out above the scan noise. Try it on painted details such as shallow engraving. Leave it off to preserve the original relief on a broad face.',
             ],
             [
               'Square',
-              'Rebuilds rounded edges where two flat faces meet at about 90°, outside and inside, as sharp corners, and box corners where three meet. The edge is cut into the mesh, so it runs along triangle edges. 100% makes the corner sharp; lower values move the rounding part of the way. It is off by default.',
+              'Rebuilds inside and outside corners between flat faces meeting at about 90°. Higher values move the sides farther toward a sharp intersection. Use a painted area to keep the effect away from cables and rounded trim.',
             ],
             [
               'Size',
-              'The widest feature Depth deepens and the widest rounding Square rebuilds. Raise it for larger recesses, such as an eye socket or a panel line, or for wider roundings.',
+              'Sets the width Sharpen samples, the scale of relief for Depth and the reach of Square. Turn off Automatic size and match Size to the width of a softened edge. Reduce it if nearby details start to change.',
             ],
           ],
         },
         note: {
           title: 'What Clean keeps',
-          text: 'A painted area eases into the surface around it, and nothing outside it moves. Edges the tool has rebuilt and open borders stay where they are. Where moving a vertex would fold a triangle over, it moves less, and the app says how many vertices it held back. Along an edge it sharpens, Clean can turn triangles so the edge runs along them instead of zigzagging across them. Without Square the number of triangles stays the same; Square adds triangles along the edges it cuts, keeps those edges sharp in later steps as it keeps rebuilt edges, and the app says when it finds no rounded corner to square. A clean is one session undo step. On a very large part it can take a while: a 700,000-triangle scan takes several seconds, and nearly twice as long with Square.',
+          text: 'The effect fades at the edge of the paint. Clean holds open borders, rebuilt edges and tightly folded seams in place. It limits moves that would fold triangles and can turn triangles to follow an edge. Square can add triangles along a new cut. Clean does not repair holes or existing self-intersections. Inspect the result before export.',
         },
       },
       {
@@ -793,7 +797,7 @@ export const assemblyGuides: DocArticle[] = [
         id: 'good-results',
         title: 'Getting good results',
         bullets: [
-          'Clean gives the most on soft, noisy scans. Start from the default settings and raise one setting at a time: high Sharpen and Depth together can make a noisy area rough.',
+          'If a face still looks wavy after cleaning, use Region to work on the face separately. Keep detail preserves raised or recessed features that stand out from the fitted surface.',
           'Use Square on parts built from flat faces, or paint the area to square. On rounded shapes such as faces, skulls or cables it can cut ledges where faces happen to meet near 90°. Where a face is only a few triangles wide, the scan has too little to fit, and Square leaves the edge rounded or eases off along it.',
           'Restore edges before smoothing or flattening across them. Smoothing or flattening across an edge that has not been rebuilt can soften it further; rebuilt edges are held.',
           'On a plate with rivets, use a painted region with Flatten and Keep detail rather than the Flatten brush. The brush can flatten rivets, and clipping one can leave a step at its rim.',

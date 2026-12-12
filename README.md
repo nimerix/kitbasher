@@ -321,6 +321,22 @@ always use this copy workflow, retaining those links on the original. Undo resto
 change in one step. Hidden originals remain in saved scenes and in exports scoped to all parts;
 choose visible or selected parts to export only the processed result.
 
+## Refine a scan
+
+Select a visible, unlocked part and press **E**. Start with the full-resolution scan.
+Check the scale before working on details measured in millimetres.
+
+1. In **Clean**, try **Clean surface** with Smooth at 50%, Sharpen at 70%, Depth and
+   Square off, and Size on Automatic. Zoom in on a rounded lip and the face beside it.
+2. **Hold for original** shows the surface at the start of the session. Adjust one setting
+   and choose **Update clean** to replace the last pass. **Clean again** adds another pass.
+3. For individual edges, choose **Edge → Fit to scan** and trace the rounding. Use
+   **Detect** on a painted area to find edges or surfaces and review them one at a time.
+   Use **Region → Smooth** with **Keep detail** for wavy panels. Reserve **Square** for
+   painted corners between faces that meet at about 90°.
+4. Accept the guides and regions you want, inspect seams and thin edges, then choose
+   **Apply** before exporting. Undo steps back within Refine. Apply records one scene edit.
+
 ## Isolate a part
 
 Press **I** to draw only the selected parts, and **I** again to show everything. The isolate
