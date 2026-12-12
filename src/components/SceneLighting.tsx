@@ -78,6 +78,13 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
       current.position.copy(direction).applyQuaternion(camera.getWorldQuaternion(turned));
     } else if (casters?.beginRender(current, current.shadow.needsUpdate)) {
       fitShadow(current, direction, casters.center, casters.radius);
+    } else if (casters?.translation) {
+      // The depth image is unchanged in the light's frame. Move only its projection.
+      current.position.add(casters.translation);
+      current.target.position.add(casters.translation);
+      current.updateMatrixWorld();
+      current.target.updateMatrixWorld();
+      current.shadow.updateMatrices(current);
     }
   });
   return (
@@ -259,7 +266,11 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
       return;
     }
     kit.lastDeformation = deforming ? clock.elapsedTime : -Infinity;
-    if (!casters.beginRender(mesh, kit.pending)) return;
+    const shift = casters.translation;
+    if (!casters.beginRender(mesh, kit.pending || !!shift?.y)) {
+      if (shift) mesh.position.add(shift);
+      return;
+    }
     kit.pending = false;
     const { center, radius } = casters;
     const step = radius / groundReference;

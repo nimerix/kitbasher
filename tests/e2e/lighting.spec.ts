@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import type { OrbitControls } from 'three-stdlib';
 import { lightingScene } from './helpers/lighting';
 import { failOnBrowserErrors } from './helpers/warp-grid';
 
@@ -128,6 +129,52 @@ test('an automatic detail swap reuses full shadows until an edit needs the proxy
     final: [2, 4],
     restored: 0,
   });
+});
+
+test('moving the whole assembly carries the shadows with it', async ({ page }) => {
+  const bench = await lightingScene(page, 'sample');
+  const result = await bench.evaluate(async ({ root, editor, part, lights, draw, commit }) => {
+    editor().setView({ grid: false });
+    await commit();
+    const base = part('base');
+    const floor = root.scene.getObjectByName('ground-shadow')!;
+    const key = lights.find((light) => light.castShadow)!;
+    const shade = () =>
+      base.getWorldPosition(base.position.clone()).applyMatrix4(key.shadow.matrix);
+    const original = shade();
+    const start = floor.position.clone();
+    let maps = 0,
+      ground = 0;
+    base.onBeforeShadow = () => maps++;
+    base.onBeforeRender = (_, __, camera) => {
+      if (camera !== root.camera) ground++;
+    };
+    const controls = root.controls as OrbitControls;
+    const move = (x: number, y: number, z: number) => {
+      const shift = start.clone().set(x, y, z);
+      for (const item of editor().scene.parts) part(item.id).parent!.position.add(shift);
+      root.camera.position.add(shift);
+      controls.target.add(shift);
+      draw();
+    };
+    move(9.123, 0, -11.257);
+    const across = [ground, maps];
+    const offset = floor.position.clone().sub(start).toArray();
+    const horizontalError = original.distanceTo(shade());
+    move(0, 3, 0);
+    const up = [ground, maps];
+    const verticalError = original.distanceTo(shade());
+    part('torso').parent!.position.y += 1;
+    draw();
+    return { across, offset, horizontalError, up, verticalError, relative: [ground, maps] };
+  });
+  expect(result.across).toEqual([0, 0]);
+  expect(result.up).toEqual([1, 0]);
+  expect(result.relative).toEqual([2, 1]);
+  expect(result.offset[0]).toBeCloseTo(9.123);
+  expect(result.offset[2]).toBeCloseTo(-11.257);
+  expect(result.horizontalError).toBeLessThan(1e-9);
+  expect(result.verticalError).toBeLessThan(1e-9);
 });
 
 test('dense brush edits keep direct shadows live and finish the ground on the next frame', async ({
