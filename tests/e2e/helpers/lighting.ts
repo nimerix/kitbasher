@@ -13,8 +13,12 @@ export async function lightingScene(page: Page, scene: 'sample' | 'scan' | 'dens
     const { useEditor, sceneLighting }: typeof import('../../../src/core/store') = await import(
       urls.find((url) => /\/src\/core\/store\.ts/.test(url))!
     );
-    const { useDisplayPerformance }: typeof import('../../../src/core/display-performance') =
-      await import(urls.find((url) => /\/src\/core\/display-performance\.ts/.test(url))!);
+    const {
+      useDisplayPerformance,
+      displayProxy,
+    }: typeof import('../../../src/core/display-performance') = await import(
+      urls.find((url) => /\/src\/core\/display-performance\.ts/.test(url))!
+    );
     const three: typeof import('three') = await import(
       urls.find((url) => /\/deps\/three\.js/.test(url))!
     );
@@ -90,6 +94,7 @@ export async function lightingScene(page: Page, scene: 'sample' | 'scan' | 'dens
       commit,
       pixels,
       useDisplayPerformance,
+      displayProxy,
     };
   }, scene);
 }
