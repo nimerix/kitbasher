@@ -58,6 +58,7 @@ export function StudioBackdrop({ dark }: { dark: boolean }) {
       )}
       {grid ? (
         <Grid
+          name="studio-grid"
           position={[0, -0.07, 0]}
           args={[600, 600]}
           cellSize={10}
