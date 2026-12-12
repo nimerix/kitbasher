@@ -1,0 +1,151 @@
+import { expect, test } from '@playwright/test';
+import { lightingScene } from './helpers/lighting';
+import { failOnBrowserErrors } from './helpers/warp-grid';
+
+failOnBrowserErrors();
+
+test('dense parts keep the same lit image through motion and rest', async ({ page }) => {
+  const bench = await lightingScene(page, 'dense');
+  const result = await bench.evaluate(
+    async ({ editor, lights, lighting, pixels, useDisplayPerformance, commit }) => {
+      const idle = pixels();
+      const difference = () => {
+        const current = pixels();
+        let changed = 0;
+        for (let i = 0; i < current.length; i++) if (Math.abs(current[i] - idle[i]) > 1) changed++;
+        return changed;
+      };
+      const key = lights.find((light) => light.castShadow)!;
+      const map = key.shadow.map;
+      useDisplayPerformance.setState({ moving: true });
+      await commit();
+      const moving = difference();
+      const kept = key.castShadow && key.shadow.map === map;
+      useDisplayPerformance.setState({ moving: false });
+      await commit();
+      const rested = difference();
+      editor().setLighting({ ...lighting, shadows: false });
+      await commit();
+      const disabled = difference();
+      editor().setLighting(lighting);
+      await commit();
+      return { moving, kept, rested, disabled, restored: difference() };
+    },
+  );
+  // Verify there really is a shadow in the region being compared.
+  expect(result.disabled).toBeGreaterThan(1000);
+  expect(result).toMatchObject({ kept: true, moving: 0, rested: 0, restored: 0 });
+});
+
+test('only changed casters or light directions redraw shadow maps', async ({ page }) => {
+  const bench = await lightingScene(page, 'multi');
+  const counts = await bench.evaluate(
+    async ({ root, editor, lights, lighting, part, draw, commit }) => {
+      // Count real draws of one persistent caster, not requests to invalidate a frame.
+      const base = part('base');
+      let ground = 0;
+      const maps = lights.map(() => 0);
+      base.onBeforeShadow = (_, __, ___, camera) => {
+        maps[lights.findIndex((light) => light.shadow.camera === camera)]++;
+      };
+      base.onBeforeRender = (_, __, camera) => {
+        if (camera !== root.camera) ground++;
+      };
+      const take = () => {
+        const result = [ground, ...maps];
+        ground = 0;
+        maps.fill(0);
+        return result;
+      };
+      for (let i = 0; i < 12; i++) {
+        root.camera.position.x += 1;
+        draw();
+      }
+      const orbit = take();
+      editor().select('torso');
+      editor().setDisplayColor(['torso'], '#664422');
+      editor().setLighting({
+        ...lighting,
+        exposure: 1.2,
+        lights: lighting.lights.map((light) => ({ ...light, intensity: 1.3 })),
+      });
+      await commit();
+      const appearance = take();
+      editor().setLighting({
+        ...lighting,
+        lights: lighting.lights.map((light) =>
+          light.id === 'key' ? { ...light, position: [1, 2, 3] } : light,
+        ),
+      });
+      await commit();
+      const direction = take();
+      editor().setView({ explode: 70 });
+      await commit();
+      const exploded = take();
+      // Live tool previews edit the attribute in place, outside React.
+      const positions = part('torso').geometry.getAttribute('position');
+      positions.setX(0, positions.getX(0) + 2);
+      positions.needsUpdate = true;
+      draw();
+      const deformation = take();
+      draw();
+      const settled = take();
+      editor().select('base');
+      editor().toggleIsolation();
+      await commit();
+      const isolated = take();
+      return { orbit, appearance, direction, exploded, deformation, settled, isolated };
+    },
+  );
+  const none = [0, 0, 0, 0],
+    all = [1, 1, 1, 1];
+  expect(counts).toEqual({
+    orbit: none,
+    appearance: none,
+    direction: [0, 1, 0, 0],
+    exploded: all,
+    deformation: all,
+    settled: none,
+    isolated: all,
+  });
+});
+
+test('the ground shadow is visible without directional shadows and excludes overlays', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'sample');
+  const result = await bench.evaluate(async ({ editor, commit, lighting, pixels }) => {
+    const groundOnly = {
+      ...lighting,
+      lights: lighting.lights.map((light) => ({ ...light, castShadow: false })),
+    };
+    editor().setLighting(groundOnly);
+    await commit();
+    const original = pixels();
+    const changed = () => {
+      const current = pixels();
+      let darker = 0,
+        lighter = 0;
+      for (let i = 1; i < current.length; i += 4) {
+        if (current[i] > original[i] + 2) lighter++;
+        if (current[i] < original[i] - 2) darker++;
+      }
+      return { darker, lighter };
+    };
+    editor().setLighting({ ...groundOnly, shadows: false });
+    await commit();
+    const off = changed();
+    // Rebuild with an outline and a plane present, then hide both without moving any part.
+    editor().select('torso');
+    editor().setView({ planes: ['plane-xz'] });
+    editor().setLighting(groundOnly);
+    await commit();
+    editor().select(null);
+    editor().setView({ planes: [] });
+    await commit();
+    return { off, restored: changed() };
+  });
+  expect(result.off.lighter).toBeGreaterThan(1000);
+  expect(result.off.darker).toBe(0);
+  expect(result.restored).toEqual({ darker: 0, lighter: 0 });
+});

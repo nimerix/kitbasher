@@ -1,9 +1,10 @@
-import { useEffect, useLayoutEffect, useMemo, useRef } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import { useFrame, useThree } from '@react-three/fiber';
 import {
+  BackSide,
   Layers,
   Mesh,
-  MeshDepthMaterial,
+  OrthographicCamera,
   PlaneGeometry,
   Quaternion,
   ShaderMaterial,
@@ -12,13 +13,14 @@ import {
   Vector3,
   WebGLRenderTarget,
 } from 'three';
-import type { DirectionalLight, Group, OrthographicCamera, PointLight } from 'three';
+import type { DirectionalLight, PointLight } from 'three';
 import { HorizontalBlurShader } from 'three/addons/shaders/HorizontalBlurShader.js';
 import { VerticalBlurShader } from 'three/addons/shaders/VerticalBlurShader.js';
-import { sceneBounds, triangleCount, vec } from '../core/geometry';
+import { sceneBounds, triangleCount } from '../core/geometry';
 import { sceneLighting, useEditor } from '../core/store';
 import { useXR } from '../core/xr-session';
-import { useDisplayPerformance } from '../core/display-performance';
+import { partMeshes } from '../xr/part-meshes';
+import { groundLayer, ShadowCasters } from './shadow-casters';
 import type { Part, SceneLight } from '../core/types';
 
 export interface SceneFrame {
@@ -57,60 +59,48 @@ const headsetShadowTriangles = 300_000;
 const scratch = new Vector3();
 const turned = new Quaternion();
 
-function DirectionalSceneLight({
-  light,
-  frame,
-  shadow,
-}: {
-  light: SceneLight;
-  frame: SceneFrame;
-  shadow: boolean;
-}) {
+function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?: ShadowCasters }) {
   const ref = useRef<DirectionalLight>(null);
   const invalidate = useThree((s) => s.invalidate);
-  const position = useMemo(
-    () =>
-      light.camera
-        ? undefined
-        : vec(light.position)
-            .normalize()
-            .multiplyScalar(lightDistance * frame.radius)
-            .add(frame.center),
-    [light.camera, light.position, frame],
-  );
+  const [x, y, z] = light.position;
+  const direction = useMemo(() => new Vector3(x, y, z).normalize(), [x, y, z]);
   useLayoutEffect(() => {
-    const current = ref.current;
-    if (!current) return;
-    current.target.position.copy(frame.center);
-    current.target.updateMatrixWorld();
-    const camera = current.shadow.camera;
-    camera.left = camera.bottom = -shadowExtent * frame.radius;
-    camera.right = camera.top = shadowExtent * frame.radius;
-    camera.near = shadowNear * frame.radius;
-    camera.far = shadowFar * frame.radius;
-    camera.updateProjectionMatrix();
+    const current = ref.current!;
+    // Brightness and color do not change the view from a light.
+    current.shadow.needsUpdate = !!casters;
+    if (!casters) {
+      current.target.position.set(0, 0, 0);
+      current.target.updateMatrixWorld();
+      current.position.copy(direction);
+    }
     invalidate();
-  }, [frame, invalidate]);
-  // A camera-attached light only moves in frames, so any change to it needs one.
-  useLayoutEffect(() => {
-    invalidate();
-  }, [light, invalidate]);
+  }, [direction, light.camera, casters, invalidate]);
   useFrame(({ camera }) => {
-    if (!light.camera || !ref.current) return;
-    // In a headset the camera sits in the room, which is itself turned within the scene.
-    scratch
-      .fromArray(light.position)
-      .normalize()
-      .applyQuaternion(camera.getWorldQuaternion(turned));
-    ref.current.position.copy(frame.center).addScaledVector(scratch, lightDistance * frame.radius);
+    const current = ref.current!;
+    if (light.camera) {
+      // In a headset the camera sits in the room, which is itself turned within the scene.
+      current.position.copy(direction).applyQuaternion(camera.getWorldQuaternion(turned));
+    } else if (casters && (casters.changed || current.shadow.needsUpdate)) {
+      const { center, radius } = casters.frame;
+      current.target.position.copy(center);
+      current.target.updateMatrixWorld();
+      current.position.copy(center).addScaledVector(direction, lightDistance * radius);
+      const view = current.shadow.camera;
+      view.left = view.bottom = -shadowExtent * radius;
+      view.right = view.top = shadowExtent * radius;
+      view.near = shadowNear * radius;
+      view.far = shadowFar * radius;
+      view.updateProjectionMatrix();
+      current.shadow.needsUpdate = true;
+    }
   });
   return (
     <directionalLight
       ref={ref}
-      position={position}
       color={light.color}
       intensity={light.intensity}
-      castShadow={shadow}
+      castShadow={!!casters}
+      shadow-autoUpdate={false}
       shadow-mapSize={[2048, 2048]}
       shadow-bias={shadowBias}
     />
@@ -147,7 +137,7 @@ function PointSceneLight({ light }: { light: SceneLight }) {
   );
 }
 
-function Lights({ frame, shadows }: { frame: SceneFrame; shadows: boolean }) {
+function Lights({ casters }: { casters?: ShadowCasters }) {
   const lighting = useEditor(sceneLighting);
   const gl = useThree((s) => s.gl),
     invalidate = useThree((s) => s.invalidate);
@@ -168,8 +158,7 @@ function Lights({ frame, shadows }: { frame: SceneFrame; shadows: boolean }) {
           <DirectionalSceneLight
             key={`${light.id}:directional`}
             light={light}
-            frame={frame}
-            shadow={shadows && light.castShadow && !light.camera}
+            casters={light.castShadow && !light.camera ? casters : undefined}
           />
         ) : (
           <PointSceneLight key={`${light.id}:point`} light={light} />
@@ -188,164 +177,144 @@ const blurMaterial = (shader: typeof HorizontalBlurShader | typeof VerticalBlurS
   return material;
 };
 
-/**
- * drei's ContactShadows, blurred where it is rather than at the origin, and freed when replaced,
- * so it can follow the scene anywhere and at any size.
- */
-function ContactShadow({
-  position: [x, y, z],
-  size,
-  far,
-  opacity,
-  blur,
-}: {
-  position: [number, number, number];
-  size: number;
-  far: number;
-  opacity: number;
-  blur: number;
-}) {
-  const gl = useThree((s) => s.gl),
-    scene = useThree((s) => s.scene),
-    invalidate = useThree((s) => s.invalidate);
-  const group = useRef<Group>(null),
-    camera = useRef<OrthographicCamera>(null),
-    pending = useRef(true);
-  const kit = useMemo(() => {
-    const target = new WebGLRenderTarget(256, 256),
-      blurred = new WebGLRenderTarget(256, 256);
-    target.texture.generateMipmaps = blurred.texture.generateMipmaps = false;
-    const plane = new PlaneGeometry(size, size).rotateX(Math.PI / 2);
-    const depth = new MeshDepthMaterial();
-    depth.depthTest = depth.depthWrite = false;
-    depth.onBeforeCompile = (shader) => {
-      shader.fragmentShader = shader.fragmentShader.replace(
-        'vec4( vec3( 1.0 - fragCoordZ ), opacity );',
-        'vec4( vec3( 0.0 ), 1.0 - fragCoordZ );',
-      );
-    };
-    return {
-      target,
-      blurred,
-      plane,
-      depth,
-      horizontal: blurMaterial(HorizontalBlurShader),
-      vertical: blurMaterial(VerticalBlurShader),
-      blurPlane: new Mesh(plane),
-    };
-  }, [size]);
-  useEffect(
-    () => () => {
-      for (const resource of [
-        kit.target,
-        kit.blurred,
-        kit.plane,
-        kit.depth,
-        kit.horizontal,
-        kit.vertical,
-      ])
+/** The nearest surface seen from below determines opacity, independent of draw order. */
+function groundResources() {
+  const target = new WebGLRenderTarget(256, 256);
+  const blurred = new WebGLRenderTarget(256, 256, { depthBuffer: false });
+  const camera = new OrthographicCamera();
+  camera.layers.set(groundLayer);
+  camera.rotation.x = Math.PI / 2;
+  const depth = new ShaderMaterial({
+    vertexShader: `void main() {
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }`,
+    fragmentShader: `void main() {
+      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0 - gl_FragCoord.z);
+    }`,
+  });
+  const plane = new PlaneGeometry(1, 1).rotateX(Math.PI / 2);
+  const horizontal = blurMaterial(HorizontalBlurShader);
+  const vertical = blurMaterial(VerticalBlurShader);
+  const blurPlane = new Mesh(plane, horizontal);
+  blurPlane.layers.set(groundLayer);
+  return {
+    target,
+    blurred,
+    camera,
+    depth,
+    plane,
+    horizontal,
+    vertical,
+    blurPlane,
+    dispose() {
+      for (const resource of [target, blurred, depth, plane, horizontal, vertical])
         resource.dispose();
     },
-    [kit],
-  );
-  // Drawn once after each render, which happens whenever the parts change.
-  useLayoutEffect(() => {
-    pending.current = true;
-    invalidate();
-  });
-  const blurPass = (amount: number) => {
-    const { blurPlane, horizontal, vertical } = kit;
-    horizontal.uniforms.tDiffuse.value = kit.target.texture;
-    horizontal.uniforms.h.value = amount / 256;
-    blurPlane.material = horizontal;
-    gl.setRenderTarget(kit.blurred);
-    gl.render(blurPlane, camera.current!);
-    vertical.uniforms.tDiffuse.value = kit.blurred.texture;
-    vertical.uniforms.v.value = amount / 256;
-    blurPlane.material = vertical;
-    gl.setRenderTarget(kit.target);
-    gl.render(blurPlane, camera.current!);
   };
-  useFrame(() => {
-    if (!pending.current || !camera.current || !group.current) return;
-    pending.current = false;
+}
+
+// Keep the sample's softness at any scene scale. The textures themselves never resize.
+const groundReference = 80;
+function GroundShadow({ casters }: { casters: ShadowCasters }) {
+  const surface = useRef<Mesh>(null);
+  const kit = useMemo(groundResources, []);
+  useEffect(() => () => kit.dispose(), [kit]);
+  useFrame(({ gl, scene }) => {
+    const mesh = surface.current!;
+    mesh.visible = !casters.empty;
+    if (!mesh.visible || !casters.changed) return;
+    const { center, radius } = casters.frame;
+    const step = 2 ** Math.round(Math.log2(radius / groundReference));
+    const size = 300 * step;
+    const cell = size / 256;
+    mesh.position.set(
+      Math.round(center.x / cell) * cell,
+      -0.1 * Math.min(step, 1),
+      Math.round(center.z / cell) * cell,
+    );
+    mesh.scale.setScalar(size);
+    const { camera, target, blurred, blurPlane, horizontal, vertical } = kit;
+    camera.position.copy(mesh.position);
+    camera.left = camera.bottom = -size / 2;
+    camera.right = camera.top = size / 2;
+    camera.near = 0;
+    camera.far = 160 * step;
+    camera.updateProjectionMatrix();
+
     const background = scene.background,
       override = scene.overrideMaterial;
-    group.current.visible = false;
-    scene.background = null;
-    scene.overrideMaterial = kit.depth;
-    gl.setRenderTarget(kit.target);
-    gl.render(scene, camera.current);
-    // The blur passes draw a plane filling the shadow camera's view, so it goes where the camera is.
-    kit.blurPlane.position.set(x, y + far / 2, z);
-    blurPass(blur);
-    blurPass(blur * 0.4);
-    gl.setRenderTarget(null);
-    group.current.visible = true;
-    scene.overrideMaterial = override;
-    scene.background = background;
+    const previous = gl.getRenderTarget();
+    const face = gl.getActiveCubeFace(),
+      level = gl.getActiveMipmapLevel();
+    try {
+      scene.background = null;
+      scene.overrideMaterial = kit.depth;
+      gl.setRenderTarget(target);
+      gl.render(scene, camera);
+      blurPlane.position.copy(mesh.position);
+      blurPlane.position.y += camera.far / 2;
+      blurPlane.scale.setScalar(size);
+      horizontal.uniforms.tDiffuse.value = target.texture;
+      vertical.uniforms.tDiffuse.value = blurred.texture;
+      for (const amount of [2.5, 1]) {
+        horizontal.uniforms.h.value = vertical.uniforms.v.value = amount / 256;
+        blurPlane.material = horizontal;
+        gl.setRenderTarget(blurred);
+        gl.render(blurPlane, camera);
+        blurPlane.material = vertical;
+        gl.setRenderTarget(target);
+        gl.render(blurPlane, camera);
+      }
+    } finally {
+      gl.setRenderTarget(previous, face, level);
+      scene.overrideMaterial = override;
+      scene.background = background;
+    }
   });
   return (
-    <group ref={group} position={[x, y, z]} rotation-x={Math.PI / 2}>
-      <mesh geometry={kit.plane} scale={[1, -1, 1]} rotation={[-Math.PI / 2, 0, 0]}>
-        <meshBasicMaterial
-          transparent
-          map={kit.target.texture}
-          opacity={opacity}
-          depthWrite={false}
-        />
-      </mesh>
-      <orthographicCamera ref={camera} args={[-size / 2, size / 2, size / 2, -size / 2, 0, far]} />
-    </group>
+    <mesh ref={surface} geometry={kit.plane} name="ground-shadow">
+      <meshBasicMaterial
+        side={BackSide}
+        transparent
+        toneMapped={false}
+        map={kit.target.texture}
+        opacity={0.48}
+        depthWrite={false}
+      />
+    </mesh>
   );
 }
 
-// Ground shadows keep their look on scenes near the sample's size (radius 76 mm) and step by
-// powers of two for much larger or smaller ones, so ordinary edits never resize them.
-const groundReference = 80;
-
-function GroundShadow({ frame }: { frame: SceneFrame }) {
-  const step = 2 ** Math.round(Math.log2(frame.radius / groundReference));
-  const size = 300 * step,
-    cell = size / 4;
-  return (
-    <ContactShadow
-      position={[
-        Math.round(frame.center.x / cell) * cell,
-        // Just under the grid, or just under the parts of a tiny scene.
-        -0.1 * Math.min(step, 1),
-        Math.round(frame.center.z / cell) * cell,
-      ]}
-      size={size}
-      far={160 * step}
-      opacity={0.48}
-      blur={2.5}
-    />
-  );
-}
-
-/**
- * The scene's own lighting, or the user's default. Ground shadows render once each time
- * this re-renders with the scene, and not when only the lights change.
- */
-export function SceneLighting() {
-  const shadows = useEditor((s) => sceneLighting(s).shadows);
-  const moving = useDisplayPerformance((s) => s.moving);
+/** World shadows follow the casting parts, independently of camera motion and UI renders. */
+export const SceneLighting = memo(function SceneLighting() {
   const headset = useXR((s) => !!s.session);
-  const sparse = useEditor(
-    (s) =>
-      s.scene.parts.reduce(
-        (total, part) => total + (part.visible ? triangleCount(part.geometry) : 0),
-        0,
-      ) <= headsetShadowTriangles,
-  );
-  const frame = useSceneFrame();
-  const drawShadows = shadows && (sparse || (!headset && !moving));
+  const shadows = useEditor((s) => {
+    if (!sceneLighting(s).shadows) return false;
+    if (!headset) return true;
+    let count = 0;
+    for (const part of s.scene.parts) {
+      if (part.visible) count += triangleCount(part.geometry);
+      if (count > headsetShadowTriangles) return false;
+    }
+    return true;
+  });
+  const casters = useMemo(() => (shadows ? new ShadowCasters() : undefined), [shadows, headset]);
+  const canvas = useThree((s) => s.gl.domElement);
+  const invalidate = useThree((s) => s.invalidate);
+  useLayoutEffect(() => {
+    const restore = () => {
+      casters?.reset();
+      invalidate();
+    };
+    canvas.addEventListener('webglcontextrestored', restore);
+    return () => canvas.removeEventListener('webglcontextrestored', restore);
+  }, [canvas, casters, invalidate]);
+  // After the headset places held parts, before the lights and the ground camera.
+  useFrame(() => casters?.update(partMeshes.values()), -1);
   return (
     <>
-      <Lights frame={frame} shadows={drawShadows} />
-      {/* The ground shadow is drawn to a texture with its own camera, which a headset replaces. */}
-      {drawShadows && !headset ? <GroundShadow frame={frame} /> : null}
+      <Lights casters={casters} />
+      {casters && !headset ? <GroundShadow casters={casters} /> : null}
     </>
   );
-}
+});

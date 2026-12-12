@@ -115,6 +115,7 @@ import { LightingPanel } from './LightingPanel';
 import { HeadsetButton, HeadsetView } from './Headset';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
+import { casterLayers, viewLayers } from './shadow-casters';
 
 class ViewportBoundary extends Component<{ children: ReactNode }, { error: string | null }> {
   state = { error: null as string | null };
@@ -176,6 +177,7 @@ const PartMesh = memo(function PartMesh({
   const inspecting = inspection.enabled && !focused;
   const partColors = useEditor((s) => s.view.partColors);
   const paint = shownColor(part, partColors, distinct);
+  const casts = !nearby && !ghost && (!inspecting || inspection.context);
   const vertexColors = !inspecting && !ghost && paint.vertexColors;
   const tool = useEditor((s) => s.tool),
     wireframe = useEditor((s) => s.view.wireframe),
@@ -354,7 +356,8 @@ const PartMesh = memo(function PartMesh({
           raycast={shown && !ghost ? raycast : noRaycast}
           dispose={null}
           // The shadow pass would draw the whole part, including what is cut away.
-          castShadow={!nearby && !ghost}
+          castShadow={casts}
+          layers={casts ? casterLayers : viewLayers}
           receiveShadow={!ghost}
           onContextMenu={(event) => {
             event.nativeEvent.preventDefault();
@@ -1356,7 +1359,7 @@ export function Viewport() {
       <ViewportBoundary>
         <Suspense fallback={<div className="viewport-loading">Preparing the workbench…</div>}>
           <Canvas
-            shadows
+            shadows="percentage"
             dpr={[1, 2]}
             frameloop="demand"
             gl={{ antialias: true, preserveDrawingBuffer: true }}
