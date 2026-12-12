@@ -130,6 +130,34 @@ test('an automatic detail swap reuses full shadows until an edit needs the proxy
   });
 });
 
+test('dense brush edits keep direct shadows live and finish the ground on the next frame', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'dense');
+  const result = await bench.evaluate(({ part, root }) => {
+    const position = part('scan').geometry.getAttribute('position');
+    const base = part('base');
+    let maps = 0,
+      ground = 0;
+    base.onBeforeShadow = () => maps++;
+    base.onBeforeRender = (_, __, camera) => {
+      if (camera !== root.camera) ground++;
+    };
+    const start = root.clock.elapsedTime;
+    for (let i = 1; i <= 12; i++) {
+      position.setX(0, i / 20);
+      position.needsUpdate = true;
+      root.advance(start + i / 120);
+    }
+    const during = [ground, maps];
+    root.advance(start + 13 / 120);
+    const finished = [ground, maps];
+    root.advance(start + 14 / 120);
+    return { during, finished, idle: [ground, maps] };
+  });
+  expect(result).toEqual({ during: [2, 12], finished: [3, 12], idle: [3, 12] });
+});
+
 test('WebGL context restoration redraws both shadow maps once', async ({ page }) => {
   const bench = await lightingScene(page, 'sample');
   const result = await bench.evaluate(async ({ root, part, draw, pixels, gl }) => {

@@ -92,10 +92,13 @@ export class ShadowCasters {
   readonly center = new Vector3();
   radius = 1;
   changed = true;
+  deforming = false;
+  triangles = 0;
 
   update(meshes: Iterable<Mesh>) {
     let length = 0;
     let changed = this.invalidated;
+    let deformed = false;
     this.invalidated = false;
     this.usingProxy = this.proxyChanged = false;
     for (const mesh of meshes) {
@@ -116,7 +119,6 @@ export class ShadowCasters {
         !before ||
         before.mesh !== mesh ||
         before.position !== position ||
-        before.version !== version ||
         before.index !== index ||
         before.indexVersion !== index?.version ||
         before.start !== drawRange.start ||
@@ -136,15 +138,22 @@ export class ShadowCasters {
           count: drawRange.count,
           wireframe,
         };
+      } else if (before.version !== version) {
+        before.version = version;
+        deformed = true;
       }
       this.previous[length].proxy = proxy;
       length++;
     }
-    this.changed = changed || length !== this.previous.length;
+    changed ||= length !== this.previous.length;
+    this.deforming = deformed && !changed && !this.proxyChanged;
+    this.changed = changed || deformed;
     if (!this.changed) return;
     this.previous.length = length;
     this.bounds.makeEmpty();
-    for (const { mesh, matrix } of this.previous) {
+    this.triangles = 0;
+    for (const { mesh, matrix, index, position } of this.previous) {
+      this.triangles += (index?.count ?? position.count) / 3;
       const geometry = motionSources.get(mesh) ?? mesh.geometry;
       if (!geometry.boundingBox) geometry.computeBoundingBox();
       this.bounds.union(this.box.copy(geometry.boundingBox!).applyMatrix4(matrix));

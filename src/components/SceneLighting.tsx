@@ -46,7 +46,7 @@ const shadowBias = -0.00066;
 
 // A headset draws the scene twice each frame and has a phone's graphics, so past this many
 // triangles it goes without the extra pass that shadows need.
-const headsetShadowTriangles = 300_000;
+const denseTriangles = 300_000;
 
 const scratch = new Vector3();
 const turned = new Quaternion();
@@ -217,6 +217,8 @@ function groundResources(plane: PlaneGeometry) {
     depth,
     blur,
     blurPlane,
+    lastDeformation: -Infinity,
+    pending: false,
     dispose() {
       for (const resource of [target, blurred, depth, blur]) resource.dispose();
     },
@@ -241,12 +243,24 @@ function GroundShadow({ casters }: { casters: ShadowCasters }) {
       kit.dispose();
     };
   }, [casters]);
-  useFrame(({ gl, scene }) => {
+  useFrame(({ gl, scene, clock, invalidate }) => {
     const kit = resources.current;
     if (!kit) return;
     const mesh = surface.current!;
     mesh.visible = !casters.empty;
-    if (!mesh.visible || !casters.beginRender(mesh)) return;
+    if (!mesh.visible) return;
+    // A dense brush stroke changes vertices every frame. Keep direct shadows live
+    // and reuse the soft floor image for up to 50 ms. Always draw the final shape
+    // on the first quiet frame, including when rendering on demand.
+    const deforming = casters.deforming && casters.triangles > denseTriangles;
+    if (deforming && clock.elapsedTime - kit.lastDeformation < 0.05) {
+      kit.pending = true;
+      invalidate();
+      return;
+    }
+    kit.lastDeformation = deforming ? clock.elapsedTime : -Infinity;
+    if (!casters.beginRender(mesh, kit.pending)) return;
+    kit.pending = false;
     const { center, radius } = casters;
     const step = radius / groundReference;
     const size = 300 * step;
@@ -319,7 +333,7 @@ export const SceneLighting = memo(function SceneLighting() {
     let count = 0;
     for (const part of s.scene.parts) {
       if (part.visible) count += triangleCount(part.geometry);
-      if (count > headsetShadowTriangles) return false;
+      if (count > denseTriangles) return false;
     }
     return true;
   });
