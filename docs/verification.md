@@ -195,6 +195,8 @@ closing the panel removes the handles.
 `tests/e2e/lighting.spec.ts` checks rendered pixels and actual shadow draws in Chrome.
 It covers motion and rest, Automatic detail, pan, zoom, the grid crossing the floor, view
 cube turns, lighting edits, part movement, brush strokes and WebGL context restoration.
+All 13 checks passed in production builds in Chrome and Playwright WebKit. They also
+passed with Chrome's SwiftShader software renderer against the development server.
 `tests/e2e/headset.spec.ts` checks camera lights against an emulated headset pose.
 
 Run `npm run test:e2e:lighting` for timings. To measure another revision with the same harness,
@@ -236,6 +238,13 @@ The fixed-detail camera path keeps shadows enabled in both builds by disabling c
 events. The Automatic test enters motion and draws a proxy of about 50,000 triangles.
 The old renderer switched off shadows during this test. The new renderer keeps the
 full-detail maps and draws the proxy with them.
+
+A separate check switched between full and Automatic detail on the 459,532-triangle
+scene at eight headings and three elevations (8°, 30° and 60°). At each angle the
+camera stayed fixed while the mesh changed. The median number of pixels whose green
+channel changed by more than 10 out of 255 dropped from about 179,000 to 392. The new
+renderer redrew no maps during these swaps. Returning to full detail restored every
+green-channel value in all 24 views.
 
 Brush tests update 625 vertices per frame on 459,532 triangles and 2,401 vertices on
 1,997,512 triangles. They include mesh uploads and rendering, excluding the brush solver.
