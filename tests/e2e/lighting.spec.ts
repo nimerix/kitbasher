@@ -131,6 +131,45 @@ test('an automatic detail swap reuses full shadows until an edit needs the proxy
   });
 });
 
+test('camera lights track every step of a view cube turn', async ({ page }) => {
+  const bench = await lightingScene(page, 'sample');
+  await bench.evaluate(async ({ editor, lighting, commit }) => {
+    editor().setLighting({
+      ...lighting,
+      lights: lighting.lights.map((light) =>
+        light.id === 'key'
+          ? { ...light, camera: true }
+          : light.id === 'rim'
+            ? { ...light, camera: true, kind: 'point', range: 120 }
+            : light,
+      ),
+    });
+    await commit();
+  });
+  const box = (await page.locator('canvas').first().boundingBox())!;
+  await page.mouse.click(box.x + box.width - 62, box.y + 66);
+  const result = await bench.evaluate(({ lighting, root, lights }) => {
+    const camera = root.camera;
+    const before = camera.quaternion.clone();
+    const key = lights[0];
+    const point = root.scene.getObjectByProperty('type', 'PointLight')!;
+    const expected = key.position.clone();
+    const start = root.clock.elapsedTime;
+    let error = 0;
+    for (let i = 1; i <= 30; i++) {
+      root.advance(start + i / 60);
+      expected.fromArray(lighting.lights[0].position).transformDirection(camera.matrixWorld);
+      error = Math.max(error, expected.distanceTo(key.position));
+      expected.fromArray(lighting.lights[1].position).applyMatrix4(camera.matrixWorld);
+      error = Math.max(error, expected.distanceTo(point.position));
+    }
+    return { turn: before.angleTo(camera.quaternion), error, released: key.shadow.map === null };
+  });
+  expect(result.turn).toBeGreaterThan(0.05);
+  expect(result.error).toBeLessThan(1e-6);
+  expect(result.released).toBe(true);
+});
+
 test('moving the whole assembly carries the shadows with it', async ({ page }) => {
   const bench = await lightingScene(page, 'sample');
   const result = await bench.evaluate(async ({ root, editor, part, lights, draw, commit }) => {

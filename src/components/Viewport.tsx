@@ -1187,7 +1187,6 @@ function Scene({
         far={50000}
       />
       <CameraRig />
-      <SceneLighting />
       {parts.map((part) => {
         const alignmentDisplay = alignmentPartDisplay(tool, operation, part.id);
         const outside = !!isolated && !isolated.includes(part.id);
@@ -1290,6 +1289,8 @@ function Scene({
           </GizmoHelper>
         </>
       )}
+      {/* Follow-camera lights must see the current step of a view cube turn. */}
+      <SceneLighting />
     </>
   );
 }

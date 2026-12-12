@@ -1,7 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { fileURLToPath } from 'node:url';
 import { BoxGeometry, Quaternion, SphereGeometry, Vector3 } from 'three';
+import type { PointLight } from 'three';
+import type { RootState } from '@react-three/fiber';
 import { serializeGeometry } from '../../src/core/geometry';
+import { presetLighting } from '../../src/core/lighting';
 
 // Meta's WebXR emulator stands in for the headset, its controllers, and its hands.
 const emulator = fileURLToPath(
@@ -304,6 +307,57 @@ test('sets the model within reach and returns the desktop view on leaving', asyn
   await expect(page.locator('.headset-button')).toHaveText('Headset');
   await expect.poll(() => desktopView(page)).toEqual(before);
   expect(errors).toEqual([]);
+});
+
+test('head motion keeps camera lights aligned without redrawing the world shadow', async ({
+  page,
+}) => {
+  const lighting = presetLighting('headlight');
+  const head = lighting.lights[0];
+  lighting.lights.push({ ...head, kind: 'point', id: 'lamp', range: 90, position: [12, 15, -30] });
+  await setup(page, { ...fixture, lighting });
+  await enter(page);
+  await frames(page);
+  const result = await page.evaluate(async ({ lights }) => {
+    const device = (window as any).xrDevice;
+    const urls = performance.getEntriesByType('resource').map((entry) => entry.name);
+    const { _roots } = await import(urls.find((url) => url.includes('/@react-three_fiber.js'))!);
+    const { scene, gl }: RootState = _roots.get(document.querySelector('canvas')).store.getState();
+    const view = gl.xr.getCamera();
+    const headlight = scene
+      .getObjectsByProperty('type', 'DirectionalLight')
+      .find((o) => !o.castShadow)!;
+    const lamp = scene.getObjectByProperty('type', 'PointLight') as PointLight;
+    const start = headlight.position.clone();
+    let maps = 0,
+      error = 0;
+    scene.getObjectByName('part:block')!.onBeforeShadow = () => maps++;
+    for (let i = 1; i <= 12; i++) {
+      device.quaternion.set(0, Math.sin(i / 80), 0, Math.cos(i / 80));
+      device.position.x += 0.005;
+      await new Promise(requestAnimationFrame);
+      const eye = start.clone(),
+        scale = start.clone(),
+        turn = view.quaternion.clone();
+      view.matrixWorld.decompose(eye, turn, scale);
+      const direction = start
+        .clone()
+        .fromArray(lights[0].position)
+        .normalize()
+        .applyQuaternion(turn);
+      const position = start.clone().fromArray(lights[2].position).applyQuaternion(turn).add(eye);
+      error = Math.max(
+        error,
+        headlight.position.distanceTo(direction),
+        lamp.position.distanceTo(position),
+        Math.abs(lamp.distance * scale.x - lights[2].range),
+      );
+    }
+    return { maps, error, turned: start.distanceTo(headlight.position) };
+  }, lighting);
+  expect(result.turned).toBeGreaterThan(0.05);
+  expect(result.maps).toBe(0);
+  expect(result.error).toBeLessThan(1e-5);
 });
 
 test('cancels a warp and leaves the Warp tool when a session starts', async ({ page }) => {
