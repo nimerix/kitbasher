@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { PlaneGeometry } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { ExtendedTriangle } from 'three-mesh-bvh';
+import { cleanSurface } from '../../src/core/refine-clean';
+import { weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
+import { modelOf } from '../helpers/refine';
+
+function foldedPatch(extra?: PlaneGeometry) {
+  const geometry = new PlaneGeometry(12, 12, 12, 12);
+  const position = geometry.getAttribute('position');
+  position.setXYZ(84, 1.8, 0.1, 0.4);
+  position.setXYZ(85, 0.2, 0.1, 0.45);
+  return modelOf(extra ? mergeGeometries([geometry, extra]) : geometry);
+}
+
+const settings = {
+  smooth: 0,
+  sharpen: 0,
+  depth: 0,
+  square: 0,
+  size: null,
+  repairFolds: true,
+  triangles: null,
+};
+
+function crossings(mesh: RefineMesh) {
+  const faces = Array.from({ length: mesh.triangleCount }, (_, t) => {
+    const face = new ExtendedTriangle();
+    const vertices = ([0, 1, 2] as const).map((i) => weldedCorner(mesh, t, i));
+    [face.a, face.b, face.c].forEach((p, i) => p.fromArray(mesh.position, vertices[i] * 3));
+    return { face, vertices };
+  });
+  const pairs: number[][] = [];
+  for (const [i, a] of faces.entries())
+    for (let j = 0; j < i; j++) {
+      const b = faces[j];
+      if (!a.vertices.some((v) => b.vertices.includes(v)) && a.face.intersectsTriangle(b.face))
+        pairs.push([i, j]);
+    }
+  return pairs;
+}
+
+describe('local scan folds', () => {
+  it('untangles a folded patch without changing vertices away from its crossings', () => {
+    const { mesh, topology, step, noise } = foldedPatch();
+    const before = mesh.position.slice();
+    const pairs = crossings(mesh);
+    expect(pairs).toHaveLength(5);
+    const crossed = new Set(
+      pairs.flatMap((pair) =>
+        pair.flatMap((t) => [0, 1, 2].map((k) => mesh.weldOf[mesh.corners[3 * t + k]])),
+      ),
+    );
+    const result = cleanSurface(mesh, topology, noise, step, settings);
+    const position = mesh.position.slice();
+    result.moved.forEach((v, i) => {
+      expect(crossed.has(v)).toBe(true);
+      position.set(result.position.subarray(3 * i, 3 * i + 3), 3 * v);
+    });
+    expect(crossings({ ...mesh, position })).toHaveLength(0);
+    expect(result.repaired).toBe(5);
+    expect(result.triangles).toHaveLength(0);
+    expect(mesh.position).toEqual(before);
+  });
+  it('leaves an intersecting surface on a different sheet alone', () => {
+    const sheet = new PlaneGeometry(5, 5, 5, 5).rotateY(Math.PI / 2).translate(0.37, 0.2, 0);
+    const { mesh, topology, step, noise } = foldedPatch(sheet);
+    expect(crossings(mesh).length).toBeGreaterThan(5);
+    expect(cleanSurface(mesh, topology, noise, step, settings).moved).toHaveLength(0);
+  });
+  it('respects the paint boundary and protected creases', () => {
+    const { mesh, topology, step, noise } = foldedPatch();
+    const paint = Uint32Array.of(131, 132, 135, 154, 155, 158);
+    expect(
+      cleanSurface(mesh, topology, noise, step, { ...settings, triangles: paint }).moved,
+    ).toHaveLength(0);
+    const all = Uint32Array.from({ length: mesh.triangleCount }, (_, t) => t);
+    expect(
+      cleanSurface(mesh, topology, noise, step, { ...settings, triangles: all }).repaired,
+    ).toBe(5);
+    mesh.crease[mesh.weldOf[84]] = 1;
+    expect(cleanSurface(mesh, topology, noise, step, settings).moved).toHaveLength(0);
+  });
+});
