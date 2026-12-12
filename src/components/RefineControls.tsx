@@ -1245,7 +1245,7 @@ function CompareOriginal({ view }: { view: PanelView }) {
   return (
     <button
       type="button"
-      className="button secondary full-width refine-spaced refine-compare"
+      className="button secondary refine-compare"
       disabled={!view.edited && !view.draft}
       aria-pressed={view.comparing}
       onPointerDown={(event) => {
@@ -1320,79 +1320,81 @@ export function RefineControls() {
   const props: ModeProps = { view, targets, owned: ownedBy(target) };
   return (
     <div className="warp-controls refine-controls">
-      <Section title="Mode">
-        <p className="anchor-help">
-          Refining <strong>{part.name}</strong>.
-        </p>
-        {building ? (
-          <p className="warp-building" role="status">
-            <LoaderCircle size={13} className="spin" aria-hidden="true" />
-            Preparing the surface…
+      <div className="refine-options">
+        <Section title="Mode">
+          <p className="anchor-help">
+            Refining <strong>{part.name}</strong>.
           </p>
-        ) : (
-          <RadioGroup
-            label="Refine mode"
-            className="display-segmented refine-modes"
-            value={view.mode}
-            options={[
-              { id: 'edge', label: 'Edge' },
-              { id: 'region', label: 'Region' },
-              { id: 'brush', label: 'Brush' },
-              { id: 'detect', label: 'Detect' },
-              { id: 'clean', label: 'Clean' },
-            ]}
-            onChange={(mode) => editor().setRefineMode(mode)}
-          />
-        )}
-        {building ? null : <CompareOriginal view={view} />}
-      </Section>
-      {building ? null : (
-        <Section title={modeTitles[view.mode]}>
-          {/* Keyed by target, so an edit under way is dropped when the target changes. */}
-          {view.mode === 'edge' ? (
-            <EdgeControls key={target} {...props} />
-          ) : view.mode === 'region' ? (
-            <RegionControls key={target} {...props} />
-          ) : view.mode === 'brush' ? (
-            <BrushControls key={target} {...props} />
-          ) : view.mode === 'detect' ? (
-            <DetectControls key={target} {...props} />
+          {building ? (
+            <p className="warp-building" role="status">
+              <LoaderCircle size={13} className="spin" aria-hidden="true" />
+              Preparing the surface…
+            </p>
           ) : (
-            <CleanControls key={target} {...props} />
+            <RadioGroup
+              label="Refine mode"
+              className="display-segmented refine-modes"
+              value={view.mode}
+              options={[
+                { id: 'edge', label: 'Edge' },
+                { id: 'region', label: 'Region' },
+                { id: 'brush', label: 'Brush' },
+                { id: 'detect', label: 'Detect' },
+                { id: 'clean', label: 'Clean' },
+              ]}
+              onChange={(mode) => editor().setRefineMode(mode)}
+            />
           )}
         </Section>
-      )}
-      <p className="anchor-help refine-counts" role="status">
-        {view.comparing
-          ? 'Showing the original surface'
-          : view.mode === 'clean' && !view.features.length
-            ? view.edited
-              ? 'Apply saves the current surface to the part.'
-              : 'Clean surface previews the result before Apply.'
-            : counts}
-        {view.failure && <span className="refine-refusal">{view.failure}</span>}
-      </p>
-      {view.folds ? (
-        <p className="warp-warning" role="status">
-          <TriangleAlert size={13} aria-hidden="true" />
-          {foldWarning(view.folds)}
+        {building ? null : (
+          <Section title={modeTitles[view.mode]}>
+            {/* Keyed by target, so an edit under way is dropped when the target changes. */}
+            {view.mode === 'edge' ? (
+              <EdgeControls key={target} {...props} />
+            ) : view.mode === 'region' ? (
+              <RegionControls key={target} {...props} />
+            ) : view.mode === 'brush' ? (
+              <BrushControls key={target} {...props} />
+            ) : view.mode === 'detect' ? (
+              <DetectControls key={target} {...props} />
+            ) : (
+              <CleanControls key={target} {...props} />
+            )}
+          </Section>
+        )}
+        <p className="anchor-help refine-counts" role="status">
+          {view.comparing
+            ? 'Showing the original surface'
+            : view.mode === 'clean' && !view.features.length
+              ? view.edited
+                ? 'Apply saves the current surface to the part.'
+                : 'Clean surface previews the result before Apply.'
+              : counts}
+          {view.failure && <span className="refine-refusal">{view.failure}</span>}
         </p>
-      ) : null}
-      {view.skipped ? (
-        <p className="warp-warning" role="status">
-          <TriangleAlert size={13} aria-hidden="true" />
-          {skippedWarning(view.skipped)}
-        </p>
-      ) : null}
-      {view.features.map((feature) =>
-        feature.state === 'accepted' && feature.pieces && feature.pieces > 1 ? (
-          <p className="warp-warning" role="status" key={feature.id}>
+        {view.folds ? (
+          <p className="warp-warning" role="status">
             <TriangleAlert size={13} aria-hidden="true" />
-            {piecesWarning(feature.pieces)}
+            {foldWarning(view.folds)}
           </p>
-        ) : null,
-      )}
+        ) : null}
+        {view.skipped ? (
+          <p className="warp-warning" role="status">
+            <TriangleAlert size={13} aria-hidden="true" />
+            {skippedWarning(view.skipped)}
+          </p>
+        ) : null}
+        {view.features.map((feature) =>
+          feature.state === 'accepted' && feature.pieces && feature.pieces > 1 ? (
+            <p className="warp-warning" role="status" key={feature.id}>
+              <TriangleAlert size={13} aria-hidden="true" />
+              {piecesWarning(feature.pieces)}
+            </p>
+          ) : null,
+        )}
+      </div>
       <div className="warp-actions">
+        {building ? null : <CompareOriginal view={view} />}
         <button className="button secondary" onClick={cancel}>
           Cancel
         </button>

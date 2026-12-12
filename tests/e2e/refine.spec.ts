@@ -1739,6 +1739,7 @@ test('switches guide placement, finds one feature type and reviews individual pr
 });
 
 test('compares with the original and adjusts a clean without stacking passes', async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
   await openRefine(page, { scene: plateFixture, view: '7' });
   await page.getByRole('radio', { name: 'Clean', exact: true }).click();
   await expect(page.getByText(/Automatic size · [0-9.]+ mm/)).toBeVisible();
@@ -1750,6 +1751,10 @@ test('compares with the original and adjusts a clean without stacking passes', a
       return store.shownRefinePreview(r, r.partId) === r.source;
     });
   await expect(hold).toBeEnabled();
+  await expect(hold).toBeInViewport({ ratio: 1, timeout: 1500 });
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeInViewport({
+    ratio: 1,
+  });
   await hold.hover();
   await page.mouse.down();
   await expect.poll(original).toBe(true);
