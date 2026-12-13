@@ -1915,6 +1915,70 @@ test('compares with the original and adjusts a clean without stacking passes', a
   await expect.poll(() => steps(page)).toEqual({ undo: 2, redo: 0 });
 });
 
+test('previews scan reconstruction, updates the same pass and applies a painted fit', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await openRefine(page, { scene: plateFixture, view: '7' });
+  const original = await partMesh(page);
+  const choice = (name: string) => page.getByRole('radio', { name, exact: true });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const strength = page.getByRole('spinbutton', { name: 'Fit strength', exact: true });
+  const busy = () => inStore(page, (s) => s.refine!.clean.running);
+  const distance = () =>
+    inStore(page, (s) => {
+      const { model, start } = s.refine!;
+      const a = model!.mesh.position,
+        b = start!.mesh.position;
+      let total = 0;
+      for (let i = 0; i < a.length; i++) total += Math.abs(a[i] - b[i]);
+      return total;
+    });
+  await choice('Clean').click();
+  await choice('Reconstruct').click();
+  await expect(strength).toHaveValue('100');
+  const bridge = page.getByRole('switch', { name: 'Bridge seams' });
+  await expect(bridge).toBeChecked();
+  await button('Reconstruct surface').click();
+  await expect.poll(busy).toBe(false);
+  const full = await distance();
+  expect(full).toBeGreaterThan(0);
+  expect(await partMesh(page)).toEqual(original);
+  await expect(button('Hold for original')).toBeEnabled();
+  await expect(button('Apply')).toBeInViewport();
+  await strength.fill('50');
+  await strength.press('Enter');
+  await button('Update reconstruction').click();
+  await expect.poll(busy).toBe(false);
+  const half = await distance();
+  expect(half / full).toBeCloseTo(0.5, 1);
+  expect(await steps(page)).toEqual({ undo: 1, redo: 0 });
+  await undo(page);
+  await expect.poll(distance).toBe(0);
+  await bridge.click();
+  const detail = page.getByRole('spinbutton', { name: 'Fine detail', exact: true });
+  await detail.fill('30');
+  await detail.press('Enter');
+  await choice('Filters').click();
+  await expect(strength).toHaveCount(0);
+  await choice('Reconstruct').click();
+  await expect(strength).toHaveValue('50');
+  await expect(detail).toHaveValue('30');
+  await expect(bridge).not.toBeChecked();
+  await choice('Painted area').click();
+  await expect(button('Reconstruct surface')).toBeDisabled();
+  await brushRadius(page, 0.55);
+  await paintRivet(page);
+  await button('Reconstruct surface').click();
+  await expect.poll(busy).toBe(false);
+  const local = await distance();
+  expect(local).toBeGreaterThan(0);
+  expect(local).toBeLessThan(half * 0.2);
+  await button('Apply').click();
+  await expect.poll(async () => (await partMesh(page)).sum).not.toBe(original.sum);
+  expect((await partMesh(page)).count).toBe(original.count);
+});
+
 test('cleans the whole part, steps back, then cleans a painted area and applies', async ({
   page,
 }) => {
