@@ -184,6 +184,7 @@ export function cleanSurface(
       input.reconstruction,
       progress,
       check,
+      input.repairFolds,
     );
     result = { ...emptyResult(plan.size), held, creases };
     collectMoves(mesh, { ...mesh, position }, result);

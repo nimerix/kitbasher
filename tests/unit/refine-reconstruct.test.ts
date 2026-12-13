@@ -712,6 +712,41 @@ describe('Reconstruct', () => {
     expect(moved).toBeCloseTo(4.1 * step, 6);
   });
 
+  it('only straightens a backwards sliver with fold repair and three agreeing neighbours', () => {
+    function turn(repair: boolean, raised: number) {
+      const geometry = new BufferGeometry();
+      geometry.setAttribute(
+        'position',
+        new Float32BufferAttribute(
+          [-1, 0, 0, 1, 0, 0, 0, -0.002, 0.015, 0, -1, 0, 1, 1, raised, -1, 1, 0],
+          3,
+        ),
+      );
+      geometry.setIndex([0, 1, 2, 1, 0, 3, 2, 1, 4, 0, 2, 5]);
+      const { mesh, topology, step } = modelOf(geometry);
+      const scan = scanOf(mesh, topology, step, () => {});
+      const proposal = mesh.position.slice();
+      proposal.set([0, 0.35, 0], mesh.weldOf[2] * 3);
+      const { position } = safePositions(
+        scan,
+        proposal,
+        new Float32Array(6),
+        new Uint8Array(6).fill(1),
+        1,
+        () => {},
+        repair,
+      );
+      const before = new Float32Array(3),
+        after = new Float32Array(3);
+      triangleNormal(mesh, 0, before);
+      triangleNormal({ ...mesh, position }, 0, after);
+      return dot(before, 0, after, 0);
+    }
+    expect(turn(false, 0)).toBeGreaterThan(0);
+    expect(turn(true, 0)).toBeLessThan(0);
+    expect(turn(true, 0.8)).toBeGreaterThan(0);
+  });
+
   it('backs off a new crossing even when neither face has flipped', () => {
     const geometry = new BufferGeometry();
     geometry.setAttribute(

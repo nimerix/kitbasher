@@ -59,6 +59,55 @@ function holdFacets(
   }
 }
 
+/** On nearly collinear scan samples a tiny height error can tip one
+ * triangle backwards. Only in fold repair, accept a turn past its old
+ * normal if the face grows back into the same smooth sheet. Require
+ * three much larger, mutually aligned neighbours and check the actual
+ * new normals too. A border, a crease or a second folded face disqualifies it. */
+function straightenedSliver(
+  { mesh: { position: source }, index, opposite }: Scan,
+  i: number,
+  p: Float64Array,
+  area: Float64Array,
+  before: Float64Array,
+  after: Float64Array,
+  mobility: Float32Array,
+) {
+  const x = index[i] * 3,
+    y = index[i + 1] * 3,
+    z = index[i + 2] * 3;
+  const old = area[i / 3];
+  if (
+    !old ||
+    old >=
+      0.04 *
+        Math.max(
+          dist2(source, x, source, y),
+          dist2(source, y, source, z),
+          dist2(source, z, source, x),
+        )
+  )
+    return false;
+  const size = normal(p, index, i, after);
+  if (
+    size <= old ||
+    size <= 0.06 * Math.max(dist2(p, x, p, y), dist2(p, y, p, z), dist2(p, z, p, x))
+  )
+    return false;
+  const adjacent: number[] = [];
+  for (let e = i; e < i + 3; e++) {
+    const back = opposite[e];
+    if (!mobility[index[e]] || back < 0 || opposite[back] !== e) return false;
+    const j = back - (back % 3);
+    if (old >= 0.13 * area[j / 3] || dot(before, i, before, j) >= 0.14) return false;
+    if (adjacent.some((k) => dot(before, j, before, k) <= 0.96)) return false;
+    normal(p, index, j, after);
+    if (dot(after, j, after, i) < 0.96 || dot(before, j, after, i) < 0.92) return false;
+    adjacent.push(j);
+  }
+  return true;
+}
+
 /** Correct the few triangles pinched by a moving guide before blending any
  * neighbourhood back to the scan. Project the three corners along the gradient
  * of signed area. Free vertices can move more than the fitted edge itself. */
@@ -69,6 +118,7 @@ function redistribute(
   mobility: Float32Array,
   original: Float64Array,
   area: Float64Array,
+  repaired?: (i: number) => boolean,
 ) {
   const { index, check } = scan;
   const gradient = new Float64Array(9),
@@ -94,7 +144,7 @@ function redistribute(
         nz = original[i + 2];
       const current = nx * ax + ny * ay + nz * az;
       const minimum = Math.max(0.2 * area[i / 3], 0.28 * norm(ax, ay, az));
-      if (current >= minimum || !area[i / 3]) continue;
+      if (current >= minimum || !area[i / 3] || repaired?.(i)) continue;
       let total = 0;
       for (let a = 0; a < 3; a++) {
         const v = index[i + a],
@@ -196,6 +246,7 @@ export function safePositions(
   free: Uint8Array,
   strength: number,
   report: (fraction: number) => void,
+  repairFolds = false,
 ) {
   const {
     mesh: { position: source, weldedCount: n, triangleCount, clearance },
@@ -247,7 +298,10 @@ export function safePositions(
     for (let k = i; k < i + 3; k++) p[k] = source[k] + (proposal[k] - source[k]) * w;
   }
   check();
-  redistribute(scan, p, pin, mobility, before, area);
+  const repaired = repairFolds
+    ? (i: number) => straightenedSliver(scan, i, p, area, before, after, mobility)
+    : undefined;
+  redistribute(scan, p, pin, mobility, before, area, repaired);
   const active = new Uint8Array(triangleCount);
   const mark = (v: number) => {
     for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++) active[trianglesOf[j]] = 1;
@@ -277,7 +331,8 @@ export function safePositions(
         y = index[i + 1] * 3,
         z = index[i + 2] * 3;
       if (
-        !(dot(before, i, after, i) > 0.17 && length > area[i / 3] * 0.12) ||
+        (!(dot(before, i, after, i) > 0.17) && !repaired?.(i)) ||
+        !(length > area[i / 3] * 0.12) ||
         Math.min(dist2(p, x, p, y), dist2(p, y, p, z), dist2(p, z, p, x)) < clearance * clearance
       )
         flag(i / 3);

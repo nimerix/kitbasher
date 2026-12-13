@@ -50,6 +50,7 @@ export function reconstruct(
   settings: ReconstructionSettings,
   progress: (fraction: number) => void,
   check: () => void,
+  repairFolds = false,
 ) {
   const report = (fraction: number) => {
     progress(fraction);
@@ -108,8 +109,14 @@ export function reconstruct(
   finishFlares(result, flares, profiles);
   finishSeats(result, seats, profiles);
   report(0.82);
-  const guarded = safePositions(scan, result.mesh.position, profiles.pin, free, strength, (f) =>
-    report(0.82 + 0.18 * f),
+  const guarded = safePositions(
+    scan,
+    result.mesh.position,
+    profiles.pin,
+    free,
+    strength,
+    (f) => report(0.82 + 0.18 * f),
+    repairFolds,
   );
   report(1);
   return guarded;
