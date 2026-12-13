@@ -43,6 +43,8 @@ export interface CleanResult {
   creases: Uint32Array;
   /** Preview only. One fitted surface class per triangle, zero for unclassified. */
   fits?: Uint8Array;
+  /** Detached scan fragments. Only removed on an explicit request at Apply. */
+  specks?: { count: number; triangles: Uint32Array };
   /** The resolved feature size, mm. */
   size: number;
   /** Vertices kept in place because moving them would fold or collapse a triangle. */
@@ -184,7 +186,7 @@ export function cleanSurface(
     // triangle belongs to the protected area.
     if (blend && !input.reconstruction.strength)
       for (let v = 0; v < editable.length; v++) if (region[v]) editable[v] = 0;
-    const { position, held, creases, fits } = reconstruct(
+    const { position, held, creases, fits, specks } = reconstruct(
       mesh,
       topology,
       step,
@@ -194,8 +196,9 @@ export function cleanSurface(
       check,
       input.repairFolds,
       blend ? free : undefined,
+      input.triangles === null,
     );
-    result = { ...emptyResult(plan.size), held, creases, fits };
+    result = { ...emptyResult(plan.size), held, creases, fits, specks };
     collectMoves(mesh, { ...mesh, position }, result);
   } else {
     result = plan.square

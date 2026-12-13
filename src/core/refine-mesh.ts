@@ -538,15 +538,47 @@ function unchanged(mesh: RefineMesh) {
   return true;
 }
 
+/** Compact a newly written geometry after omitting whole disconnected
+ * components. None of the surviving normal fans share vertices with them.
+ * Drop unused positions too, so a speck can't affect bounds or export. */
+function omitDetached(result: BufferGeometry, omit: Uint32Array) {
+  const count = result.getAttribute('position').count;
+  const index = result.index?.array;
+  const slots = new Uint32Array(count).fill(unused);
+  let next = 0,
+    corner = 0,
+    vertices = 0;
+  const length = index?.length ?? count;
+  for (let c = 0; c < length; c += 3) {
+    if (omit[next] === c / 3) {
+      next++;
+      continue;
+    }
+    for (let k = c; k < c + 3; k++) {
+      const v = index ? index[k] : k;
+      if (slots[v] === unused) slots[v] = vertices++;
+      if (index) index[corner++] = slots[v];
+    }
+  }
+  if (index) result.setIndex(new BufferAttribute(index.slice(0, corner), 1));
+  for (const [name, attribute] of Object.entries(result.attributes)) {
+    const { target, copy } = vertexOutput(attribute, vertices, false);
+    for (let v = 0; v < count; v++) if (slots[v] !== unused) copy(v, slots[v]);
+    result.setAttribute(name, target);
+  }
+}
+
 /**
  * `topology`, when given, is the one `buildTopology` made for `mesh`'s weld map and corners, whose
  * triangle lists are then read instead of built again.
+ * `omit` is an optional sorted list of detached triangles, used only at Apply.
  */
 export function writeRefinedGeometry(
   source: BufferGeometry,
   matrixWorld: Matrix4,
   mesh: RefineMesh,
   topology?: Pick<RefineTopology, 'triangleStart' | 'trianglesOf'>,
+  omit?: Uint32Array,
 ): BufferGeometry {
   const sourcePosition = source.getAttribute('position');
   const sourceNormal = source.getAttribute('normal');
@@ -558,6 +590,7 @@ export function writeRefinedGeometry(
   const index: Uint32Array | null = mesh.indexed ? corners.slice(0, cornerCount) : null;
   const finish = () => {
     if (index) result.setIndex(new BufferAttribute(index, 1));
+    if (omit?.length) omitDetached(result, omit);
     result.computeBoundingBox();
     result.computeBoundingSphere();
     return result;

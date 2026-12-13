@@ -737,7 +737,7 @@ interface EditorState {
   /** Ends the session without changing the part. It leaves the tool as it is. */
   cancelRefine: (notice?: string) => void;
   /** Writes the working surface to the part as one undo step, then starts again on the result. */
-  applyRefine: () => boolean;
+  applyRefine: (omit?: CleanResult['specks']) => boolean;
   undoRefine: () => void;
   redoRefine: () => void;
   setRefineMode: (mode: RefineMode) => void;
@@ -3768,12 +3768,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ refine: null });
     if (notice) get().notify(notice, 'info');
   },
-  applyRefine: () => {
+  applyRefine: (omit) => {
     const state = get(),
       refine = state.refine;
     if (
       !refine?.model ||
       refine.stage !== 'ready' ||
+      (omit && omit !== reconstructionSpecks(refine.model)) ||
       !refineEdited(refine) ||
       refine.comparing ||
       refine.surface.running ||
@@ -3794,9 +3795,16 @@ export const useEditor = create<EditorState>((set, get) => ({
     // A stroke under way was never accepted: it is dropped, not applied.
     releaseRefineState();
     const { mesh, topology } = refine.model;
-    const geometry = writeRefinedGeometry(refine.source, partMatrix(part), mesh, topology);
+    const geometry = writeRefinedGeometry(
+      refine.source,
+      partMatrix(part),
+      mesh,
+      topology,
+      omit?.triangles,
+    );
     // Without a cut, triangle t is still the source's, so its tree only needs new bounds.
-    if (mesh.corners === refine.start?.mesh.corners) refitWarpTree(refine.source, geometry);
+    if (!omit && mesh.corners === refine.start?.mesh.corners)
+      refitWarpTree(refine.source, geometry);
     const refined: Part = { ...part, geometry, source: `Refine · ${part.source}` };
     const { mode, edge, region, brush, detect, clean } = refine;
     const next: RefineSession = {
@@ -4900,6 +4908,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         folds,
         skipped,
         fits: result.fits,
+        specks: result.specks,
         reconstruction: settings.reconstruction ? new WeakSet([model]) : undefined,
       });
       // A brush stroke made on the result is its own undo step. Keep it
@@ -6778,12 +6787,14 @@ const cleanRecords = new WeakMap<
   Pick<RefineSession, 'features' | 'triangles' | 'seams' | 'folds' | 'skipped'> &
     Pick<RefineSession['clean'], 'where'> & {
       fits?: Uint8Array;
+      specks?: CleanResult['specks'];
       reconstruction?: WeakSet<RefineModel>;
     }
 >();
 
 /** The labels belong to this exact preview, including after undo. */
 export const reconstructionFits = (model: RefineModel) => cleanRecords.get(model)?.fits;
+export const reconstructionSpecks = (model: RefineModel) => cleanRecords.get(model)?.specks;
 
 /** Reconstruction preserves triangle identities. The current paint can
  * therefore be replayed on the input even after painting on the preview.

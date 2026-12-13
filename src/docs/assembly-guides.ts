@@ -802,6 +802,10 @@ export const assemblyGuides: DocArticle[] = [
               'Repair folds',
               'Try this for tiny folded triangles or local crossings. Inspect thin walls afterward. It leaves separate pieces and open gaps alone.',
             ],
+            [
+              'Remove specks on apply',
+              'After a whole-part fit, this appears if the scan contains tiny detached fragments. Check the count and turn it on to drop them when you apply this preview. Leave it off to keep every triangle.',
+            ],
           ],
         },
         note: {

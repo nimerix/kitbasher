@@ -45,10 +45,16 @@ on connected triangles across the full part, even for a painted repair.
   [Limit displacement](../src/core/reconstruct/guard.ts) after blending the
   selected strengths. Reduce movement near thin or crossed triangles.
 
-The fit changes vertex coordinates while keeping triangle identities. It does
-not fill holes, remove detached shells or determine dimensions that the scan
-lost. **Repair folds** separately allows a local correction where a triangle
-already folds back over its neighbors. Check mating clearances before printing.
+The fit changes vertex coordinates while keeping triangle identities.
+**Repair folds** allows a local correction where a triangle already folds
+back over its neighbors. The tool cannot fill holes or determine dimensions
+that the scan lost. Check mating clearances before printing.
+
+After a whole-part fit, **Remove specks on apply** appears if the scan
+contains tiny detached fragments. Each has fewer than 24 welded vertices,
+at most 32 triangles and a diameter within two median edge lengths, capped
+at 0.15 mm. The option starts off. Turning it on removes those fragments
+only when applying this preview. A new fit requires a new choice.
 
 ### Checking the result
 

@@ -1,4 +1,5 @@
-import { BufferAttribute, BufferGeometry } from 'three';
+import { BoxGeometry, BufferAttribute, BufferGeometry } from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Vec3 } from '../../src/core/types';
 
 export interface SoftOptions {
@@ -623,6 +624,23 @@ export function rippledSphere(radius: number, options?: SoftOptions) {
     return { point: normal.map((v) => v * radius) as Vec3, normal };
   });
   return surface.geometry();
+}
+
+/** Two fragments on either side of the main surface in triangle order,
+ * plus a low-poly solid too large to be a speck. */
+export function speckledSphere(indexed = false) {
+  const box = (side: number, x: number) =>
+    new BoxGeometry(side, side, side).deleteAttribute('uv').translate(x, 0, 0);
+  const pair = new BufferGeometry();
+  pair.setAttribute(
+    'position',
+    new BufferAttribute(new Float32Array([4, 0, 0, 4, 0, 0, 4, 0, 0]), 3),
+  );
+  pair.setIndex([0, 1, 2, 0, 2, 1]);
+  pair.computeVertexNormals();
+  const sphere = rippledSphere(1.2, { step: 0.095, indexed: true });
+  const geometry = mergeGeometries([pair, sphere, box(0.055, 3), box(0.3, 1.65)]);
+  return indexed ? geometry : geometry.toNonIndexed();
 }
 
 /** Quarter torus in the XZ plane about the origin, with flat end caps. */
