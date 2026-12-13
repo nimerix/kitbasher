@@ -20,32 +20,13 @@ function radiusAt(p: Float64Array, i: number, centre: Vec3, axis: Vec3) {
   return Math.sqrt(Math.max(0, dist2(p, i, centre, 0) - z * z));
 }
 
-/** Order the supporting samples around the circle. The largest interval with
- * no samples is outside the flange. Trace the rest on actual edges, giving
- * lower cost to points near the bisector of the bent scan. This crosses a
- * seam without jumping between sheets or following a spur down into a fold. */
-export function traceArc(
-  scan: Scan,
-  profile: Circle,
-  axis: Vec3,
-  sign: number,
-  wall: number,
-  support: number[],
-) {
-  const {
-    mesh: { position: p },
-    step: h,
-    topology: { neighbourStart: start, neighbours: nb },
-  } = scan;
-  const { centre, radius, u, v } = profile;
+const full = 2 * Math.PI;
+
+/** The largest empty angular interval is outside the flange. */
+function angularSpan(p: Float64Array, { centre, u, v }: Circle, support: number[]) {
   const angle = (i: number) =>
     Math.atan2(along(p, i, centre, 0, u, 0), along(p, i, centre, 0, v, 0));
-  const samples = support
-    .filter((w) => dist(onCircle(profile, at(p, 3 * w)), 0, p, w * 3) < h * 3.8)
-    .map((w) => ({ v: w, a: angle(3 * w) }))
-    .sort((a, b) => a.a - b.a);
-  if (samples.length < 15) return null;
-  const full = 2 * Math.PI;
+  const samples = support.map((w) => ({ v: w, a: angle(3 * w) })).sort((a, b) => a.a - b.a);
   let left = 0,
     largest = full + samples[0].a - samples[samples.length - 1].a;
   for (let j = 1; j < samples.length; j++) {
@@ -59,6 +40,42 @@ export function traceArc(
     begin = samples[left].a,
     first = samples[left].v,
     last = samples[(left + samples.length - 1) % samples.length].v;
+  return { first, last, angle, begin, span, largest };
+}
+
+/** The strip search can run past the tips onto a cable roughly in the
+ * lip's plane. Only project the sector spanned by the recovered edges,
+ * fading over four samples beyond their ends. */
+export function rimSector(p: Float64Array, circle: Circle, edges: number[], h: number) {
+  const { angle, begin, span } = angularSpan(p, circle, edges);
+  return (w: number) => {
+    const t = (angle(3 * w) - begin + full) % full;
+    return ease(1 - (Math.min(full - t, t - span) * circle.radius) / (4 * h));
+  };
+}
+
+/** Trace the span on actual edges, giving lower cost to points near the
+ * bisector of the bent scan. This crosses a seam without jumping
+ * between sheets or following a spur down into a fold. */
+export function traceArc(
+  scan: Scan,
+  profile: Circle,
+  axis: Vec3,
+  sign: number,
+  wall: number,
+  support: number[],
+) {
+  const {
+    mesh: { position: p },
+    step: h,
+    topology: { neighbourStart: start, neighbours: nb },
+  } = scan;
+  const { centre, radius } = profile;
+  const samples = support.filter(
+    (w) => dist(onCircle(profile, at(p, 3 * w)), 0, p, w * 3) < h * 3.8,
+  );
+  if (samples.length < 15) return null;
+  const { first, last, angle, begin, span, largest } = angularSpan(p, profile, samples);
   if (span < 0.6 || first === last) return null;
   const step = h / radius,
     eps = Math.min(largest * 0.35, 2 * step),
@@ -380,10 +397,11 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
       second = reachableArc(p, h, b, second);
       const boundary = new Set(a);
       if (b.some((v) => boundary.has(v))) continue;
+      const extent = rimSector(p, fit, [...a, ...b], h);
       for (const w of near) {
         const i = 3 * w,
           z = along(p, i, centre, 0, axis, 0);
-        if (Math.abs(z) >= 3.8 * h) continue;
+        if (Math.abs(z) >= 3.8 * h || !extent(w)) continue;
         if (
           Math.abs(radiusAt(p, i, centre, axis) - radius) < 2.8 * h ||
           Math.abs(radiusAt(p, i, second.centre, axis) - second.radius) < 2.8 * h
@@ -408,6 +426,8 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
       for (const w of boundary) used[w] = 1;
       for (const w of near) {
         if (boundary.has(w)) continue;
+        const support = extent(w);
+        if (!support) continue;
         const i = 3 * w,
           z = along(p, i, centre, 0, axis, 0),
           alignment = sign * dot(ns, i, axis, 0);
@@ -420,7 +440,7 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
         )
           continue;
         used[w] = 1;
-        face.set(w, ease((alignment - 0.5) / 0.26));
+        face.set(w, support * ease((alignment - 0.5) / 0.26));
         if (depth[w] > 1 && gap < -0.7 * h) pin[w] = 0;
       }
       if (closed) fillRim(scan, rim, pin);

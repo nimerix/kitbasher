@@ -8,7 +8,7 @@ import { ease, type Field, type Scan } from './scan';
  * independently measured patches alone. */
 export function supportGuides(
   scan: Scan,
-  { k1 }: Field,
+  { k1, k2 }: Field,
   pin: Float32Array,
   reserved: Set<number>,
   rolling?: Uint8Array,
@@ -35,14 +35,23 @@ export function supportGuides(
     const closed = line[0] === line[last];
     const length = closed ? last : line.length;
     let bend = 0,
-      votes = 0;
+      votes = 0,
+      along = 0;
     for (let i = 0; i < length; i++) {
       bend += Math.abs(k1[line[i]]) * h;
+      along += Math.max(0, k2[line[i]]) * h;
       votes += rolling?.[line[i]] ?? 0;
     }
     // A rolling surface should release a whole trace. Dropping single
     // samples between two good fits leaves teeth along a continuous groove.
-    const release = ease((votes / length - 0.42) / 0.24);
+    // On the outside of a curved tube the crown bends outwards along
+    // the trace as well as across it. A long open trace there is still
+    // weak evidence of an edge. Keep sharp bends, grooves and loops.
+    const rounded =
+      closed || k1[line[0]] <= 0
+        ? 0
+        : ease((along / bend - 0.14) / 0.045) * ease((0.24 - bend / length) / 0.04);
+    const release = Math.max(rounded, ease((votes / length - 0.42) / 0.24));
     const sharp = ease((bend / length - 0.24) / 0.07);
     const keep =
       (1 - release) *
