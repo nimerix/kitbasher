@@ -3,6 +3,7 @@ import { solveFit } from './quadratic';
 import { clamp, dot, norm, unit, type Scan } from './scan';
 
 const tau = 2 * Math.PI;
+const sampleStride = (count: number) => Math.ceil(count / 1250);
 
 // One projection of the path polynomial, plus the section radius.
 function row(t: number, n: number, d: Vec3, last: number) {
@@ -97,7 +98,11 @@ export const chordOffset = (step: number, radius: number, rise: number) =>
  * parameter. Initial centres come from the positions and normal offsets.
  * Once the centres are close, minimize the radial errors with a free
  * amplitude and smoothly varying phase. */
-export function fitRibPath({ mesh: { position: p }, step: h, check }: Scan, patch: Signal[]) {
+export function fitRibPath(
+  { mesh: { position: p }, step: h, check }: Scan,
+  patch: Signal[],
+  adjacent = false,
+) {
   let lo = Infinity,
     hi = -Infinity;
   for (const { angle } of patch) {
@@ -106,13 +111,13 @@ export function fitRibPath({ mesh: { position: p }, step: h, check }: Scan, patc
   }
   const mid = (lo + hi) / 2,
     span = (hi - lo) / (2 * tau);
-  if (!(span >= 3.9 && span <= 18)) return;
+  if (!(span >= (adjacent ? 2.2 : 3.9) && span <= 18)) return;
   const parameter = (angle: number) => (angle - mid) / (span * tau);
-  // The fit spans about 8 to 36 cycles. Bound the polynomial degree
-  // and the size of the normal equations even on oversampled surfaces.
-  const n = Math.max(4, Math.min(7, 1 + Math.round(span / 1.7)));
+  // A run partly hidden behind another cable can be short. Use a
+  // quadratic there and limit the degree even on oversampled surfaces.
+  const n = Math.max(adjacent ? 3 : 4, Math.min(7, 1 + Math.round(span / 1.7)));
   const m = 3 * n,
-    stride = Math.ceil(patch.length / 1250),
+    stride = sampleStride(patch.length),
     sample = patch.filter((_, i) => i % stride === 0);
   const times = sample.map((x) => parameter(x.angle));
   const weights = sample.map((x) => x.weight / (1 + x.weight));
@@ -126,11 +131,13 @@ export function fitRibPath({ mesh: { position: p }, step: h, check }: Scan, patc
   // several separate sections to wrap far enough to constrain a radius.
   const bands = Array.from({ length: 10 }, () => [0, 0, 0, 0]);
   for (let j = 0; j < data.length; j++) {
-    const band = bands[Math.min(9, Math.floor(5 * (1 + times[j])))];
+    // The first observation can round just below -1 after normalization.
+    const band = bands[Math.max(0, Math.min(9, Math.floor(5 * (1 + times[j]))))];
     for (let k = 0; k < 3; k++) band[k] += data[j].normal[k];
     band[3]++;
   }
-  if (bands.filter(([x, y, z, count]) => count > 12 && norm(x, y, z) < 0.91 * count).length < 5)
+  const wrap = adjacent ? 0.96 : 0.91;
+  if (bands.filter(([x, y, z, count]) => count > 12 && norm(x, y, z) < wrap * count).length < 5)
     return;
   const rhs: number[] = [],
     rows: number[][] = [],
@@ -229,5 +236,7 @@ export function fitRibPath({ mesh: { position: p }, step: h, check }: Scan, patc
     support >= sample.length * 0.425
   ))
     return;
-  return { path, radius, amp, q, parameter };
+  return { path, radius, amp, q, parameter, stride, support: support / sample.length };
 }
+
+export type RibPath = NonNullable<ReturnType<typeof fitRibPath>>;

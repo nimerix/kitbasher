@@ -1,7 +1,8 @@
 import { VertexNormals } from '../refine-curvature';
 import type { Vec3 } from '../types';
 import { at, clamp, dot, ease, unit, type Scan } from './scan';
-import { chordOffset, fitRibPath, type Signal, project, phase, frequencyAt } from './rib-path';
+import { chordOffset, type RibPath, type Signal, project, phase, frequencyAt } from './rib-path';
+import { ribRuns } from './rib-runs';
 
 const tau = 2 * Math.PI;
 
@@ -15,8 +16,24 @@ export interface Vote {
 export interface RibTarget {
   next: Vec3;
   gain: number;
-  curve: NonNullable<ReturnType<typeof fitRibPath>>;
+  curve: RibPath;
   time: number;
+}
+
+function center({ time, curve: { path } }: RibTarget, axis: number) {
+  let c = 0;
+  for (let i = path.length - 3 + axis; i >= 0; i -= 3) c = c * time + path[i];
+  return c;
+}
+
+/** Separate fits can overlap on the very same cable. A break in
+ * the centerline distinguishes a crossing from such an overlap. */
+function sameCable(a: RibTarget, b: RibTarget | undefined) {
+  if (!b) return false;
+  if (a.curve === b.curve) return true;
+  let d2 = 0;
+  for (let k = 0; k < 3; k++) d2 += (center(a, k) - center(b, k)) ** 2;
+  return d2 <= (0.55 * Math.min(a.curve.radius, b.curve.radius)) ** 2;
 }
 
 /** Follow a connected series of ribs around a bend. The local wave
@@ -67,8 +84,10 @@ export function ribbedTubes(
       }
     }
     if (patch.length < 360) continue;
-    const fit = fitRibPath(scan, patch);
-    if (!fit) continue;
+    for (const run of ribRuns(scan, patch)) addTargets(run.fit, run.patch);
+  }
+  function addTargets(fit: RibPath, patch: Signal[]) {
+    let count = 0;
     const { path, radius, q, amp, parameter } = fit;
     const list = new Map<number, { time: number; d: number }>();
     for (const { v, angle } of patch) list.set(v, { time: parameter(angle), d: 0 });
@@ -118,11 +137,17 @@ export function ribbedTubes(
   // A hard cut here leaves a visible groove in the adjacent geometry.
   const width = 5;
   const border = new Set<number>();
-  for (const [v] of goals) {
-    for (let k = start[v]; k < start[v + 1]; k++) if (!goals.has(nb[k])) border.add(nb[k]);
+  for (const [v, target] of goals) {
+    for (let k = start[v]; k < start[v + 1]; k++)
+      if (!sameCable(target, goals.get(nb[k]))) border.add(nb[k]);
   }
   const rings = new Map<number, number>();
-  for (const v of border) rings.set(v, 0);
+  for (const v of border) {
+    // Fade over a shorter distance where two measured runs touch.
+    const adjacent = goals.get(v);
+    if (adjacent) adjacent.gain *= 0.24;
+    rings.set(v, adjacent ? 2 : 0);
+  }
   for (const [v, d] of rings) {
     if (d >= width) continue;
     for (let j = start[v]; j < start[v + 1]; j++) {
