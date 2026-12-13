@@ -2,9 +2,10 @@ import type { Vec3 } from '../types';
 import { enclosed } from './contour';
 import { polygon } from './polygon';
 import type { Profiles } from './profiles';
+import { fitChannels } from './relief-channel';
 import { crowns, reliefPatch, section, type ReliefPatch, type Section } from './relief-section';
 import { matchLoops, projected, wallPath, type Coordinate, type Wall } from './relief-wall';
-import { dist, type Field, type Scan } from './scan';
+import { dist, ease, type Field, type Scan } from './scan';
 
 /** A distinct step beyond a raised mark sometimes outlines a polygonal
  * backing plate. Only constrain it if every side fits and the plate actually
@@ -17,9 +18,9 @@ function backing(scan: Scan, patch: ReliefPatch, foot: Section, protectedArea: S
   const chain = cut.curves[0];
   const normal = chain.reduce((sum, v) => sum + patch.data.get(v)!.c, 0) / chain.length;
   if (normal > 0.7 || normal < 0.1) return;
-  const corners = polygon(projected(patch, chain, cut.level));
-  if (!corners) return;
-  return { cut, chain, corners };
+  const outline = polygon(projected(patch, chain, cut.level));
+  if (!outline) return;
+  return { cut, chain, ...outline };
 }
 
 /** Propagate wall coordinates between the upper and lower loops. Averaging
@@ -76,7 +77,7 @@ function design(scan: Scan, patch: ReliefPatch, protectedArea: Set<number>) {
     step: h,
     topology: { neighbourStart: start, neighbours: nb },
   } = scan;
-  const { depth, point, data } = patch;
+  const { depth, base, point, data } = patch;
   const mid = section(scan, patch, 0.46 * depth);
   if (!mid) return;
   const walls: Wall[] = [];
@@ -111,8 +112,7 @@ function design(scan: Scan, patch: ReliefPatch, protectedArea: Set<number>) {
     return;
   for (const v of plate.area) if (!foot.area.has(v) || foot.edge.has(v)) return;
   for (const v of foot.area) if (protectedArea.has(v)) return;
-  const top = -0.14,
-    base = depth + 0.05;
+  const top = -0.14;
   const coords = new Map<number, Coordinate>();
   if (
     !matchLoops(patch, plate, walls, top, coords) ||
@@ -134,9 +134,9 @@ function design(scan: Scan, patch: ReliefPatch, protectedArea: Set<number>) {
   for (const r of patch.samples) r.t = r.d;
   const border = backing(scan, patch, foot, protectedArea);
   if (border) {
-    const { chain, corners } = border;
+    const { chain, samples } = border;
     chain.forEach((v, j) => {
-      const [x, y] = corners[j];
+      const [x, y] = samples[j];
       xy.set(v, [x, y]);
       goals.set(v, point(x, y, base));
       pins.add(v);
@@ -180,7 +180,7 @@ function design(scan: Scan, patch: ReliefPatch, protectedArea: Set<number>) {
   }
   for (const v of faces) goals.set(v, point(...xy.get(v)!, plate.area.has(v) ? top : base));
   for (const [v, q] of goals) if (!(dist(p, 3 * v, q, 0) < 3.95 * h)) return;
-  return { edge, pins, goals, backed: !!border };
+  return { edge, pins, goals, border };
 }
 /** Prefer a supported pair of outlines to sharpening through the centre
  * of a stroke. Keep all estimates local until the complete fit succeeds. */
@@ -201,7 +201,7 @@ export function fitRelief(
     scan.check();
     const plan = design(scan, patch, protectedArea);
     if (!plan) continue;
-    const { edge, pins, goals, backed } = plan;
+    const { edge, pins, goals, border } = plan;
     for (const [v, q] of goals) {
       protectedArea.add(v);
       pin[v] = pins.has(v) ? 1 : 0;
@@ -211,7 +211,8 @@ export function fitRelief(
     const list = [...edge],
       seen = new Set(goals.keys());
     let left = 0;
-    for (let j = 0; j < (backed ? 5 : 3); j++) {
+    const halo = [];
+    for (let j = 0; j < (border ? 13 : 3); j++) {
       const end = list.length;
       for (let k = left; k < end; k++) {
         const v = list[k];
@@ -220,12 +221,13 @@ export function fitRelief(
           if (seen.has(u) || protectedArea.has(u)) continue;
           seen.add(u);
           list.push(u);
-          pin[u] = 0;
+          if (j < 5) pin[u] = 0;
+          if (border) halo.push({ v: u, weight: ease((10 - j) / 10) });
         }
       }
       left = end;
     }
-    plans.push({ goals, halo: list.slice(edge.size), backed });
+    plans.push({ goals, halo, border, patch, pin, protectedArea });
   }
   return plans;
 }
@@ -235,17 +237,22 @@ export function finishRelief(scan: Scan, plans: ReturnType<typeof fitRelief>) {
     mesh: { position: p },
     topology: { neighbourStart: start, neighbours: nb },
   } = scan;
-  for (const { goals, halo, backed } of plans) {
+  for (const { goals, halo, border, patch, pin, protectedArea } of plans) {
     for (const [v, q] of goals) p.set(q, v * 3);
-    if (!backed) continue;
-    for (let t = 0; t < 5; t++) {
-      for (const v of halo) {
+    if (!border) continue;
+    // Fade the spacing adjustment over the whole bevel. A hard stop
+    // after a fixed number of rings leaves teeth in the concave bend.
+    const band = halo.filter(({ v }) => !protectedArea.has(v));
+    for (let t = 0; t < 6; t++) {
+      for (const { v, weight } of band) {
+        if (!weight || pin[v] > 0.25) continue;
         for (let i = 0; i < 3; i++) {
           let x = 0;
           for (let j = start[v]; j < start[v + 1]; j++) x += p[3 * nb[j] + i];
-          p[3 * v + i] += 0.52 * (x / (start[v + 1] - start[v]) - p[3 * v + i]);
+          p[3 * v + i] += weight * 0.52 * (x / (start[v + 1] - start[v]) - p[3 * v + i]);
         }
       }
     }
+    fitChannels(scan, patch, border.corners, border.cut.edge, band, pin);
   }
 }

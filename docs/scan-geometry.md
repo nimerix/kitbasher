@@ -40,6 +40,10 @@ on connected triangles across the full part, even for a painted repair.
   gradual taper when there is no distinct shoulder. Follow the
   [bends of narrow strips](../src/core/reconstruct/swept-end.ts) to their
   ends and fit the faces of [small posts](../src/core/reconstruct/posts.ts).
+- Recover a [raised outline and its backing](../src/core/reconstruct/relief.ts)
+  from a series of height cuts. Fit the [recess around a plate](../src/core/reconstruct/relief-channel.ts)
+  where the scan shows a continuous floor and both walls. Leave an open step
+  at the end of a channel open.
 - With **Bridge seams**, follow interrupted profiles where a measured bend
   continues. For an [offset seam](../src/core/reconstruct/seams.ts), compare
   the slopes and heights on both sides before removing the step. A deliberate
