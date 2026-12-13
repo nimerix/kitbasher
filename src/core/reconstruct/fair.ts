@@ -1,0 +1,255 @@
+import { VertexNormals } from '../refine-curvature';
+import type { Forms } from './forms';
+import type { Profiles } from './profiles';
+import { along, dist2, ease, rings, withPositions, type Field, type Scan } from './scan';
+
+/** First extend the displacement of the fitted curves. Smoothing positions
+ * before this step would pull the scan back over the edges we just recovered.
+ * Next redistribute the vertices near creases, then smooth the Laplacian
+ * itself to remove fine ripples with less shrinkage on the unmarked faces. */
+export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) => void) {
+  const {
+    mesh: { weldedCount: n, position: p },
+    topology: { neighbourStart: start, neighbours: nb },
+  } = scan;
+  const { goal, pin } = profiles;
+  const fixed: number[] = [];
+  for (let v = 0; v < n; v++) if (pin[v] > 0.2) fixed.push(v);
+  const near = rings(scan, fixed, 6);
+  let a = p.slice(),
+    b = a.slice();
+  const delta = new Float64Array(n * 3);
+  const extend = 24,
+    settle = 10,
+    polish = 10;
+  for (let it = -extend; it < settle + polish; it++) {
+    if (it % 4 === 0) report((0.45 * (it + extend)) / (extend + settle + polish));
+    const spread = it < 0,
+      rolling = it >= settle;
+    for (let v = 0; v < n; v++) {
+      const count = start[v + 1] - start[v];
+      if (!count || pin[v] > 0.45) continue;
+      const i = 3 * v;
+      let x = 0,
+        y = 0,
+        z = 0;
+      for (let k = start[v]; k < start[v + 1]; k++) {
+        const j = nb[k] * 3;
+        x += a[j] - (spread ? p[j] : 0);
+        y += a[j + 1] - (spread ? p[j + 1] : 0);
+        z += a[j + 2] - (spread ? p[j + 2] : 0);
+      }
+      delta[i] = x / count - a[i] + (spread ? p[i] : 0);
+      delta[i + 1] = y / count - a[i + 1] + (spread ? p[i + 1] : 0);
+      delta[i + 2] = z / count - a[i + 2] + (spread ? p[i + 2] : 0);
+    }
+    for (let v = 0; v < n; v++) {
+      const i = v * 3;
+      let x = 0,
+        y = 0,
+        z = 0;
+      if (rolling)
+        for (let k = start[v]; k < start[v + 1]; k++) {
+          const j = nb[k] * 3;
+          x += delta[j];
+          y += delta[j + 1];
+          z += delta[j + 2];
+        }
+      const gain = rolling
+        ? 0.31
+        : spread
+          ? 0.65
+          : 0.45 * Math.max(0.12, Math.min(1, 1.5 - near[v] * 0.24));
+      const beta = rolling ? gain / Math.max(1, start[v + 1] - start[v]) : 0;
+      const w = pin[v];
+      b[i] = (1 - w) * (a[i] + delta[i] * gain - beta * x) + w * goal[i];
+      b[i + 1] = (1 - w) * (a[i + 1] + delta[i + 1] * gain - beta * y) + w * goal[i + 1];
+      b[i + 2] = (1 - w) * (a[i + 2] + delta[i + 2] * gain - beta * z) + w * goal[i + 2];
+    }
+    [a, b] = [b, a];
+  }
+  const result = withPositions(scan, a);
+  smoothBends(result, profiles, report);
+  return result;
+}
+
+/** Smooth the signed mean bend on each side of the fitted curves. Scale by
+ * squared edge length so that a dense row of triangles doesn't leave a dent.
+ * Use that field as the source term of a constrained Poisson solve. */
+function smoothBends(
+  { mesh, step: h, topology }: Scan,
+  { pin, goal }: Profiles,
+  report: (fraction: number) => void,
+) {
+  const { position: p, weldedCount: n } = mesh,
+    { neighbourStart: start, neighbours: nb } = topology;
+  const vn = new VertexNormals(mesh, topology),
+    ns = vn.normals;
+  let bend = new Float64Array(n),
+    next = bend.slice(),
+    weight = bend.slice(),
+    nextWeight = bend.slice();
+  const fixed = 0.3;
+  for (let v = 0; v < n; v++) {
+    if (pin[v] > fixed) continue;
+    const i = 3 * v;
+    vn.of(v);
+    let delta = 0,
+      length = 0,
+      confidence = 1;
+    for (let j = start[v]; j < start[v + 1]; j++) {
+      const u = nb[j];
+      delta += along(p, 3 * u, p, i, ns, i);
+      length += dist2(p, 3 * u, p, i);
+      if (pin[u] > fixed) confidence = 0.65;
+    }
+    if (length < h * h * 0.1) continue;
+    const curvature = delta / length;
+    weight[v] = confidence / (1 + ((curvature * h) / 0.15) ** 2);
+    bend[v] = curvature * weight[v];
+  }
+  for (let t = 0; t < 48; t++) {
+    if (t % 8 === 0) report(0.45 + (0.28 * t) / 48);
+    for (let v = 0; v < n; v++) {
+      if (pin[v] > fixed) continue;
+      let a = 0,
+        b = 0,
+        count = 0;
+      for (let j = start[v]; j < start[v + 1]; j++) {
+        const u = nb[j];
+        if (pin[u] > fixed) continue;
+        a += bend[u];
+        b += weight[u];
+        count++;
+      }
+      if (!count) continue;
+      next[v] = bend[v] * 0.25 + (0.75 / count) * a;
+      nextWeight[v] = weight[v] * 0.25 + (0.75 / count) * b;
+    }
+    [bend, next] = [next, bend];
+    [weight, nextWeight] = [nextWeight, weight];
+  }
+  for (let v = 0; v < n; v++) bend[v] = weight[v] > 0 ? (0.97 * bend[v]) / weight[v] : 0;
+  const base = p.slice();
+  for (let t = 0; t < 14; t++) {
+    if (t % 3 === 0) report(0.73 + (0.27 * t) / 14);
+    for (let v = 0; v < n; v++) {
+      const degree = start[v + 1] - start[v],
+        i = 3 * v;
+      if (!degree || pin[v] > 0.99) continue;
+      let x = 0,
+        y = 0,
+        z = 0,
+        length = 0;
+      for (let j = start[v]; j < start[v + 1]; j++) {
+        const b = nb[j] * 3;
+        x += p[b];
+        y += p[b + 1];
+        z += p[b + 2];
+        length += dist2(p, i, p, b);
+      }
+      // Damp tangential drift, which otherwise bunches samples up at a crease.
+      const normal = along(base, i, p, i, ns, i),
+        damp = 0.08 * degree;
+      const correction = bend[v] * Math.min(length, h * h * degree * 1.6) + damp * normal;
+      const free = (1 - pin[v]) ** 2,
+        gain = (free * 1.05) / degree;
+      const step = (k: number, sum: number) =>
+        free * p[k] +
+        (1 - free) * goal[k] +
+        gain * (sum - degree * p[k] + damp * (base[k] - p[k]) - ns[k] * correction);
+      p[i] = step(i, x);
+      p[i + 1] = step(i + 1, y);
+      p[i + 2] = step(i + 2, z);
+    }
+  }
+}
+/** Retain small relief only where the smooth reconstruction has actually
+ * flattened dense changes of curvature. A single seam or the flank of an
+ * already fitted profile should not get its scan noise added back. */
+export function keepDetail(
+  source: Scan,
+  result: Scan,
+  field: Field,
+  profiles: Profiles,
+  forms: Forms,
+  seats: Set<number>[],
+  detail: number,
+) {
+  const {
+    mesh: { weldedCount: n, position: p },
+    topology: { neighbourStart: start, neighbours: nb },
+    step: h,
+    check,
+  } = source;
+  const { k1, k2, ns } = field,
+    { pin } = profiles,
+    a = result.mesh.position;
+  const activity = new Float32Array(n),
+    slope = new Float32Array(n);
+  const fixed: number[] = [];
+  for (let v = 0; v < n; v++) {
+    const i = 3 * v,
+      bend = (k1[v] + k2[v]) * h;
+    const loss = along(p, i, a, i, ns, i) / h;
+    activity[v] =
+      0.87 * ease((Math.abs(k1[v]) * h - 0.1) / 0.15) +
+      0.69 * ease((Math.abs(k2[v]) * h - 0.04) / 0.09) +
+      0.62 * ease((loss * bend - 0.007) / 0.058);
+    slope[v] = Math.max(-0.45, Math.min(0.45, bend));
+    if (pin[v] > 0.22 || forms.weight[v] > 0.54) fixed.push(v);
+  }
+  for (const patch of seats) for (const v of patch) fixed.push(v);
+  const depth = rings(source, fixed, 6);
+  function blur(values: Float32Array, steps: number) {
+    let spare: Float32Array = new Float32Array(n);
+    for (let i = 0; i < steps; i++) {
+      for (let v = 0; v < n; v++) {
+        let sum = 0;
+        const from = start[v],
+          to = start[v + 1];
+        for (let j = from; j < to; j++) sum += values[nb[j]];
+        spare[v] = 0.3 * values[v] + (0.7 * sum) / Math.max(1, to - from);
+      }
+      [values, spare] = [spare, values];
+    }
+    return values;
+  }
+  const density = blur(activity, 13);
+  check();
+  for (let v = 0; v < n; v++) density[v] = ease((density[v] - 0.56) / 0.48) * ease(depth[v] / 4);
+  const weight = blur(density, 3),
+    base = blur(slope.slice(), 10),
+    signal = blur(slope, 1);
+  for (let v = 0; v < n; v++) {
+    const i = 3 * v;
+    const amount = Math.min(1, weight[v] * 1.13) * ease((depth[v] - 0.75) / 3.5) * detail;
+    const lift = (signal[v] - base[v]) * h * 1.1;
+    const delta = along(p, i, a, i, ns, i);
+    for (let j = 0; j < 3; j++)
+      a[i + j] += amount * (0.4 * (p[i + j] - a[i + j]) + ns[i + j] * (lift + 0.6 * delta));
+  }
+  // Paired Taubin steps settle fine sampling noise without erasing the relief.
+  const spare = a.slice();
+  for (let t = 0; t < 8; t++) {
+    const gain = t % 2 === 0 ? 0.52 : -0.49,
+      src = t % 2 === 0 ? a : spare,
+      to = t % 2 === 0 ? spare : a;
+    for (let v = 0; v < n; v++) {
+      const d = start[v + 1] - start[v];
+      if (!depth[v] || !d) continue;
+      let x = 0,
+        y = 0,
+        z = 0;
+      for (let j = start[v]; j < start[v + 1]; j++) {
+        const i = nb[j] * 3;
+        x += src[i];
+        y += src[i + 1];
+        z += src[i + 2];
+      }
+      to[v * 3] = (1 - gain) * src[v * 3] + (gain * x) / d;
+      to[v * 3 + 1] = (1 - gain) * src[v * 3 + 1] + (gain * y) / d;
+      to[v * 3 + 2] = (1 - gain) * src[v * 3 + 2] + (gain * z) / d;
+    }
+  }
+}
