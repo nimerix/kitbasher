@@ -1,7 +1,7 @@
 import { VertexNormals } from '../refine-curvature';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
-import { along, dist2, ease, rings, withPositions, type Field, type Scan } from './scan';
+import { along, dist2, dot, ease, rings, withPositions, type Field, type Scan } from './scan';
 
 /** First extend the displacement of the fitted curves. Smoothing positions
  * before this step would pull the scan back over the edges we just recovered.
@@ -164,6 +164,47 @@ function smoothBends(
     }
   }
 }
+/** On a circular section the chord is perpendicular to the sum of the
+ * endpoint normals. Project along the vertex normal to remove the small
+ * violations from uneven sampling. The correction vanishes on a plane,
+ * sphere or cylinder with exact normals. Stop at supported edges. */
+export function settleNormals(
+  { mesh, topology, check }: Scan,
+  pin: Float32Array,
+  reserved: Set<number>,
+  weight: Float32Array,
+) {
+  const { position: p, weldedCount: n } = mesh;
+  const { neighbourStart: start, neighbours: nb } = topology;
+  const offset = new Float64Array(n);
+  const free: number[] = [];
+  for (let v = 0; v < n; v++)
+    if (!reserved.has(v) && pin[v] <= 0.46 && weight[v] <= 0.8) free.push(v);
+  for (let t = 0; t < 7; t++) {
+    check();
+    const field = new VertexNormals(mesh, topology);
+    for (const v of free) {
+      const ns = field.of(v),
+        i = 3 * v;
+      let total = 0,
+        sum = 0;
+      for (let k = start[v]; k < start[v + 1]; k++) {
+        const u = nb[k],
+          j = 3 * u;
+        if (pin[u] > 0.46) continue;
+        const cosine = dot(ns, i, field.of(u), j);
+        if (cosine <= 0.78) continue;
+        const w = ease((cosine - 0.78) / 0.215);
+        sum += (w * (along(p, j, p, i, ns, j) + along(p, j, p, i, ns, i))) / (1 + cosine);
+        total += w;
+      }
+      offset[v] = (0.66 * (1 - weight[v]) * (1 - pin[v]) * sum) / Math.max(3, total);
+    }
+    for (const v of free)
+      for (let i = 3 * v; i < 3 * v + 3; i++) p[i] += offset[v] * field.normals[i];
+  }
+}
+
 /** Retain small relief only where the smooth reconstruction has actually
  * flattened dense changes of curvature. A single seam or the flank of an
  * already fitted profile should not get its scan noise added back. */

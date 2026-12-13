@@ -543,6 +543,26 @@ describe('Reconstruct', () => {
     expect(b.rms).toBeLessThan(a.rms * 1.3);
   });
 
+  it.each([5, 44])('follows a rolling surface through its crests and troughs, seed %i', (seed) => {
+    const surfaces = [
+      (x: number, z: number) =>
+        0.19 * Math.cos(3 * x) * Math.cos(2 * z) + 0.16 * x * x - 0.03 * z * z,
+      (x: number, z: number) =>
+        0.09 * Math.sin(6.5 * x + 1.8 * z * z) + 0.12 * x * x + 0.044 * z * z,
+    ];
+    for (const height of surfaces) {
+      const model = modelOf(
+        heightField(1.94, height, { step: 0.061, ripple: 0.006, noise: 0.0035, seed }),
+      );
+      const { after } = solve(model);
+      const before = surfaceError(model.mesh, height),
+        actual = surfaceError(after, height);
+      expect(actual.degrees).toBeLessThan(before.degrees * 0.65);
+      expect(actual.rms).toBeLessThan(0.0045);
+      checkNormals(model.mesh, after);
+    }
+  });
+
   it('keeps a shallow compound curve and distinguishes a repeated rib from a single seam', () => {
     const support = (x: number, z: number) => -0.127 * x * x - 0.074 * z * z + 0.038 * x * z;
     const across = (x: number, z: number) => 0.877 * x + 0.48 * z;
