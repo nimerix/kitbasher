@@ -1,20 +1,14 @@
 import type { Vec3 } from '../types';
 import { measureDome, type Dome } from './dome-fit';
 import type { Forms } from './forms';
+import { surfaceLabels, attachEdges, fadeBoundary, type Constraint } from './patches';
 import type { Profiles } from './profiles';
 import { at, dist, ease, type Field, type Scan } from './scan';
 
-// Classify faces, then intersect all labels incident to a vertex. A corner
-// belongs to three surfaces. Solving each independently leaves gaps or steps.
 const crown = 1,
   dome = 2,
   ledge = 4,
   firstWall = 8;
-interface Constraint {
-  bits: number;
-  gain: number;
-  next: Vec3;
-}
 interface Spherical {
   az: number;
   r: number;
@@ -88,58 +82,28 @@ function coordinates(
   return { read, classify, project, end };
 }
 
-function labelFaces(scan: Scan, fit: Dome, chart: ReturnType<typeof coordinates>) {
+function constrain(scan: Scan, fit: Dome, profiles: Profiles, reserved: Set<number>) {
   const {
     mesh: { position: p },
     step: h,
-    index,
-    opposite,
-    topology: { triangleStart: ts, trianglesOf: tt },
-  } = scan;
-  const { points, outer } = fit;
-  const label = new Map<number, number>();
-  for (const [v, pt] of points) {
-    if (pt.r > outer + 10 * h || pt.z < -12 * h) continue;
-    for (let i = ts[v]; i < ts[v + 1]; i++) {
-      const t = tt[i];
-      if (label.has(t)) continue;
-      const u = index[3 * t],
-        y = index[3 * t + 1],
-        w = index[3 * t + 2];
-      if (!points.has(u) || !points.has(y) || !points.has(w)) continue;
-      const mid = [0, 1, 2].map((k) => (p[3 * u + k] + p[3 * y + k] + p[3 * w + k]) / 3) as Vec3;
-      label.set(t, chart.classify(chart.read(mid, 0)));
-    }
-  }
-  // Resolve one-face teeth before snapping. Otherwise all three vertices of
-  // a triangle can land on the same edge.
-  const near = (e: number) => label.get(Math.floor(opposite[e] / 3));
-  for (let pass = 0; pass < 6; pass++)
-    for (const t of label.keys()) {
-      const a = near(3 * t),
-        b = near(3 * t + 1),
-        c = near(3 * t + 2);
-      if (a && (a === b || a === c)) label.set(t, a);
-      else if (b && b === c) label.set(t, b);
-    }
-  return label;
-}
-
-function constrain(scan: Scan, fit: Dome, { pin, goal }: Profiles, reserved: Set<number>) {
-  const {
-    mesh: { position: p },
-    step: h,
-    topology: { neighbours: nb, neighbourStart: start, triangleStart: ts, trianglesOf: tt },
+    topology: { neighbours: nb, neighbourStart: start },
   } = scan;
   const chart = coordinates(fit, h),
     { read, project, end } = chart;
   const { points, outer, radius, top } = fit;
-  const label = labelFaces(scan, fit, chart);
+  const labels = surfaceLabels(
+    scan,
+    points,
+    (mid) => chart.classify(read(mid, 0)),
+    (v) => {
+      const pt = points.get(v)!;
+      return pt.r <= outer + 10 * h && pt.z >= -12 * h;
+    },
+  );
   const constraints = new Map<number, Constraint>();
   for (const v of points.keys()) {
     if (reserved.has(v)) continue;
-    let bits = 0;
-    for (let j = ts[v]; j < ts[v + 1]; j++) bits |= label.get(tt[j]) ?? 0;
+    const bits = labels(v);
     if (!bits || (bits & crown && bits & dome)) continue;
     const q = read(p, 3 * v),
       { rho, theta, r } = q;
@@ -152,24 +116,8 @@ function constrain(scan: Scan, fit: Dome, { pin, goal }: Profiles, reserved: Set
     if (bits !== crown) gain *= ease((5 - dist(next, 0, p, 3 * v) / h) / 1.21);
     if (gain > 0.00001) constraints.set(v, { bits, gain, next });
   }
-  const distance = new Map<number, number>();
-  for (const [v, { bits, gain, next }] of constraints) {
-    if (gain >= 0.05) {
-      const edge = (bits & (bits - 1)) !== 0;
-      if (edge) for (let k = 0; k < 3; k++) goal[v * 3 + k] += gain * (next[k] - goal[v * 3 + k]);
-      pin[v] += gain * (Number(edge) - pin[v]);
-      reserved.add(v);
-    }
-    if (bits === crown)
-      for (let k = start[v]; k < start[v + 1]; k++) if (!constraints.has(nb[k])) distance.set(v, 1);
-  }
-  for (const [v, d] of distance) {
-    if (d >= 8) break;
-    for (let k = start[v]; k < start[v + 1]; k++)
-      if (constraints.get(nb[k])?.bits === crown && !distance.has(nb[k]))
-        distance.set(nb[k], d + 1);
-  }
-  for (const [v, d] of distance) constraints.get(v)!.gain *= ease(d / 8);
+  attachEdges(constraints, profiles, reserved);
+  fadeBoundary(scan, constraints, 8, crown);
   // Settle the vertex spacing on the measured surfaces. The outer flank
   // blends into its support beyond the ledge, away from the tab corners.
   return (result: Scan) => {

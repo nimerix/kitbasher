@@ -6,6 +6,7 @@ import { fitFlares, finishFlares } from './flares';
 import { fitForms, restoreForms } from './forms';
 import { safePositions } from './guard';
 import { fitJunctions } from './junctions';
+import { fitPosts } from './posts';
 import { fitProfiles } from './profiles';
 import { fitRelief, finishRelief } from './relief';
 import { ridges } from './ridges';
@@ -86,6 +87,7 @@ export function reconstruct(
   const finishDomes = settings.bridge
     ? fitDomes(scan, original, forms, profiles, reserved)
     : undefined;
+  const finishPosts = fitPosts(scan, original, profiles, reserved);
   report(0.65);
   const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   report(0.66);
@@ -93,6 +95,7 @@ export function reconstruct(
   restoreForms(result, forms);
   keepDetail(scan, result, field, profiles, forms, sockets, clamp(settings.detail));
   finishPanels?.(result);
+  finishPosts(result);
   finishRelief(result, relief);
   finishSlots(result, profiles, slots);
   finishRims(result, profiles, rims, reserved);
