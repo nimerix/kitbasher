@@ -334,6 +334,9 @@ const surfacePalette = [
   '#acaf48',
   '#c26f51',
 ];
+// A fit can replace several fragments at once. Keep the other patches recognizable
+// through selection, comparison with the original, dismissal and undo.
+const surfaceColors = new WeakMap<Uint32Array, number>();
 const tintStyles = [
   ...surfacePalette.map((color) => ({ color, opacity: 0.43 })),
   { color: regionColor, opacity: 0.3 },
@@ -425,8 +428,11 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
     const count = surfacePalette.length;
     if (!colored || refine.surface.colors)
       pending.forEach((f, i) => {
-        const group = selected.has(f.id) ? count + 1 : colored ? i % count : count;
-        sets[group].push(f.feature.input.triangles);
+        const { triangles } = f.feature.input;
+        const color = surfaceColors.get(triangles) ?? i % count;
+        if (colored) surfaceColors.set(triangles, color);
+        const group = selected.has(f.id) ? count + 1 : colored ? color : count;
+        sets[group].push(triangles);
       });
     if (edgeSolves.length) sets[count + 2].push(bandTriangles(refine, edgeSolves));
     if (paint) sets[count + 3].push(paint);
