@@ -407,6 +407,15 @@ test('detects colored surfaces, paints a seam and applies only the reviewed corr
   expect(await inStore(page, (s) => s.refine!.detect.surfaceFit)).toBe('aggressive');
   await button('Edit seams').click();
   await expect(page.getByRole('radio', { name: 'Seams' })).toBeChecked();
+  const mappedSurfaces = () =>
+    inStore(page, (s) =>
+      s
+        .refine!.features.filter((f) => f.origin === 'detected' && f.feature.type === 'region')
+        .map((f) => f.id)
+        .sort(),
+    );
+  const originalMap = await mappedSurfaces();
+  expect(originalMap.length).toBeGreaterThan(0);
   const colors = page.getByRole('switch', { name: 'Surface colors' });
   await expect(colors).toBeChecked();
   await page.getByLabel('Look for', { exact: true }).selectOption('plane');
@@ -428,8 +437,10 @@ test('detects colored surfaces, paints a seam and applies only the reviewed corr
   await expect(local).toBeChecked();
   await expect.poll(() => previewOffModel(page)).toBeGreaterThan(0.055);
   expect(await marks()).toBe(0);
+  expect((await mappedSurfaces()).length).toBeLessThan(originalMap.length);
   await button('Edit marks').click();
   await expect.poll(marks).toBe(marked);
+  expect(await mappedSurfaces()).toEqual(originalMap);
   await expect.poll(() => previewOffModel(page)).toBeLessThan(1e-5);
   await button('Fit across seams').click();
   await expect(local).toBeChecked();
