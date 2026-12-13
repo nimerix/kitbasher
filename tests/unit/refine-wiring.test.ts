@@ -214,7 +214,13 @@ describe('Refine preview limit hint', () => {
 
 describe('Refine work that leaving would lose', () => {
   const model = {};
-  const base: Record<string, unknown> = { start: model, model, triangles: [], features: [] };
+  const base: Record<string, unknown> = {
+    start: model,
+    model,
+    triangles: [],
+    seams: [],
+    features: [],
+  };
   const feature = (state: 'pending' | 'accepted', origin: 'hand' | 'detected', edited?: boolean) =>
     ({ id: 'f', state, origin, ...(edited ? { edited } : {}) }) as RefineFeature;
   const holds = (session: Record<string, unknown>) =>
@@ -231,6 +237,9 @@ describe('Refine work that leaving would lose', () => {
   });
   it('counts painted triangles', () => {
     expect(holds({ triangles: [4] })).toBe(true);
+  });
+  it('counts seam marks even when ordinary paint is empty', () => {
+    expect(holds({ seams: [4] })).toBe(true);
   });
   it('does not count an empty session', () => {
     expect(holds({})).toBe(false);

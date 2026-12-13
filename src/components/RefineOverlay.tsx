@@ -34,7 +34,7 @@ import { contactColors } from '../core/surfaces';
 import type { Part } from '../core/types';
 import { refineCurves, refineHandles, type RefineHandle } from './RefinePointer';
 import { RefineSketch } from './RefineSketch';
-import { warpRegionColor } from './SurfacePainter';
+import { seamColor, warpRegionColor } from './SurfacePainter';
 import { surfacePoints } from './surface-points';
 import { closedColor, foldColor } from './WarpOverlay';
 import { casingColor, liftedLine, pointAccent, pointIdle } from './WarpStroke';
@@ -323,12 +323,24 @@ function detailOutline(refine: RefineSession, triangles: Uint32Array, solve: Reg
   return Float32Array.from(pairs);
 }
 
-/** The tinted sets, in the order their groups are drawn. */
+/** A shared group per colour keeps hundreds of proposed surfaces to a few draw calls. */
+const surfacePalette = [
+  '#5586dc',
+  '#ca5989',
+  '#6db8ac',
+  '#c59338',
+  '#955bb8',
+  '#51b0d1',
+  '#acaf48',
+  '#c26f51',
+];
 const tintStyles = [
+  ...surfacePalette.map((color) => ({ color, opacity: 0.43 })),
   { color: regionColor, opacity: 0.3 },
-  { color: regionColor, opacity: 0.55 },
+  { color: '#38e0bb', opacity: 0.59 },
   { color: pointAccent, opacity: 0.3 },
   { color: warpRegionColor, opacity: 0.5 },
+  { color: seamColor, opacity: 0.84 },
   { color: foldColor, opacity: 0.75 },
 ] as const;
 
@@ -341,7 +353,11 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   const invalidate = useThree((s) => s.invalidate);
   const preview = refine.preview!;
   const features = refine.mode === 'clean' ? [] : refine.features;
-  const paint = refine.mode === 'clean' && refine.clean.where === 'part' ? null : refine.triangles;
+  const colored = refine.mode === 'region' || refine.mode === 'detect';
+  const manual = refine.mode !== 'region' || refine.surface.tool === 'manual';
+  const paint =
+    !manual || (refine.mode === 'clean' && refine.clean.where === 'part') ? null : refine.triangles;
+  const seams = refine.mode === 'region' && refine.surface.tool === 'seams' ? refine.seams : null;
   const pending = features.filter(
     (f): f is RefineFeature & { feature: { type: 'region' } } =>
       f.state === 'pending' && f.feature.type === 'region',
@@ -357,7 +373,10 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   const next: unknown[] = [
     preview,
     refine.model,
+    colored,
+    refine.surface.colors,
     paint,
+    seams,
     refine.folds,
     refine.skipped,
     ...pending.flatMap((f) => [f.feature.input.triangles, refine.selected.includes(f.id)]),
@@ -402,10 +421,17 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   useLayoutEffect(() => {
     const { geometry } = tint;
     const selected = new Set(refine.selected);
-    const sets: ArrayLike<number>[][] = [[], [], [], paint ? [paint] : [], []];
-    for (const f of pending) sets[selected.has(f.id) ? 1 : 0].push(f.feature.input.triangles);
-    if (edgeSolves.length) sets[2].push(bandTriangles(refine, edgeSolves));
-    sets[4].push(refine.folds, refine.skipped);
+    const sets: ArrayLike<number>[][] = tintStyles.map(() => []);
+    const count = surfacePalette.length;
+    if (!colored || refine.surface.colors)
+      pending.forEach((f, i) => {
+        const group = selected.has(f.id) ? count + 1 : colored ? i % count : count;
+        sets[group].push(f.feature.input.triangles);
+      });
+    if (edgeSolves.length) sets[count + 2].push(bandTriangles(refine, edgeSolves));
+    if (paint) sets[count + 3].push(paint);
+    if (seams) sets[count + 4].push(seams);
+    sets[count + 5].push(refine.folds, refine.skipped);
     const total = sets.reduce((sum, set) => sum + set.reduce((n, t) => n + t.length, 0), 0);
     const triangles = refine.model!.mesh.triangleCount;
     const corners = preview.index?.array;
@@ -630,6 +656,7 @@ export function RefineOverlay({ onPress }: { onPress: () => void }) {
     return null;
   if (refine.mode === 'clean') return <Tints refine={refine} part={part} />;
   const outlines = refine.features.flatMap((f) => {
+    if ((refine.mode === 'region' || refine.mode === 'detect') && !refine.surface.colors) return [];
     if (f.state !== 'pending' || f.feature.type !== 'region' || !refine.selected.includes(f.id))
       return [];
     const solve = refineSolved(refine, f) as RegionSolve | null;

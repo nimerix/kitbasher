@@ -17,6 +17,7 @@ import type { Part, SurfacePatch, SurfacePoint } from '../core/types';
 import { pointAccent } from './WarpStroke';
 
 export const warpRegionColor = '#80cbc4';
+export const seamColor = '#ffb331';
 
 /** The patch's S/T label is drawn by the annotation layer. */
 function PaintedPatch({ part, patch, color }: { part: Part; patch: SurfacePatch; color: string }) {
@@ -141,6 +142,9 @@ export function PaintCursor({ part, hit }: { part: Part; hit: SurfacePoint | nul
   const warpRegion = useEditor((s) => paintingWarpRegion(s) && s.warp!.partId === part.id);
   const warpArea = useEditor((s) => paintingWarpArea(s) && s.warp!.partId === part.id);
   const refinePaint = useEditor((s) => paintingRefine(s) && s.refine!.partId === part.id);
+  const markingSeams = useEditor(
+    (s) => s.refine?.mode === 'region' && s.refine.surface.tool === 'seams',
+  );
   const refineBrush = useEditor((s) => brushingRefine(s) && s.refine!.partId === part.id);
   const contact = tool === 'align' && op.mode === 'surface' && !!op.activeSurface;
   if (
@@ -164,9 +168,11 @@ export function PaintCursor({ part, hit }: { part: Part; hit: SurfacePoint | nul
               ? pointAccent
               : erase
                 ? '#f18c8c'
-                : warpRegion || refinePaint
-                  ? warpRegionColor
-                  : contactColors[index % contactColors.length]
+                : refinePaint && markingSeams
+                  ? seamColor
+                  : warpRegion || refinePaint
+                    ? warpRegionColor
+                    : contactColors[index % contactColors.length]
           }
           side={DoubleSide}
           depthTest={false}
