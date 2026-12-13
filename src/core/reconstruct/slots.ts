@@ -3,7 +3,8 @@ import type { Vec3 } from '../types';
 import { closedContour } from './contour';
 import type { Profiles } from './profiles';
 import { along, at, dist, dot, type Field, type Scan } from './scan';
-import { height, projectSlot, roof, slotDistance, solveSlot, type Sample } from './slot-fit';
+import { height, roof } from './quadratic';
+import { projectSlot, slotDistance, solveSlot, type Sample } from './slot-fit';
 
 /** Start inside concavities and stop at the first convex roll. On an
  * imperfect scan the wall often survives even if its visible edge breaks.
