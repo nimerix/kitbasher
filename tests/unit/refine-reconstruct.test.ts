@@ -11,13 +11,14 @@ import {
   writeRefinedGeometry,
   type RefineMesh,
 } from '../../src/core/refine-mesh';
+import { fitFlares } from '../../src/core/reconstruct/flares';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitPosts } from '../../src/core/reconstruct/posts';
 import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { reachableArc } from '../../src/core/reconstruct/rims';
-import { onCircle, type Circle } from '../../src/core/refine-polyline';
+import { fitCircle, onCircle, type Circle } from '../../src/core/refine-polyline';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
 import { fitSlots } from '../../src/core/reconstruct/slots';
 import { closedMesh, modelOf } from '../helpers/refine';
@@ -72,8 +73,8 @@ const foot = end + 6 * 0.052;
 const flareWidth = 0.352,
   flareHeight = 0.784;
 
-function bowl(tilt = 0) {
-  const samples = 152;
+const samples = 152;
+function bowl(tilt = 0, shoulder = false) {
   const rows: number[][] = [];
   for (let j = 1; j <= 30; j++) {
     const t = (j * theta) / 30;
@@ -88,6 +89,9 @@ function bowl(tilt = 0) {
     for (let j = 1; j <= 16; j++)
       rows.push([foot + (flareWidth * j) / 16, shelf + (flareHeight * j) / 16]);
     for (let j = 1; j <= 11; j++) rows.push([foot + flareWidth + j * 0.061, shelf + flareHeight]);
+    if (shoulder)
+      for (let j = 1; j <= 7; j++)
+        rows.push([foot + flareWidth + 11 * 0.061 + j * 0.057, shelf + flareHeight - j * 0.022]);
   } else for (let j = 1; j <= 8; j++) rows.push([foot + j * 0.043, shelf + j * 0.036]);
   const points = [0, -bowlRadius, 0],
     indices: number[] = [];
@@ -190,6 +194,45 @@ describe('Reconstruct', () => {
     expect(wallError(after)).toBeLessThan(0.005);
     expect(fitError(after, new Matrix4()).surface).toBeLessThan(0.005);
     checkNormals(model.mesh, after);
+  });
+
+  it('continues a broken shoulder trace only where the underlying wall still turns', () => {
+    const { mesh, topology, step } = modelOf(bowl(0.02, true));
+    const scan = scanOf(mesh, topology, step, () => {});
+    const field = measure(scan);
+    // Use the known rings of the indexed fixture. Leave the middle 52
+    // degrees out of the outer ridge trace in both runs.
+    const ring = (j: number) =>
+      Array.from({ length: samples }, (_, i) => mesh.weldOf[1 + j * samples + i]);
+    const base = ring(40),
+      inner = ring(56),
+      outer = ring(67);
+    const seat = {
+      centre: [0, 0, 0] as [number, number, number],
+      axis: [0, 1, 0] as [number, number, number],
+      height: shelf,
+      radius: bowlRadius,
+      rings: [
+        { radius: mouth, chain: ring(34), inside: new Set(ring(34)) },
+        { radius: foot, chain: base, inside: new Set(base) },
+      ],
+    };
+    const fit = fitCircle(inner.flatMap((v) => [...mesh.position.slice(3 * v, 3 * v + 3)]))!;
+    function layers() {
+      const profiles = fitProfiles(scan, field, [], true);
+      profiles.arcs.push({ fit, path: inner, loop: true });
+      for (const v of inner) profiles.pin[v] = 1;
+      outer.forEach((v, i) => {
+        const offset = Math.abs(i - samples / 2);
+        if (offset > 10 && offset < 34) profiles.pin[v] = 1;
+      });
+      return fitFlares(scan, field, [seat], profiles, new Set());
+    }
+    expect(layers()).toHaveLength(2);
+    for (let v = 0; v < mesh.weldedCount; v++)
+      if (mesh.position[3 * v] < -2.36 && Math.abs(mesh.position[3 * v + 2]) < 0.44)
+        field.k1[v] = 0;
+    expect(layers()).toHaveLength(1);
   });
 
   it('fits both sides of a raised outline without closing its central opening', () => {

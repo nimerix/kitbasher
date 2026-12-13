@@ -21,6 +21,7 @@ interface Flare {
   edge: ReturnType<typeof flank>;
   inside: number[];
   weight: Map<number, number>;
+  path: number[];
 }
 
 /** Connect two supported edges by a ruled surface. Require measured slopes
@@ -100,7 +101,7 @@ export function fitFlares(
         }
       projectCurve(p, h, profiles, reserved, hi.fit, path, hi.loop ? 'closed' : 'blend');
       for (const v of inside) reserved.add(v);
-      layers.push({ axes, edge, inside, weight });
+      layers.push({ axes, edge, inside, weight, path });
       base = path;
     }
   }
@@ -109,12 +110,19 @@ export function fitFlares(
 
 /** Relax spacing within the measured strip, then put each vertex on its
  * own straight generator. Neither boundary has to be coaxial with the cup. */
-export function finishFlares(result: Scan, layers: Flare[]) {
+export function finishFlares(result: Scan, layers: Flare[], { goal, pin }: Profiles) {
   const {
     mesh: { position: p },
     step: h,
     topology: { neighbourStart: start, neighbours: nb },
   } = result;
+  // A neighbouring fitted form can move an already measured lip during
+  // fairing. Reattach the boundary before settling the strip between lips.
+  for (const { path } of layers)
+    for (const v of path) {
+      const w = ease((pin[v] - 0.25) / 0.6);
+      for (let j = 3 * v; j < 3 * v + 3; j++) p[j] += w * (goal[j] - p[j]);
+    }
   for (const {
     inside,
     weight,
