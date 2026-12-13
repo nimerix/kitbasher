@@ -269,14 +269,19 @@ export function fitForms(scan: Scan, field: Field, report: (f: number) => void) 
     if (alignment < 0.78) return true;
     const interior = vertices.filter((v) => assigned[v] === id && depth[v] >= 2);
     const threshold = 0.99 + 0.006 * ease((alignment - 0.78) / 0.15);
-    let agree = 0;
+    let agree = 0,
+      outside = 0;
     for (const v of interior) {
       const i = v * 3;
       shapeNormal(shape, p[i], p[i + 1], p[i + 2], normal);
       if (dot(normal, 0, field.ns, i) > threshold) agree++;
+      if (Math.abs(shapeDistance(shape, p[i], p[i + 1], p[i + 2])) > 0.74 * scan.step) outside++;
     }
     return (
       agree > 0.57 * interior.length &&
+      // A shallow fit can grow around a raised rib and then swallow
+      // its other flank. Require both distance and normal agreement.
+      (alignment < 0.94 || outside < 0.13 * interior.length) &&
       (interior.length <= 120 || !systematicBend(p, interior, shape, scan.step, true))
     );
   });

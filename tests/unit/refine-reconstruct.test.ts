@@ -590,6 +590,28 @@ describe('Reconstruct', () => {
     }
   });
 
+  it.each([5, 38])(
+    'keeps rounded ribs and grooves beside a shallow sphere fit, seed %i',
+    (seed) => {
+      for (const rise of [0.12, -0.12]) {
+        const height = (x: number, z: number) =>
+          -0.133 * x * x -
+          0.096 * z * z +
+          0.012 * x * z +
+          rise * Math.exp(-(((x - 0.1 * z) / (rise > 0 ? 0.19 : 0.18)) ** 2));
+        const model = modelOf(
+          heightField(2.05, height, { step: 0.061, ripple: 0.004, noise: 0.0035, seed }),
+        );
+        const { after } = solve(model);
+        const before = surfaceError(model.mesh, height, 0.64);
+        const actual = surfaceError(after, height, 0.64);
+        expect(actual.rms).toBeLessThan(0.005);
+        expect(actual.degrees).toBeLessThan(before.degrees * 0.72);
+        checkNormals(model.mesh, after);
+      }
+    },
+  );
+
   it('keeps a shallow compound curve and distinguishes a repeated rib from a single seam', () => {
     const support = (x: number, z: number) => -0.127 * x * x - 0.074 * z * z + 0.038 * x * z;
     const across = (x: number, z: number) => 0.877 * x + 0.48 * z;
