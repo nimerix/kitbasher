@@ -91,7 +91,7 @@ export function reconstruct(
   finishPanels?.(result);
   finishRelief(result, relief);
   finishSlots(result, profiles, slots);
-  finishRims(result, profiles, rims);
+  finishRims(result, profiles, rims, reserved);
   finishFlares(result, flares);
   finishSeats(result, seats, profiles);
   report(0.82);

@@ -343,6 +343,24 @@ describe('Reconstruct', () => {
     };
     expect(cornerError(model.mesh)).toBeGreaterThan(0.1);
     expect(cornerError(after)).toBeLessThan(0.03);
+    // Check the wall behind both rims. Perfect edges alone can still
+    // leave a ripple where the scan step runs through the arch.
+    const wallError = ({ position: p, weldedCount }: RefineMesh) => {
+      let sum = 0,
+        count = 0;
+      for (let i = 0; i < weldedCount * 3; i += 3) {
+        const offset = Math.abs(Math.hypot(p[i], p[i + 1]) - radius);
+        const z = Math.abs(p[i + 2]);
+        if (offset < 0.3 || Math.abs(Math.atan2(p[i], p[i + 1])) > 0.83 || z < 0.15 || z > 0.72)
+          continue;
+        sum += (offset - side) ** 2;
+        count++;
+      }
+      expect(count).toBeGreaterThan(3000);
+      return Math.sqrt(sum / count);
+    };
+    expect(wallError(model.mesh)).toBeGreaterThan(0.01);
+    expect(wallError(after)).toBeLessThan(0.003);
     expect(closedMesh(after)).toBe(true);
     checkNormals(model.mesh, after);
   });
