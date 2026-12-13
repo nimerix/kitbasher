@@ -13,6 +13,7 @@ import {
 } from '../../src/core/refine-mesh';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { polygon } from '../../src/core/reconstruct/polygon';
+import { fitPosts } from '../../src/core/reconstruct/posts';
 import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { reachableArc } from '../../src/core/reconstruct/rims';
@@ -476,6 +477,35 @@ describe('Reconstruct', () => {
     expect(error(model.mesh)).toBeGreaterThan(0.05);
     expect(error(after)).toBeLessThan(0.008);
     checkNormals(model.mesh, after);
+  });
+
+  it('distinguishes small rectangular tips from round pegs in arbitrary poses', () => {
+    const pose = new Matrix4().makeRotationX(0.69).multiply(new Matrix4().makeRotationZ(-0.88));
+    const samples = { step: 0.063, ripple: 0.006, noise: 0.002 };
+    for (const w of [0.31, 0.36, 0.39, 0.42, 0.47, 0.49]) {
+      for (const fillet of [0.094, 0.135, 0.162]) {
+        const { mesh, topology, step } = modelOf(softCylinder(w, 1, fillet, samples), pose);
+        const scan = scanOf(mesh, topology, step, () => {});
+        const field = measure(scan);
+        const claimed = new Set<number>();
+        fitPosts(scan, field, fitProfiles(scan, field, [], true), claimed);
+        expect(claimed.size).toBe(0);
+
+        const model = modelOf(softBox([w, 1, 0.9 * w], fillet, samples), pose);
+        const { after } = solve(model);
+        for (const x of [w, -w])
+          for (const y of [1, -1])
+            for (const z of [0.9 * w, -0.9 * w]) {
+              const target = new Vector3(x, y, z).applyMatrix4(pose).toArray();
+              let error = Infinity;
+              for (let v = 0; v < after.weldedCount; v++)
+                error = Math.min(error, dist(target, 0, after.position, v * 3));
+              expect(error).toBeLessThan(0.02);
+            }
+        expect(closedMesh(after)).toBe(true);
+        checkNormals(model.mesh, after);
+      }
+    }
   });
 
   it('reconstructs all corners of a plate while keeping its rounded relief', () => {
