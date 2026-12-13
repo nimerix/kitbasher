@@ -52,8 +52,10 @@ on connected triangles across the full part, even for a painted repair.
   ends and fit the faces of [small posts](../src/core/reconstruct/posts.ts).
 - For a [ribbed cable](../src/core/reconstruct/ribbed-tubes.ts), follow the
   repeated pattern around the bend. Fit the cable's [path, radius and rib
-  spacing](../src/core/reconstruct/rib-path.ts) together. On a panel or a
-  short run, use the local pattern alone. For a whole part with **Fine
+  spacing](../src/core/reconstruct/rib-path.ts) together. Where two
+  [runs of ribs](../src/core/reconstruct/rib-runs.ts) meet, check whether
+  separate paths explain more of the scan. Accept a shorter visible run
+  only with strong support and similar radius and relief. For a whole part with **Fine
   detail** above zero, **Subdivide ribs** can [sample the fitted curve
   between vertices](../src/core/reconstruct/sample-ribs.ts). It splits
   both faces sharing an edge and checks the result again for folds.
