@@ -69,6 +69,31 @@ describe('local scan folds', () => {
     expect(crossings(mesh).length).toBeGreaterThan(5);
     expect(cleanSurface(mesh, topology, noise, step, settings).moved).toHaveLength(0);
   });
+  it('relaxes two contacting folds only when a short path joins them along the sheet', () => {
+    for (const gap of [6, 7]) {
+      const geometry = new PlaneGeometry(14, 14, 14, 14);
+      const p = geometry.getAttribute('position');
+      p.setXYZ(109, 0.6, 0.1, 0.6);
+      p.setXYZ(109 + gap, -0.6, -0.2, 0.5);
+      const { mesh, topology, step, noise } = modelOf(geometry);
+      const count = crossings(mesh).length;
+      expect(count).toBeGreaterThan(0);
+      const result = cleanSurface(mesh, topology, noise, step, settings);
+      if (gap === 7) {
+        expect(result.moved).toHaveLength(0);
+        continue;
+      }
+      expect(result.repaired).toBe(count);
+      const position = mesh.position.slice();
+      result.moved.forEach((v, i) => {
+        const next = result.position.subarray(3 * i, 3 * i + 3);
+        const delta = next.map((x, k) => x - mesh.position[3 * v + k]);
+        expect(Math.hypot(...delta)).toBeLessThanOrEqual(1.5 * step + 1e-10);
+        position.set(next, 3 * v);
+      });
+      expect(crossings({ ...mesh, position })).toHaveLength(0);
+    }
+  });
   it('finishes a deeper fold within the same total displacement limit', () => {
     const { mesh, topology, step, noise } = foldedPatch(undefined, -0.5);
     const result = cleanSurface(mesh, topology, noise, step, settings);
