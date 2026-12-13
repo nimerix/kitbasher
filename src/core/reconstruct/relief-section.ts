@@ -128,14 +128,23 @@ export function reliefPatch(
   const gap = (x: number, y: number) => height(cap, x, y) - height(floor, x, y);
   if (peaks.some((r) => gap(r.x, r.y) < 0.58 * depth || gap(r.x, r.y) > 1.48 * depth)) return;
   for (const r of samples) r.t = r.d = (r.d * depth) / Math.max(2.4, Math.min(7.6, gap(r.x, r.y)));
-  const point = (x: number, y: number, d: number) => {
-    const z = height(cap, x, y) - (d / depth) * gap(x, y);
+  const base = depth + 0.05;
+  const level = (x: number, y: number, d = base) => height(cap, x, y) - (d / depth) * gap(x, y);
+  const point = (x: number, y: number, d: number, below = 0) => {
+    const z = level(x, y, d) - below;
     return mean.map((v, k) => v + h * (x * a[k] + y * b[k] + z * c[k])) as Vec3;
   };
   return {
     samples,
     data: new Map(samples.map((r) => [r.v, r])),
     depth,
+    base,
+    level,
+    local: (position: Float64Array, i: number) => ({
+      x: along(position, i, mean, 0, a, 0) / h,
+      y: along(position, i, mean, 0, b, 0) / h,
+      z: along(position, i, mean, 0, c, 0) / h,
+    }),
     point,
     pole: peaks.reduce((p, r) => (r.c > p.c ? r : p)).v,
   };

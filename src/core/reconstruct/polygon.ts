@@ -127,5 +127,5 @@ export function polygon(points: Vec3[]) {
       result[i] = point.map((x, k) => x + (end.point[k] - x) * u) as Vec3;
     }
   }
-  return result;
+  return { samples: result, corners: vertices.map(({ point }) => point) };
 }

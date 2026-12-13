@@ -24,7 +24,7 @@ import { fitProfiles, releaseFragments } from '../../src/core/reconstruct/profil
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { projectCurve, reachableArc } from '../../src/core/reconstruct/rims';
 import { fitCircle, onCircle, type Circle } from '../../src/core/refine-polyline';
-import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
+import { dist, dot, measure, next, scanOf } from '../../src/core/reconstruct/scan';
 import { fitSlots } from '../../src/core/reconstruct/slots';
 import { closedMesh, modelOf } from '../helpers/refine';
 import {
@@ -286,7 +286,7 @@ describe('Reconstruct', () => {
     expect(weight[row(32, 67)]).toBe(1);
   });
 
-  it('fits both sides of a raised outline without closing its central opening', () => {
+  function raisedMark(channel = false) {
     // Four narrow strokes intersect an annulus on a curved face. Round off
     // an initially linear drafted wall, then add irregular sampling and noise.
     const distance = (x: number, z: number) => {
@@ -296,17 +296,31 @@ describe('Reconstruct', () => {
       return Math.min(Math.abs(r - 0.65), Math.max(0.62 - r, Math.min(a, b)));
     };
     const base = (x: number, z: number) => -0.05 * x * x - 0.04 * z * z;
-    const roll = (d: number) => 0.035 * Math.log1p(Math.exp(d / 0.035));
+    const roll = (d: number, r = 0.035) => r * Math.log1p(Math.exp(d / r));
+    const width = 1.57;
     const model = modelOf(
       heightField(
-        1.93,
+        channel ? width + 0.65 : 1.93,
         (x, z) => {
           const d = distance(x, z);
-          return base(x, z) + (0.244 * (roll(0.2 - d) - roll(0.14 - d))) / 0.06;
+          const y = base(x, z) + (0.244 * (roll(0.2 - d) - roll(0.14 - d))) / 0.06;
+          if (!channel) return y;
+          // A 0.19 mm recess around an octagon. The steep inner wall
+          // spans just one or two grid cells on the axis-aligned sides.
+          const t =
+            Math.max(Math.abs(x), Math.abs(z), (Math.abs(x) + Math.abs(z)) * Math.SQRT1_2) - width;
+          const down = (roll(t, 0.025) - roll(t - 0.06, 0.025)) / 0.06;
+          const up = (roll(t - 0.157, 0.025) - roll(t - 0.31, 0.025)) / 0.153;
+          return y - 0.19 * (down - up);
         },
         { step: 0.045, ripple: 0.002, noise: 0.0006, seed: 2, indexed: true },
       ),
     );
+    return { model, base, distance, width };
+  }
+
+  it('fits both sides of a raised outline without closing its central opening', () => {
+    const { model, base, distance } = raisedMark();
     const { after } = solve(model);
     const inspect = ({ position: p, weldedCount: n }: RefineMesh) => {
       const bins = new Float64Array(36).fill(Infinity);
@@ -329,6 +343,45 @@ describe('Reconstruct', () => {
     checkNormals(model.mesh, after);
   });
 
+  it('keeps both creases across all sides of a narrow recessed border', () => {
+    const { model, base, width } = raisedMark(true);
+    const { after } = solve(model);
+    const { index } = scanOf(model.mesh, model.topology, model.step, () => {});
+    // Intersect the actual triangles with ten planes on each side, so
+    // denser vertex sampling cannot improve the score by itself.
+    function error({ position: p }: RefineMesh, offset: number) {
+      const cuts = new Float64Array(80).fill(Infinity);
+      for (let side = 0; side < 8; side++) {
+        const angle = (side * Math.PI) / 4,
+          c = Math.cos(angle),
+          s = Math.sin(angle);
+        for (let e = 0; e < index.length; e++) {
+          const i = 3 * index[e],
+            j = 3 * index[next(e)];
+          const a = p[i + 2] * c - p[i] * s,
+            b = p[j + 2] * c - p[j] * s;
+          if (a >= b || a > 0.45 || b < -0.45) continue;
+          for (let k = 0; k < 10; k++) {
+            const t = ((k - 4.5) * 0.094 - a) / (b - a);
+            if (t < 0 || t > 1) continue;
+            const at = (axis: number) => p[i + axis] + t * (p[j + axis] - p[i + axis]);
+            const x = at(0),
+              z = at(2),
+              slot = side * 10 + k;
+            const d = Math.hypot(x * c + z * s - width - offset, base(x, z) - at(1) - 0.19);
+            cuts[slot] = Math.min(cuts[slot], d);
+          }
+        }
+      }
+      return Math.max(...cuts);
+    }
+    expect(error(model.mesh, 0.06)).toBeGreaterThan(0.045);
+    expect(error(model.mesh, 0.157)).toBeGreaterThan(0.035);
+    expect(error(after, 0.06)).toBeLessThan(0.015);
+    expect(error(after, 0.157)).toBeLessThan(0.023);
+    checkNormals(model.mesh, after);
+  });
+
   it('keeps round supports round and fits sides with uneven sample spacing', () => {
     const circle = Array.from({ length: 96 }, (_, i) => {
       const angle = (i * Math.PI) / 48,
@@ -342,7 +395,8 @@ describe('Reconstruct', () => {
         outline.push([sign * (16 - 32 * (i / 32) ** 1.4), sign * (10 + 0.07 * Math.cos(i)), 0]);
       for (let i = 0; i < 20; i++) outline.push([-16 * sign, sign * (10 - i), 0]);
     }
-    const result = polygon(outline)!;
+    const { samples: result, corners } = polygon(outline)!;
+    expect(corners).toHaveLength(4);
     expect(result).toHaveLength(outline.length);
     for (const [x, y] of result)
       expect(Math.min(Math.abs(Math.abs(x) - 16), Math.abs(Math.abs(y) - 10))).toBeLessThan(0.1);
