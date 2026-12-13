@@ -15,8 +15,7 @@ shapes in the current result. Other areas may still have been smoothed.
 
 To fit a seam more strongly than the rest, switch to **Painted area**, paint
 across the seam and set **Fit strength** higher than **Outside paint**. Leave
-the latter at zero for a strictly local change. Reverse the strengths to
-protect a painted detail. **Update reconstruction** uses the same input mesh
+the latter at zero for a strictly local change. **Update reconstruction** uses the same input mesh
 with the latest paint while that input is available in the session. **Apply**
 commits the current geometry. The overlay is temporary.
 
@@ -26,6 +25,20 @@ side. Avoid crossing a rim or engraving you want to keep. With **Outside
 paint** at zero, only this strip is rebuilt. Raise it to fit the rest of
 the part using the repaired surface. After a fit, **Show paint** reveals
 the stroke again. Editing the stroke also brings it back.
+
+### Protecting a detail
+
+If a cable picks up an extra crease or a corner becomes too sharp, choose
+**Exclude** and brush over the detail. You can paint directly on a fitted
+preview. **Painted area** and **Exclude** use the same selection. Hold Alt
+to erase or use **Clear exclusions** to start over.
+
+Solid orange keeps the original triangles. The fade shows where the fit
+blends back in. **Feather** sets the width in millimeters, starting at
+0.5 mm. [The blend](../src/core/refine-exclude.ts) follows the connected
+surface so it cannot jump across a gap to another cable. Choose
+**Update reconstruction** to see the result. **Show paint** reveals the
+mask again. Apply after inspecting the transition from both sides.
 
 ### How the fit works
 
@@ -50,13 +63,15 @@ on connected triangles across the full part, even for a painted repair.
   when the radius stays consistent. Follow the
   [bends of narrow strips](../src/core/reconstruct/swept-end.ts) to their
   ends and fit the faces of [small posts](../src/core/reconstruct/posts.ts).
+  Confirm a [round end](../src/core/reconstruct/round-ends.ts) using its
+  flat center and a consistent wall radius at two depths.
 - For a [ribbed cable](../src/core/reconstruct/ribbed-tubes.ts), follow the
   repeated pattern around the bend. Fit the cable's [path, radius and rib
   spacing](../src/core/reconstruct/rib-path.ts) together. Where two
   [runs of ribs](../src/core/reconstruct/rib-runs.ts) meet, check whether
   separate paths explain more of the scan. Accept a shorter visible run
-  only with strong support and similar radius and relief. For a whole part with **Fine
-  detail** above zero, **Subdivide ribs** can [sample the fitted curve
+  only with strong support and similar radius and relief. In **Whole part**
+  and **Exclude** with **Fine detail** above zero, **Subdivide ribs** can [sample the fitted curve
   between vertices](../src/core/reconstruct/sample-ribs.ts). It splits
   both faces sharing an edge and checks the result again for folds.
 - Recover a [raised outline and its backing](../src/core/reconstruct/relief.ts)
@@ -73,8 +88,11 @@ on connected triangles across the full part, even for a painted repair.
   stroke. Use the slopes along the fixed border to join them. Skip areas
   without enough support. A narrow repair cannot bring two offset halves
   into alignment if both are fixed outside the stroke.
-- [Smooth between the fitted edges](../src/core/reconstruct/fair.ts) and
+- [Check crease continuity](../src/core/reconstruct/guides.ts) across
+  connected samples. [Smooth between the fitted edges](../src/core/reconstruct/fair.ts) and
   retain supported relief and repeating ribs according to **Fine detail**.
+  [Relax sharp turns at joins](../src/core/reconstruct/joins.ts) where
+  neither a measured crease nor a fitted feature supports the turn.
   [Limit displacement](../src/core/reconstruct/guard.ts) after blending the
   selected strengths. Reduce movement near thin or crossed triangles.
 
@@ -82,6 +100,9 @@ By default, the fit moves vertices and keeps the triangles. If **Subdivide
 ribs** adds triangles, the preview shows how many. Painting on a subdivided
 face marks its original triangle so the stroke survives changes in sampling.
 Updating with **Painted area** returns to the original triangle layout.
+Updating with **Exclude** keeps the painted triangles intact and still
+allows subdivision elsewhere. Excluded triangles stay out of fold repair
+and protected islands stay out of speck removal.
 **Repair folds** allows a local correction where a triangle already folds
 back over its neighbors. The tool cannot fill holes or determine dimensions
 that the scan lost. Check mating clearances before printing.
