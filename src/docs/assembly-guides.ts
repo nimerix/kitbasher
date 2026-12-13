@@ -521,7 +521,7 @@ export const assemblyGuides: DocArticle[] = [
     id: 'refine',
     title: 'Refine edges and surfaces on a scan',
     description:
-      'Rebuild softened edges, clean up painted areas or the whole part, and review proposed fixes on a scanned part.',
+      'Pick a surface, brush out scan seams, rebuild softened edges or clean up the whole part.',
     group: 'Build & assemble',
     icon: 'zap',
     intro:
@@ -668,13 +668,41 @@ export const assemblyGuides: DocArticle[] = [
         },
       },
       {
+        id: 'pick-a-surface',
+        title: 'Pick a surface',
+        paragraphs: [
+          'Use Region → Pick for a feature such as a stud, socket or vent. Click inside the feature, away from its rim. Refine follows connected triangles and previews a correction. The pick works even if Detect missed the feature.',
+          'Look for starts on Auto, which tries a plane, cylinder and sphere. Choose a specific shape to guide the next pick, including Cone for a tapered wall. Try Wider if the selection stops short. Aggressive tolerates larger deviations and can include nearby detail.',
+          'To correct the outline, keep one region selected and switch to Manual. Paint the triangles to change, then choose Add paint or Subtract paint. Review the treatment and choose Accept. Apply saves accepted changes to the part.',
+        ],
+      },
+      {
+        id: 'repair-scan-seams',
+        title: 'Brush out a scan seam',
+        paragraphs: [
+          'A raised line or groove can split a single curved surface into several colored patches. Mark the defect so Refine can fit a shape from the surfaces on either side. This works on connected triangles. It leaves open gaps between separate pieces alone.',
+        ],
+        image: referenceImages.refineSeams,
+        steps: [
+          'Choose Region → Seams. Use Find surfaces on part to see the patches, or start painting right away. If you already ran Detect, choose Edit seams.',
+          'Use a narrow brush and paint along the seam, covering both sides. Keep intentional details out of the amber marks. Hold Alt or choose Erase to trim a stroke. Seam marks and ordinary paint are separate.',
+          'Choose Fit across seams. The brush starts on Aggressive. Leave Only near strokes on to blend the repair into the surrounding scan, or turn it off to treat the full fitted region.',
+          'Turn off Surface colors to inspect the preview. Hold for original compares it with the start of the session. To retry, choose Edit marks, adjust the strokes or the fit, then choose Fit across seams again.',
+          'Choose Accept to keep the preview in Refine, then Apply to update the part. Amber marks that did not fit stay available to edit or clear.',
+        ],
+        note: {
+          title: 'Protect intentional detail',
+          text: 'Keep detail protects raised and recessed features outside the marked seam. Brush only the line you want to remove. If the fit spreads around a rim, try a narrower brush, Standard or a specific shape.',
+        },
+      },
+      {
         id: 'treat-a-region',
         title: 'Treat a painted region',
         paragraphs: [
           'A region cleans up an area you paint: it smooths it, flattens it, or snaps it to a shape.',
         ],
         steps: [
-          'In Region mode, paint the area to treat. Hold Alt or choose Erase to remove paint; [ and ] shrink or grow the brush.',
+          'In Region → Manual, paint the area to treat. Hold Alt or choose Erase to remove paint. Use [ and ] to shrink or grow the brush.',
           'Choose Make region.',
           'Choose a Treatment: Smooth, Flatten, or Shape.',
           'Adjust Strength, Keep detail, and Blend, then review the preview. To set Blend, turn off Automatic blend.',
@@ -682,7 +710,7 @@ export const assemblyGuides: DocArticle[] = [
         ],
         note: {
           title: 'When the area is too small',
-          text: 'The tool shows This area is too small to fit a surface. Paint more of it. Painting more does not enlarge a region you have made: dismiss it, paint the larger area, and choose Make region again. With Sweep, this notice also appears when Sweep cannot fit the selected surface.',
+          text: 'Select one pending region, paint around it in Manual, then choose Add paint. If a sweep still cannot fit, try a different shape.',
         },
       },
       {
@@ -729,6 +757,7 @@ export const assemblyGuides: DocArticle[] = [
         ],
         steps: [
           'Under Find, choose Edges, Surfaces or Both. Under Look in, choose Whole part or Painted area. On a detailed scan, paint one feature and its surroundings to keep the list short.',
+          'For surfaces, start with Standard. If a seam divides one surface into several patches, choose Wider or Aggressive and run the search again. Inspect the new boundaries around rims and small details.',
           'Raise Sensitivity to include softer edges. Raise Minimum length to leave out smaller features.',
           'Choose Find edges, Find surfaces or Find edges and surfaces. Cancel below the progress bar stops the search.',
           'Use Next and Previous to preview one proposal at a time, or click a proposal on the part. Shift-click adds or removes a proposal from the selection. Select all proposed includes every pending guide and region.',

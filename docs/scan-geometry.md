@@ -1,10 +1,11 @@
 # Isolating features on a scanned miniature
 
-**Try a surface picker in Refine → Region first.** Choose a plane, sphere or cylinder, click
-inside the feature, then inspect and adjust the selection with the existing brush. The user
-can see where the shape stops before deciding whether to smooth, flatten or reshape it.
+**Refine → Region → Pick** now follows a feature from a click. Use **Manual** to adjust
+its outline or **Seams** to mark a ridge that divides the surface. **Detect** offers
+Standard, Wider and Aggressive fits. The [surface picker](../src/core/refine-surface.ts)
+uses the scan's measured noise when ranking candidates at every setting.
 
-This is a local feasibility study against Kitbasher `a7c9791`. It changes no editor behavior.
+The results below are from the original feasibility study against Kitbasher `a7c9791`.
 The probes used Kitbasher's geometry code and the meshoptimizer binding already in the repo.
 [ScanRuler 0.15.0][scan] supplied ideas. No ScanRuler code or scan files are included.
 
