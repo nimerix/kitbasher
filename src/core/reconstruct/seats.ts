@@ -10,7 +10,7 @@ interface Ring {
   chain: number[];
   inside: Set<number>;
 }
-interface Seat {
+export interface Seat {
   centre: Vec3;
   axis: Vec3;
   height: number;
@@ -176,6 +176,12 @@ export function fitSeats(scan: Scan, field: Field, fit: Forms, profiles: Profile
     const pole = patch.reduce((a, b) => (axial[a] < axial[b] ? a : b));
     const opening = contour(scan, vertices, pole, depth, radial, axial, ri, radius, height, true);
     if (!opening || opening.inside.size - opening.chain.length < patch.length * 0.8) continue;
+    // A tapered surround may itself fit a band of a larger sphere. It does
+    // not describe the bottom of the socket enclosed by that band.
+    let outliers = 0;
+    for (const v of opening.inside)
+      if (Math.abs(dist(p, 3 * v, centre, 0) - radius) > 2 * h) outliers++;
+    if (outliers > opening.inside.size * 0.06) continue;
     const rings = [opening];
     const rim = new Int32Array(sectors).fill(-1),
       best = new Float64Array(sectors);
