@@ -41,6 +41,8 @@ export interface CleanResult {
   position: Float64Array;
   /** Welded vertices along reconstructed edges that separate normal fans. */
   creases: Uint32Array;
+  /** Preview only. One fitted surface class per triangle, zero for unclassified. */
+  fits?: Uint8Array;
   /** The resolved feature size, mm. */
   size: number;
   /** Vertices kept in place because moving them would fold or collapse a triangle. */
@@ -175,18 +177,25 @@ export function cleanSurface(
   let result: CleanResult;
   if (input.reconstruction) {
     check();
-    const { free } = freeVertices(mesh, topology, input.triangles, false);
-    const { position, held, creases } = reconstruct(
+    const { free, region } = freeVertices(mesh, topology, input.triangles, false);
+    const blend = !!input.triangles?.length && input.reconstruction.outside > 0;
+    const editable = blend ? freeVertices(mesh, topology, null, false).free : free;
+    // At zero inside strength even a vertex shared with an unpainted
+    // triangle belongs to the protected area.
+    if (blend && !input.reconstruction.strength)
+      for (let v = 0; v < editable.length; v++) if (region[v]) editable[v] = 0;
+    const { position, held, creases, fits } = reconstruct(
       mesh,
       topology,
       step,
-      free,
+      editable,
       input.reconstruction,
       progress,
       check,
       input.repairFolds,
+      blend ? free : undefined,
     );
-    result = { ...emptyResult(plan.size), held, creases };
+    result = { ...emptyResult(plan.size), held, creases, fits };
     collectMoves(mesh, { ...mesh, position }, result);
   } else {
     result = plan.square

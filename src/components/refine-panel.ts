@@ -1,5 +1,6 @@
 import {
   autoCleanSize,
+  fitTint,
   maxCleanDepth,
   minCleanSize,
   maxCleanSize,
@@ -10,6 +11,19 @@ import type { RegionSolve } from '../core/refine-region';
 import type { RefineFeature, RefineSession } from '../core/store';
 
 export { piecesWarning } from '../core/store';
+
+/** Share the surface palette with Detect. Fit colors identify kinds of
+ * surfaces, so each keeps the same swatch from one reconstruction to the next. */
+export const fitKey = [
+  { id: fitTint.socket, name: 'Sockets', color: '#5586dc' },
+  { id: fitTint.relief, name: 'Relief', color: '#ca5989' },
+  { id: fitTint.slot, name: 'Slots', color: '#6db8ac' },
+  { id: fitTint.ball, name: 'Balls', color: '#c59338' },
+  { id: fitTint.rim, name: 'Rims', color: '#955bb8' },
+  { id: fitTint.bevel, name: 'Flares', color: '#51b0d1' },
+  { id: fitTint.cylinder, name: 'Cylinders', color: '#acaf48' },
+  { id: fitTint.seam, name: 'Seams', color: '#c26f51' },
+].sort((a, b) => a.id - b.id);
 
 const triangles = (n: number) => (n === 1 ? '1 triangle' : `${n} triangles`);
 

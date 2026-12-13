@@ -1,7 +1,11 @@
 import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { cleanSurface, type CleanInput } from '../../src/core/refine-clean';
-import { cleanDefaults, reconstructionDefaults } from '../../src/core/refine-clean-settings';
+import {
+  cleanDefaults,
+  fitTint,
+  reconstructionDefaults,
+} from '../../src/core/refine-clean-settings';
 import { weldedPositionIndex } from '../../src/core/mesh-topology';
 import {
   cloneRefineMesh,
@@ -772,6 +776,49 @@ describe('Reconstruct', () => {
     expect(closedMesh(full)).toBe(true);
     expect(model.mesh.position).toEqual(p);
     checkNormals(model.mesh, full);
+  });
+
+  it('blends two strengths on one fit and maps only the surfaces that moved', () => {
+    const model = modelOf(rippledSphere(1.2, { step: 0.095 }));
+    const { mesh } = model;
+    const paint: number[] = [];
+    for (let t = 0; t < mesh.triangleCount; t++)
+      if (([0, 1, 2] as const).every((k) => mesh.position[weldedCorner(mesh, t, k) * 3] > 0))
+        paint.push(t);
+    const triangles = Uint32Array.from(paint);
+    const reconstruction = { ...reconstructionDefaults, outside: 0.28 };
+    const { after: full } = solve(model);
+    const { after: mixed, result } = solve(model, { triangles, reconstruction });
+    expect(result.fits?.length).toBe(mesh.triangleCount);
+    expect(result.fits?.filter((v) => v === fitTint.ball).length).toBeGreaterThan(
+      mesh.triangleCount * 0.9,
+    );
+    const { after: local, result: areas } = solve(model, { triangles });
+    const { after: protectedPart } = solve(model, {
+      triangles,
+      reconstruction: { ...reconstruction, strength: 0 },
+    });
+    const painted = new Set(paint);
+    expect(areas.fits?.some((v, t) => v !== 0 && !painted.has(t))).toBe(false);
+    let middle = 0;
+    for (let v = 0; v < mesh.weldedCount; v++) {
+      const i = 3 * v,
+        x = mesh.position[i];
+      const move = (m: RefineMesh) => dist(m.position, i, mesh.position, i);
+      const raw = move(full);
+      if (x > 0.75) {
+        expect(move(protectedPart)).toBe(0);
+        expect(move(mixed)).toBeCloseTo(raw, 5);
+      } else if (x < -0.75) {
+        expect(move(local)).toBe(0);
+        expect(move(mixed)).toBeCloseTo(raw * 0.28, 5);
+      } else if (raw > 0.001 && move(mixed) > raw * 0.32 && move(mixed) < raw * 0.95) middle++;
+    }
+    expect(middle).toBeGreaterThan(20);
+    checkNormals(mesh, mixed);
+    expect(solve(model, { triangles: new Uint32Array(), reconstruction }).result.moved.length).toBe(
+      0,
+    );
   });
 
   it('only moves painted interiors and keeps open borders and marked creases fixed', () => {

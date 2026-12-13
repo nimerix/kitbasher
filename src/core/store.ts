@@ -535,7 +535,7 @@ export interface RefineSession {
     where: 'part' | 'painted';
     running: boolean;
   };
-  clean: CleanSettings & { where: 'part' | 'painted'; running: boolean };
+  clean: CleanSettings & { where: 'part' | 'painted'; running: boolean; showFits: boolean };
   /** Triangles of the working surface that the last accept folded over. */
   folds: Uint32Array;
   /** Triangles of the working surface that the last accept's cuts left straddling an edge. */
@@ -4806,11 +4806,12 @@ export const useEditor = create<EditorState>((set, get) => ({
   cleanRefine: async (action = 'add') => {
     const refine = readyRefine();
     if (!refine || refine.clean.running || refine.detect.running || refine.surface.running) return;
-    const { where, running: _running, ...settings } = refine.clean;
+    const { where, running: _running, showFits: _showFits, ...settings } = refine.clean;
     if (where === 'painted' && !refine.triangles.length) return;
     const previous = action === 'update' ? refine.undo.at(-1) : null;
     if (action === 'update' && !canUpdateClean(refine)) return;
-    const model = previous?.model ?? refine.model!;
+    const refit = previous && reconstructionSource(refine);
+    const model = refit ?? previous?.model ?? refine.model!;
     const controller = new AbortController();
     refineJobs.add(controller);
     refineClean = controller;
@@ -4829,7 +4830,11 @@ export const useEditor = create<EditorState>((set, get) => ({
         {
           ...settings,
           triangles:
-            where === 'painted' ? Uint32Array.from(previous?.triangles ?? refine.triangles) : null,
+            where === 'painted'
+              ? Uint32Array.from(
+                  refit ? refine.triangles : (previous?.triangles ?? refine.triangles),
+                )
+              : null,
         },
         controller.signal,
         (progress) => updateTask(taskId, { progress }),
@@ -4858,7 +4863,9 @@ export const useEditor = create<EditorState>((set, get) => ({
       !live ||
       live.id !== refine.id ||
       live.model !== refine.model ||
+      live.clean.where !== where ||
       (where === 'painted' && live.triangles !== refine.triangles) ||
+      (refit && reconstructionSource(live) !== refit) ||
       (previous && (live.undo.at(-1) !== previous || !canUpdateClean(live)))
     ) {
       cancelTask(taskId);
@@ -4880,7 +4887,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const latest = get().refine!;
     // A prior Square may have split triangles. Start again with the original paint,
     // features and warnings, so a changed cut cannot leave stale triangle references.
-    const source = previous ?? latest;
+    const source = refit ? latest : (previous ?? latest);
     const { folds, skipped } = previous ? cleanRecords.get(refine.model!)! : latest;
     const publish = (next: Pick<RefineStep, 'model' | 'features'> & Partial<RefineSession>) => {
       const triangles = next.triangles ?? source.triangles;
@@ -4892,8 +4899,13 @@ export const useEditor = create<EditorState>((set, get) => ({
         seams,
         folds,
         skipped,
+        fits: result.fits,
+        reconstruction: settings.reconstruction ? new WeakSet([model]) : undefined,
       });
-      commitRefine({ folds, skipped, triangles, seams, ...next }, action === 'update');
+      // A brush stroke made on the result is its own undo step. Keep it
+      // when refitting, then coalesce slider changes on that same paint.
+      const replace = !!previous && previous.model !== latest.model;
+      commitRefine({ folds, skipped, triangles, seams, ...next }, replace);
     };
     if (result.mesh) {
       // Square cut the surface: paint, regions and marked folds follow each split triangle into
@@ -6486,7 +6498,7 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
     surfaceFit: 'standard',
     running: false,
   },
-  clean: { where: 'part', ...cleanDefaults, running: false },
+  clean: { where: 'part', ...cleanDefaults, running: false, showFits: false },
   folds: noFolds,
   skipped: noFolds,
   drawing: false,
@@ -6682,10 +6694,12 @@ const preparePicking = (geometry: BufferGeometry) =>
   void import('./bvh').then(({ prepareForPicking }) => prepareForPicking(geometry));
 
 /** The buffers behind a model's arrays. */
-const modelBuffers = ({ mesh, topology }: RefineModel) =>
-  [...Object.values(mesh), ...Object.values(topology)].flatMap((value) =>
-    ArrayBuffer.isView(value) ? [value.buffer] : [],
-  );
+const modelBuffers = (model: RefineModel) =>
+  [
+    ...Object.values(model.mesh),
+    ...Object.values(model.topology),
+    cleanRecords.get(model)?.fits,
+  ].flatMap((value) => (ArrayBuffer.isView(value) ? [value.buffer] : []));
 
 const refineStep = ({
   model,
@@ -6762,11 +6776,36 @@ export function commitRefine(next: Partial<RefineSession>, replaceLast = false) 
 const cleanRecords = new WeakMap<
   RefineModel,
   Pick<RefineSession, 'features' | 'triangles' | 'seams' | 'folds' | 'skipped'> &
-    Pick<RefineSession['clean'], 'where'>
+    Pick<RefineSession['clean'], 'where'> & {
+      fits?: Uint8Array;
+      reconstruction?: WeakSet<RefineModel>;
+    }
 >();
+
+/** The labels belong to this exact preview, including after undo. */
+export const reconstructionFits = (model: RefineModel) => cleanRecords.get(model)?.fits;
+
+/** Reconstruction preserves triangle identities. The current paint can
+ * therefore be replayed on the input even after painting on the preview.
+ * Only reference models the undo budget is already keeping. */
+function reconstructionSource(refine: RefineSession) {
+  if (!refine.clean.reconstruction || !refine.model) return;
+  const record = cleanRecords.get(refine.model);
+  if (
+    !record?.reconstruction ||
+    record.features !== refine.features ||
+    record.seams !== refine.seams
+  )
+    return;
+  const sources = record.reconstruction;
+  if (refine.start && sources.has(refine.start)) return refine.start;
+  return refine.undo.find(({ model }) => sources.has(model))?.model;
+}
 export function canUpdateClean(refine: RefineSession) {
   const step = refine.undo.at(-1);
   const record = refine.model && cleanRecords.get(refine.model);
+  if (refine.clean.reconstruction && record?.reconstruction)
+    return !!step && !!reconstructionSource(refine);
   return (
     !!step &&
     step.model !== refine.model &&

@@ -24,7 +24,7 @@ import {
   useAlongPreset,
 } from './helpers/refine';
 import { serializeGeometry } from '../../src/core/geometry';
-import { heightField, slottedPlate } from '../helpers/soft-edges';
+import { heightField, rippledSphere, slottedPlate } from '../helpers/soft-edges';
 import type { RegionSolve } from '../../src/core/refine-region';
 import type { RefineMode } from '../../src/core/store';
 import type { BufferGeometry } from 'three';
@@ -1977,6 +1977,75 @@ test('previews scan reconstruction, updates the same pass and applies a painted 
   await button('Apply').click();
   await expect.poll(async () => (await partMesh(page)).sum).not.toBe(original.sum);
   expect((await partMesh(page)).count).toBe(original.count);
+});
+
+test('shows fit colors, paints on the result and refits from the same scan', async ({ page }) => {
+  const geometry = serializeGeometry(rippledSphere(1.2, { step: 0.095 }));
+  const scene = { ...fixture, parts: [{ ...fixture.parts[0], geometry }] };
+  await openRefine(page, { scene, view: '7' });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const select = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  const colors = page.getByRole('switch', { name: 'Fit colors' });
+  const busy = () => inStore(page, (s) => s.refine!.clean.running);
+  const below = () =>
+    inStore(page, (s) => {
+      const { model, start } = s.refine!;
+      const before = start!.mesh.position,
+        now = model!.mesh.position;
+      let total = 0;
+      for (let i = 0; i < before.length; i += 3)
+        if (before[i + 1] < -0.65)
+          for (let k = i; k < i + 3; k++) total += Math.abs(before[k] - now[k]);
+      return total;
+    });
+  await select('Clean');
+  await select('Reconstruct');
+  await button('Reconstruct surface').click();
+  await expect(colors).toBeVisible();
+  const full = await below();
+  expect(full).toBeGreaterThan(0);
+  await expect(colors).not.toBeChecked();
+  await colors.click();
+  await expect(colors).toBeChecked();
+  const legend = page.getByRole('list', { name: 'Fitted surfaces' });
+  await expect(legend).toContainText('Balls');
+  await expect(legend).not.toContainText('Sockets');
+  await select('Painted area');
+  const outside = page.getByRole('spinbutton', { name: 'Outside paint', exact: true });
+  await expect(outside).toHaveValue('0');
+  await brushRadius(page, 0.65);
+  await drag(page, [
+    [-0.25, 1.17, 0],
+    [0.25, 1.17, 0],
+  ]);
+  const painted = () => inStore(page, (s) => s.refine!.triangles.length);
+  const marks = await painted();
+  expect(marks).toBeGreaterThan(30);
+  const update = button('Update reconstruction');
+  await update.click();
+  await expect.poll(busy).toBe(false);
+  expect(await below()).toBe(0);
+  await expect(colors).toBeChecked();
+  const history = await steps(page);
+  await outside.fill('30');
+  await outside.press('Enter');
+  await update.click();
+  await expect.poll(busy).toBe(false);
+  expect((await below()) / full).toBeCloseTo(0.3, 3);
+  expect(await steps(page)).toEqual(history);
+  await undo(page);
+  expect(await below()).toBe(full);
+  expect(await painted()).toBe(marks);
+  await undo(page);
+  expect(await painted()).toBe(0);
+  await undo(page);
+  expect(await below()).toBe(0);
+  await expect(colors).toHaveCount(0);
+  await redo(page);
+  await expect(colors).toBeChecked();
+  await colors.click();
+  await expect(colors).not.toBeChecked();
+  await expect(legend).toHaveCount(0);
 });
 
 test('cleans the whole part, steps back, then cleans a painted area and applies', async ({

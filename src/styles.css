@@ -4872,6 +4872,26 @@ optgroup {
   padding: 0;
   border: 0;
 }
+.refine-fit-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  list-style: none;
+  color: var(--muted);
+  font-size: 11px;
+  margin: 2px 0 12px;
+  padding: 0;
+}
+.refine-fit-key li {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.refine-fit-key span {
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+}
 .refine-compare[aria-pressed='true'] {
   color: var(--accent-text);
   background: var(--selected);

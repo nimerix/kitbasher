@@ -25,6 +25,7 @@ import type { RefineModel } from '../core/refine-model';
 import type { RegionSolve } from '../core/refine-region';
 import {
   chosenRefinePoint,
+  reconstructionFits,
   refineSolved,
   useEditor,
   type RefineFeature,
@@ -32,6 +33,7 @@ import {
 } from '../core/store';
 import { contactColors } from '../core/surfaces';
 import type { Part } from '../core/types';
+import { fitKey } from './refine-panel';
 import { refineCurves, refineHandles, type RefineHandle } from './RefinePointer';
 import { RefineSketch } from './RefineSketch';
 import { seamColor, warpRegionColor } from './SurfacePainter';
@@ -324,16 +326,7 @@ function detailOutline(refine: RefineSession, triangles: Uint32Array, solve: Reg
 }
 
 /** A shared group per colour keeps hundreds of proposed surfaces to a few draw calls. */
-const surfacePalette = [
-  '#5586dc',
-  '#ca5989',
-  '#6db8ac',
-  '#c59338',
-  '#955bb8',
-  '#51b0d1',
-  '#acaf48',
-  '#c26f51',
-];
+const surfacePalette = fitKey.map(({ color }) => color);
 // A fit can replace several fragments at once. Keep the other patches recognizable
 // through selection, comparison with the original, dismissal and undo.
 const surfaceColors = new WeakMap<Uint32Array, number>();
@@ -352,14 +345,16 @@ const tintStyles = [
  * so a draft or a brush stroke moves the tints with the surface. The index is written only when a
  * tinted set changes.
  */
-function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
+function Tints({ refine, part, fits }: { refine: RefineSession; part: Part; fits?: Uint8Array }) {
   const invalidate = useThree((s) => s.invalidate);
   const preview = refine.preview!;
   const features = refine.mode === 'clean' ? [] : refine.features;
   const colored = refine.mode === 'region' || refine.mode === 'detect';
   const manual = refine.mode !== 'region' || refine.surface.tool === 'manual';
   const paint =
-    !manual || (refine.mode === 'clean' && refine.clean.where === 'part') ? null : refine.triangles;
+    fits || !manual || (refine.mode === 'clean' && refine.clean.where === 'part')
+      ? null
+      : refine.triangles;
   const seams = refine.mode === 'region' && refine.surface.tool === 'seams' ? refine.seams : null;
   const pending = features.filter(
     (f): f is RefineFeature & { feature: { type: 'region' } } =>
@@ -376,6 +371,7 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
   const next: unknown[] = [
     preview,
     refine.model,
+    fits,
     colored,
     refine.surface.colors,
     paint,
@@ -437,7 +433,11 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
     if (edgeSolves.length) sets[count + 2].push(bandTriangles(refine, edgeSolves));
     if (paint) sets[count + 3].push(paint);
     if (seams) sets[count + 4].push(seams);
-    sets[count + 5].push(refine.folds, refine.skipped);
+    if (fits) {
+      const groups = surfacePalette.map(() => [] as number[]);
+      for (let t = 0; t < fits.length; t++) if (fits[t]) groups[fits[t] - 1].push(t);
+      groups.forEach((list, i) => sets[i].push(list));
+    } else sets[count + 5].push(refine.folds, refine.skipped);
     const total = sets.reduce((sum, set) => sum + set.reduce((n, t) => n + t.length, 0), 0);
     const triangles = refine.model!.mesh.triangleCount;
     const corners = preview.index?.array;
@@ -473,6 +473,7 @@ function Tints({ refine, part }: { refine: RefineSession; part: Part }) {
     attribute.clearUpdateRanges();
     attribute.addUpdateRange(0, at);
     attribute.needsUpdate = true;
+    tint.mesh.renderOrder = fits ? 4 : 5;
     tint.mesh.visible = at > 0;
     invalidate();
     // The key stands for every set tinted.
@@ -660,7 +661,19 @@ export function RefineOverlay({ onPress }: { onPress: () => void }) {
   });
   if (!refine?.model || !refine.preview || !part?.visible || hidden || refine.comparing)
     return null;
-  if (refine.mode === 'clean') return <Tints refine={refine} part={part} />;
+  if (refine.mode === 'clean') {
+    const fits =
+      refine.clean.reconstruction && refine.clean.showFits
+        ? reconstructionFits(refine.model)
+        : undefined;
+    // Keep the dense fit index static while the user paints a small mask.
+    return (
+      <>
+        {fits && <Tints refine={refine} part={part} fits={fits} />}
+        <Tints refine={refine} part={part} />
+      </>
+    );
+  }
   const outlines = refine.features.flatMap((f) => {
     if ((refine.mode === 'region' || refine.mode === 'detect') && !refine.surface.colors) return [];
     if (f.state !== 'pending' || f.feature.type !== 'region' || !refine.selected.includes(f.id))

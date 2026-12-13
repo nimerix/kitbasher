@@ -14,6 +14,7 @@ import {
   canUpdateClean,
   cleanTitle,
   guidePlacements,
+  reconstructionFits,
   refineDraftLimit,
   refineFailure,
   refinePickingPrompt,
@@ -34,6 +35,7 @@ import {
   endOption,
   extendsGuide,
   featureCounts,
+  fitKey,
   fittedLabel,
   foldWarning,
   manualStart,
@@ -1310,6 +1312,8 @@ function CleanControls({ view, owned }: ModeProps) {
   const [lastFit, rememberFit] = useState(reconstructionDefaults);
   const title = cleanTitle(clean);
   const model = view.model!;
+  const fits = reconstruction && reconstructionFits(model);
+  const legend = useMemo(() => fits && fitKey.filter(({ id }) => fits.includes(id)), [fits]);
   const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
   const task = useActivity((s) =>
     s.tasks.find((task) => task.title === title && isTaskActive(task)),
@@ -1319,7 +1323,7 @@ function CleanControls({ view, owned }: ModeProps) {
   const idle =
     !clean.repairFolds &&
     (reconstruction
-      ? !reconstruction.strength
+      ? !reconstruction.strength && (clean.where === 'part' || !reconstruction.outside)
       : !clean.smooth && !clean.sharpen && !clean.polish && !clean.depth && !clean.square);
   const disabled =
     view.detect.running || view.surface.running || idle || (clean.where === 'painted' && !painted);
@@ -1341,9 +1345,28 @@ function CleanControls({ view, owned }: ModeProps) {
         />
         <p className="anchor-help">
           {reconstruction
-            ? 'Fit curves, rims and sockets from the scan. Lower Fit strength to keep more of the original shape.'
+            ? 'Fit curves, rims and sockets. Lower Fit strength to keep more of the scan.'
             : 'Try Hard surface for panels or Reconstruct to recover smooth curves from a scan.'}
         </p>
+        {fits ? (
+          <SwitchRow
+            title="Fit colors"
+            label="Fit colors"
+            checked={clean.showFits}
+            mixed={false}
+            onChange={(showFits) => set({ showFits })}
+          />
+        ) : null}
+        {clean.showFits && legend && (
+          <ul className="refine-fit-key" aria-label="Fitted surfaces">
+            {legend.map(({ id, name, color }) => (
+              <li key={id}>
+                <span style={{ backgroundColor: color }} />
+                {name}
+              </li>
+            ))}
+          </ul>
+        )}
         <Choice
           label="Area"
           value={clean.where}
@@ -1362,6 +1385,20 @@ function CleanControls({ view, owned }: ModeProps) {
               owned={owned}
               onSet={(strength) => set({ reconstruction: { ...reconstruction, strength } })}
             />
+            {clean.where === 'painted' ? (
+              <>
+                <SliderSetting
+                  label="Outside paint"
+                  value={reconstruction.outside}
+                  owned={owned}
+                  onSet={(outside) => set({ reconstruction: { ...reconstruction, outside } })}
+                />
+                <p className="anchor-help">
+                  Fit strength applies inside the paint. Keep Outside paint at zero to leave the
+                  rest untouched.
+                </p>
+              </>
+            ) : null}
             <SliderSetting
               label="Fine detail"
               value={reconstruction.detail}
@@ -1375,7 +1412,7 @@ function CleanControls({ view, owned }: ModeProps) {
               mixed={false}
               onChange={(bridge) => set({ reconstruction: { ...reconstruction, bridge } })}
             />
-            <p className="anchor-help">Continue matching edges across gaps in the scan.</p>
+            <p className="anchor-help">Continue matching curves across scan seams.</p>
           </>
         ) : (
           <>
@@ -1459,7 +1496,11 @@ function CleanControls({ view, owned }: ModeProps) {
           onChange={(repairFolds) => set({ repairFolds })}
         />
         {clean.repairFolds ? (
-          <p className="anchor-help">Untangle small patches where the scan crosses itself.</p>
+          <p className="anchor-help">
+            {reconstruction
+              ? 'Straighten folded slivers and untangle small crossings.'
+              : 'Untangle small patches where the scan crosses itself.'}
+          </p>
         ) : null}
       </fieldset>
       {clean.running ? (
@@ -1488,7 +1529,9 @@ function CleanControls({ view, owned }: ModeProps) {
             {view.updateClean ? 'Update reconstruction' : 'Reconstruct surface'}
           </button>
           {view.updateClean ? (
-            <p className="anchor-help">Updates start from the surface before the last pass.</p>
+            <p className="anchor-help">
+              Updates use the surface from before the fit, with your current paint.
+            </p>
           ) : null}
         </>
       ) : view.updateClean ? (
@@ -1663,7 +1706,7 @@ export function RefineControls() {
               ? view.edited
                 ? 'Apply saves the current surface to the part.'
                 : view.clean.reconstruction
-                  ? 'Reconstruct surface previews the result before Apply.'
+                  ? 'Preview the fit, then Apply to keep it.'
                   : 'Clean surface previews the result before Apply.'
               : counts}
           {view.failure && <span className="refine-refusal">{view.failure}</span>}
