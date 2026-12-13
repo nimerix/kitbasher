@@ -2068,6 +2068,95 @@ test('carries paint between the original triangle layout and subdivided ribs', a
   expect(await inStore(page, (s) => s.scene.parts[0].geometry.index!.count)).toBe(original * 3);
 });
 
+test('excludes painted ribs from an existing fit and restores the fit when cleared', async ({
+  page,
+}) => {
+  const { geometry, bend } = ribbedBend(0.67, 0.39);
+  geometry.computeVertexNormals();
+  const scene = {
+    ...fixture,
+    parts: [{ ...fixture.parts[0], geometry: serializeGeometry(geometry) }],
+  };
+  await openRefine(page, { scene });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const select = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  const count = () => inStore(page, (s) => s.refine!.model!.mesh.triangleCount);
+  const painted = () => inStore(page, (s) => s.refine!.triangles);
+  const busy = () => inStore(page, (s) => s.refine!.clean.running);
+  const update = button('Update reconstruction');
+  const apply = button('Apply');
+  const show = page.getByRole('switch', { name: 'Show paint' });
+  const original = await count();
+  await select('Clean');
+  await select('Reconstruct');
+  await page.getByRole('switch', { name: 'Subdivide ribs' }).click();
+  await button('Reconstruct surface').click();
+  await expect(update).toBeVisible();
+  const dense = await count();
+  expect(dense).toBeGreaterThan(original);
+  await select('Exclude');
+  const width = page.getByRole('spinbutton', { name: 'Feather', exact: true });
+  await expect(width).toHaveValue('0.5');
+  await expect(page.getByRole('switch', { name: 'Subdivide ribs' })).toBeChecked();
+  await expect(page.getByRole('spinbutton', { name: 'Outside paint' })).toHaveCount(0);
+  await brushRadius(page, 0.45);
+  const hit: Vec3 = [bend * Math.cos(0.8), bend * Math.sin(0.8), 0.67];
+  await clickSurface(page, hit);
+  const stroke = await painted();
+  expect(stroke.some((t) => t >= original)).toBe(true);
+  await expect(apply).toBeDisabled();
+  await expect(show).toHaveCount(0);
+  await update.click();
+  await expect.poll(busy).toBe(false);
+  await expect(apply).toBeEnabled();
+  const partial = await count();
+  expect(partial).toBeGreaterThan(original);
+  expect(partial).toBeLessThan(dense);
+  expect(await painted()).toEqual(stroke.filter((t) => t < original));
+  const changed = () =>
+    inStore(page, (s) => {
+      const { start, model, triangles } = s.refine!;
+      const a = start!.mesh;
+      const b = model!.mesh;
+      return triangles.some((t) =>
+        [0, 1, 2].some((k) => {
+          const v = a.weldOf[a.corners[3 * t + k]];
+          return (
+            v !== b.weldOf[b.corners[3 * t + k]] ||
+            [0, 1, 2].some((j) => a.position[3 * v + j] !== b.position[3 * v + j])
+          );
+        }),
+      );
+    });
+  expect(await changed()).toBe(false);
+  await expect(show).not.toBeChecked();
+  await show.click();
+  await expect(show).toBeChecked();
+  await width.fill('0.84');
+  await width.press('Enter');
+  await expect(apply).toBeDisabled();
+  await update.click();
+  await expect.poll(busy).toBe(false);
+  expect(await changed()).toBe(false);
+  await button('Clear exclusions').click();
+  expect(await painted()).toHaveLength(0);
+  await expect(apply).toBeDisabled();
+  await update.click();
+  await expect.poll(count).toBe(dense);
+  await expect(apply).toBeEnabled();
+  await undo(page);
+  await undo(page);
+  expect(await painted()).toEqual(stroke.filter((t) => t < original));
+  expect(await changed()).toBe(false);
+  const masked = await count();
+  await apply.click();
+  await expect.poll(() => inStore(page, (s) => s.refine?.stage)).toBe('ready');
+  expect(await count()).toBe(masked);
+  await page.keyboard.press('Escape');
+  await undo(page);
+  expect(await inStore(page, (s) => s.scene.parts[0].geometry.index!.count)).toBe(original * 3);
+});
+
 test('shows fit colors, paints on the result and refits from the same scan', async ({ page }) => {
   const geometry = serializeGeometry(rippledSphere(1.2, { step: 0.095 }));
   const scene = { ...fixture, parts: [{ ...fixture.parts[0], geometry }] };
