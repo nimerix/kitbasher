@@ -449,6 +449,55 @@ describe('Reconstruct', () => {
     );
   });
 
+  it('keeps a shallow compound curve and distinguishes a repeated rib from a single seam', () => {
+    const support = (x: number, z: number) => -0.127 * x * x - 0.074 * z * z + 0.038 * x * z;
+    const across = (x: number, z: number) => 0.877 * x + 0.48 * z;
+    const rib = (x: number, z: number) => Math.cos((2 * Math.PI * across(x, z)) / 0.365);
+    const samples = { step: 0.061, ripple: 0.001, noise: 0.002 };
+    const height = 0.014;
+    // Measure on the actual triangle interiors, including interpolation error.
+    function relief(mesh: RefineMesh) {
+      let weighted = 0,
+        total = 0,
+        error = 0,
+        count = 0;
+      for (let t = 0; t < mesh.triangleCount; t++) {
+        const ids = ([0, 1, 2] as const).map((k) => 3 * weldedCorner(mesh, t, k));
+        const [x, y, z] = [0, 1, 2].map(
+          (k) => ids.reduce((s, i) => s + mesh.position[i + k], 0) / 3,
+        );
+        if (Math.max(Math.abs(x), Math.abs(z)) > 1.3) continue;
+        const rise = y - support(x, z),
+          c = rib(x, z);
+        weighted += rise * c;
+        total += c * c;
+        error += rise * rise;
+        count++;
+      }
+      return { amplitude: weighted / total, rms: Math.sqrt(error / count) };
+    }
+    const panel = modelOf(heightField(1.82, (x, z) => support(x, z) + height * rib(x, z), samples));
+    const full = solve(panel),
+      flat = solve(panel, {
+        reconstruction: { ...reconstructionDefaults, detail: 0 },
+      });
+    expect(Math.abs(relief(full.after).amplitude - height)).toBeLessThan(0.0015);
+    expect(relief(flat.after).rms).toBeLessThan(0.002);
+    checkNormals(panel.mesh, full.after);
+
+    const seam = modelOf(
+      heightField(
+        1.82,
+        (x, z) => support(x, z) + 0.036 * Math.exp(-((across(x, z) / 0.083) ** 2)),
+        samples,
+      ),
+    );
+    const { after } = solve(seam);
+    expect(relief(after).rms).toBeLessThan(0.0045);
+    expect(Math.abs(relief(after).amplitude)).toBeLessThan(0.001);
+    checkNormals(seam.mesh, after);
+  });
+
   it('preserves exact facets and sharp corners', () => {
     const model = modelOf(new BoxGeometry(2, 2, 2, 14, 14, 14), new Matrix4().makeRotationY(0.44));
     const { result } = solve(model);
