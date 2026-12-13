@@ -16,13 +16,13 @@ import {
   type RefineMesh,
 } from '../../src/core/refine-mesh';
 import { fitFlares } from '../../src/core/reconstruct/flares';
-import { fitForms } from '../../src/core/reconstruct/forms';
+import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitPosts } from '../../src/core/reconstruct/posts';
-import { fitProfiles } from '../../src/core/reconstruct/profiles';
+import { fitProfiles, releaseFragments } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
-import { reachableArc } from '../../src/core/reconstruct/rims';
+import { projectCurve, reachableArc } from '../../src/core/reconstruct/rims';
 import { fitCircle, onCircle, type Circle } from '../../src/core/refine-polyline';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
 import { fitSlots } from '../../src/core/reconstruct/slots';
@@ -243,6 +243,47 @@ describe('Reconstruct', () => {
       if (mesh.position[3 * v] < -2.36 && Math.abs(mesh.position[3 * v + 2]) < 0.44)
         field.k1[v] = 0;
     expect(layers()).toHaveLength(1);
+  });
+
+  it('lets a fitted lip cross a larger primitive without leaving a tooth at either end', () => {
+    const { mesh, topology, step } = modelOf(bowl(0.02));
+    const scan = scanOf(mesh, topology, step, () => {});
+    const profiles = fitProfiles(scan, measure(scan), [], true);
+    const { goal, pin } = profiles;
+    const row = (i: number, j = 56) => mesh.weldOf[1 + j * samples + i];
+    const edge = Array.from({ length: 64 }, (_, i) => row(i));
+    const points = edge.flatMap((v) => [...mesh.position.slice(3 * v, 3 * v + 3)]);
+    const circle = fitCircle(points)!;
+    for (const v of edge) pin[v] = 1;
+    const reserved = new Set<number>();
+    projectCurve(mesh.position, step, profiles, reserved, circle, edge, 'blend');
+    expect(pin[edge[0]]).toBeLessThan(0.1);
+    expect(pin[edge.at(-1)!]).toBeLessThan(0.1);
+    expect(pin[edge[24]]).toBe(1);
+    // The first two traces are isolated. The third meets the fitted edge.
+    for (const v of [row(83), row(94), row(95), row(36, 57)]) pin[v] = 1;
+    releaseFragments(scan, profiles, reserved);
+    expect([pin[row(83)], pin[row(94)], pin[row(95)]]).toEqual([0, 0, 0]);
+    expect(pin[row(36, 57)]).toBe(1);
+    const v = row(32);
+    const radius = Math.hypot(...goal.slice(3 * v, 3 * v + 3)) + step;
+    const weight = new Float32Array(mesh.weldedCount).fill(1);
+    const form = {
+      shape: { kind: 'sphere' as const, center: [0, 0, 0] as [number, number, number], radius },
+      support: 1,
+      alignment: 0.8,
+      vertices: edge,
+    };
+    yieldToEdges(
+      { scan, forms: [form], weight, assigned: new Int32Array(mesh.weldedCount) },
+      profiles,
+      [edge],
+    );
+    expect(weight[v]).toBe(0);
+    expect(weight[row(32, 57)]).toBe(0);
+    expect(weight[row(32, 60)]).toBeGreaterThan(0);
+    expect(weight[row(32, 60)]).toBeLessThan(1);
+    expect(weight[row(32, 67)]).toBe(1);
   });
 
   it('fits both sides of a raised outline without closing its central opening', () => {

@@ -1,5 +1,6 @@
 import { fitShape, shapeDistance, shapeNormal, type Shape } from '../refine-fit';
 import { principalAxes } from '../refine-polyline';
+import type { Profiles } from './profiles';
 import { solveFit } from './quadratic';
 import {
   along,
@@ -313,6 +314,26 @@ export function fitForms(scan: Scan, field: Field, report: (f: number) => void) 
     for (let k = 0; k < 3; k++) fitted[i + k] -= normal[k] * distance * gain;
   }
   return { forms, assigned, weight, scan: withPositions(scan, fitted) };
+}
+
+/** A larger fitted form can cross the ledge of a smaller recess. Let the
+ * measured boundary win where the two surfaces disagree. Fade on the
+ * connected mesh so the wall meets the ledge without a second ridge. */
+export function yieldToEdges(
+  { scan, weight, assigned, forms }: Forms,
+  { goal, pin }: Profiles,
+  edges: number[][],
+) {
+  const conflicts: number[] = [];
+  for (const edge of edges)
+    for (const v of edge) {
+      if (!weight[v] || pin[v] < 0.48) continue;
+      const distance = shapeDistance(forms[assigned[v]].shape, ...at(goal, 3 * v));
+      if (Math.abs(distance) > 0.16 * scan.step) conflicts.push(v);
+    }
+  if (!conflicts.length) return;
+  const depth = rings(scan, conflicts, 10);
+  for (let v = 0; v < depth.length; v++) if (depth[v] < 10) weight[v] *= ease((depth[v] - 1.5) / 8);
 }
 
 /** Fairing can pull a round seat off its fitted sphere. Put its interior back on
