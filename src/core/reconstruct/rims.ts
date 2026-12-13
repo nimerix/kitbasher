@@ -22,7 +22,7 @@ function radiusAt(p: Float64Array, i: number, centre: Vec3, axis: Vec3) {
  * no samples is outside the flange. Trace the rest on actual edges, giving
  * lower cost to points near the bisector of the bent scan. This crosses a
  * seam without jumping between sheets or following a spur down into a fold. */
-function traceArc(
+export function traceArc(
   scan: Scan,
   profile: Circle,
   axis: Vec3,
@@ -97,24 +97,31 @@ function traceArc(
   return null;
 }
 
-function projectCurve(
+export function projectCurve(
   p: Float64Array,
   h: number,
   { goal, pin }: Profiles,
   boundary: Set<number>,
   circle: Circle,
   chain: number[],
+  ends: 'fixed' | 'blend' | 'closed' = 'fixed',
 ) {
   for (let k = 0; k < chain.length; k++) {
     const w = chain[k],
       i = w * 3;
     const sample: Vec3 = [0, 0, 0];
     for (let j = -2; j <= 2; j++) {
-      const v = chain[Math.min(chain.length - 1, Math.max(0, k + j))];
+      const v =
+        chain[
+          ends === 'closed'
+            ? (k + j + chain.length) % chain.length
+            : Math.min(chain.length - 1, Math.max(0, k + j))
+        ];
       for (let l = 0; l < 3; l++) sample[l] += (p[3 * v + l] * (3 - Math.abs(j))) / 9;
     }
     const projection = onCircle(circle, sample);
-    const weight = ease((5.2 - dist(projection, 0, p, i) / h) / 1.8);
+    const fade = ends === 'blend' ? ease(Math.min(k + 1, chain.length - k) / 6) : 1;
+    const weight = fade * ease((5.2 - dist(projection, 0, p, i) / h) / 1.8);
     if (!weight) continue;
     boundary.add(w);
     for (let l = 0; l < 3; l++) goal[i + l] += (projection[l] - goal[i + l]) * weight;

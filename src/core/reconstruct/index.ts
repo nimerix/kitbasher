@@ -1,6 +1,7 @@
 import type { ReconstructionSettings } from '../refine-clean-settings';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import { fair, keepDetail } from './fair';
+import { fitFlares, finishFlares } from './flares';
 import { fitForms, restoreForms } from './forms';
 import { safePositions } from './guard';
 import { fitJunctions } from './junctions';
@@ -80,6 +81,7 @@ export function reconstruct(
   const slots = fitSlots(fitted, field, profiles, reserved);
   report(0.645);
   const relief = fitRelief(scan, original, profiles, reserved);
+  const flares = settings.bridge ? fitFlares(scan, original, seats, profiles, reserved) : [];
   report(0.65);
   const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   report(0.66);
@@ -90,6 +92,7 @@ export function reconstruct(
   finishRelief(result, relief);
   finishSlots(result, profiles, slots);
   finishRims(result, profiles, rims);
+  finishFlares(result, flares);
   finishSeats(result, seats, profiles);
   report(0.82);
   const guarded = safePositions(scan, result.mesh.position, profiles.pin, free, strength, (f) =>

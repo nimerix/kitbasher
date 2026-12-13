@@ -61,22 +61,30 @@ const bowlRadius = 1.35;
 const shelf = -0.19;
 const mouth = Math.sqrt(bowlRadius ** 2 - shelf ** 2);
 
-function bowl() {
+const theta = Math.acos(0.31 / bowlRadius);
+const bevel = (0.31 + shelf) / (1 - Math.cos(theta));
+const end = (bowlRadius + bevel) * Math.sin(theta);
+const foot = end + 6 * 0.052;
+const flareWidth = 0.352,
+  flareHeight = 0.784;
+
+function bowl(tilt = 0) {
   const samples = 152;
   const rows: number[][] = [];
-  const theta = Math.acos(0.31 / bowlRadius);
   for (let j = 1; j <= 30; j++) {
     const t = (j * theta) / 30;
     rows.push([bowlRadius * Math.sin(t), -bowlRadius * Math.cos(t)]);
   }
-  const bevel = (0.31 + shelf) / (1 - Math.cos(theta));
-  const end = (bowlRadius + bevel) * Math.sin(theta);
   for (let j = 1; j <= 5; j++) {
     const t = theta * (1 - j / 5);
     rows.push([end - bevel * Math.sin(t), shelf - bevel * (1 - Math.cos(t))]);
   }
   for (let j = 1; j <= 6; j++) rows.push([end + j * 0.052, shelf]);
-  for (let j = 1; j <= 8; j++) rows.push([end + 6 * 0.052 + j * 0.043, shelf + j * 0.036]);
+  if (tilt) {
+    for (let j = 1; j <= 16; j++)
+      rows.push([foot + (flareWidth * j) / 16, shelf + (flareHeight * j) / 16]);
+    for (let j = 1; j <= 11; j++) rows.push([foot + flareWidth + j * 0.061, shelf + flareHeight]);
+  } else for (let j = 1; j <= 8; j++) rows.push([foot + j * 0.043, shelf + j * 0.036]);
   const points = [0, -bowlRadius, 0],
     indices: number[] = [];
   for (let [j, [r, h]] of rows.entries()) {
@@ -85,11 +93,12 @@ function bowl() {
       const seam = 0.056 * Math.exp(-((Math.sin(a) / 0.104) ** 2)) * (Math.cos(a) > 0.1 ? 1 : 0);
       const ripple = 0.013 * Math.sin(7 * a + 0.12 * j) + 0.006 * Math.cos(5 * a - 1.5 * j);
       const bias = (seam + ripple) * Math.min(1, r / 0.42);
-      points.push(
-        (r + (bias * r) / bowlRadius) * Math.cos(a),
-        h + bias,
-        (r + (bias * r) / bowlRadius) * Math.sin(a),
-      );
+      const t = Math.min(1, Math.max(0, (r - foot) / flareWidth));
+      const slope = tilt * Math.cos(a);
+      const edge = Math.max(foot + flareWidth, r);
+      const projected = edge / Math.hypot(1, slope);
+      const radius = r + t * (projected - edge) + (bias * r) / bowlRadius;
+      points.push(radius * Math.cos(a), h + t * slope * projected + bias, radius * Math.sin(a));
       const v = 1 + j * samples + i,
         u = 1 + j * samples + ((i + 1) % samples);
       if (!j) indices.push(0, u, v);
@@ -123,6 +132,34 @@ function fitError(mesh: RefineMesh, toLocal: Matrix4) {
 }
 
 describe('Reconstruct', () => {
+  it('recovers a flared wall up to a tilted lip without fitting a second bowl', () => {
+    const tilt = 0.075;
+    const model = modelOf(bowl(tilt));
+    const { after } = solve(model);
+    // Compare the middle of the entire wall to the known straight slope
+    // in each radial section. A coaxial cone cannot explain both sides.
+    function wallError({ position: p, weldedCount }: RefineMesh) {
+      let sum = 0,
+        count = 0;
+      for (let i = 0; i < weldedCount * 3; i += 3) {
+        const r = Math.hypot(p[i], p[i + 2]);
+        if (r < foot + 0.18 * flareWidth || r > foot + 0.82 * flareWidth) continue;
+        const slope = (tilt * p[i]) / r;
+        const top = (foot + flareWidth) / Math.hypot(1, slope);
+        const width = top - foot,
+          rise = flareHeight + top * slope;
+        sum += (((p[i + 1] - shelf) * width - (r - foot) * rise) / Math.hypot(width, rise)) ** 2;
+        count++;
+      }
+      expect(count).toBeGreaterThan(1250);
+      return Math.sqrt(sum / count);
+    }
+    expect(wallError(model.mesh)).toBeGreaterThan(0.01);
+    expect(wallError(after)).toBeLessThan(0.005);
+    expect(fitError(after, new Matrix4()).surface).toBeLessThan(0.005);
+    checkNormals(model.mesh, after);
+  });
+
   it('fits both sides of a raised outline without closing its central opening', () => {
     // Four narrow strokes intersect an annulus on a curved face. Round off
     // an initially linear drafted wall, then add irregular sampling and noise.

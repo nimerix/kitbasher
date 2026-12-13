@@ -218,7 +218,7 @@ export interface Profiles {
   goal: Float64Array;
   pin: Float32Array;
   angle: Float32Array;
-  arcs: { fit: Circle; path: number[] }[];
+  arcs: { fit: Circle; path: number[]; loop: boolean }[];
 }
 
 /** A triangle with all three points on one guide can collapse. Cut out two-edge
@@ -325,7 +325,11 @@ function regularize(
     const confidence = ease(2 * (1 - error / tolerance));
     if (!(confidence > 0)) continue;
     if (arc)
-      arcs.push({ fit: arc, path: Array.from({ length }, (_, j) => path[(first + j) % count]) });
+      arcs.push({
+        fit: arc,
+        loop,
+        path: Array.from({ length }, (_, j) => path[(first + j) % count]),
+      });
     const {
       mean,
       vectors: [axis],
