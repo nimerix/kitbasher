@@ -1,3 +1,4 @@
+import { fairCreases } from './crease-spline';
 import { normal, redistribute } from './guard';
 import { along, dist2, dot, ease, next, rings, type Scan } from './scan';
 
@@ -70,6 +71,23 @@ export function settleJoins(
   pin: Float32Array,
   mobility: Float32Array,
 ) {
+  const normals = new Float64Array(scan.index.length);
+  // Start by opening pinched triangles. Otherwise a folded face can
+  // masquerade as the continuation of a crease. Rebuild the set of
+  // hinges once the path is fair and settle both flanks against it.
+  settleAngles(scan, p, pin, mobility.slice(), normals, 8);
+  fairCreases(scan, p, pin, mobility, normals);
+  settleAngles(scan, p, pin, mobility, normals, 36);
+}
+
+function settleAngles(
+  scan: Scan,
+  p: Float64Array,
+  pin: Float32Array,
+  mobility: Float32Array,
+  normals: Float64Array,
+  passes: number,
+) {
   const { index, opposite, mesh, check } = scan;
   const canRelax = (e: number) => {
     const back = opposite[e];
@@ -78,7 +96,6 @@ export function settleJoins(
       b = index[back];
     return (mobility[a] > 0 || mobility[b] > 0) && Math.min(pin[a], pin[b]) <= 0.47;
   };
-  const normals = new Float64Array(index.length);
   for (let i = 0; i < index.length; i += 3) normal(p, index, i, normals);
   const candidates: number[] = [];
   const seen = new Uint8Array(mobility.length);
@@ -110,7 +127,7 @@ export function settleJoins(
     }
   }
   const relax = relaxHinges(scan, p, edges, mobility);
-  for (let pass = 0; pass < 44; pass++) {
+  for (let pass = 0; pass < passes; pass++) {
     const worst = relax();
     redistribute(scan, p, pin, mobility, normals, area, undefined, faces);
     if (worst < 0.002) break;

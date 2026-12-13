@@ -3,7 +3,7 @@ import { ease, type Field, type Scan } from './scan';
 
 /** Decide whether to sharpen an entire stretch of a crest or trough.
  * On small rounded tubes the normals on the two flanks can intersect
- * convincingly for a few samples. Require a longer trace there. Keep
+ * convincingly for a few samples. Require a longer trace there.
  * Closed loops don't need a minimum length. Leave the edges of
  * independently measured patches alone. */
 export function supportGuides(
