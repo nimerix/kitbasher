@@ -30,7 +30,7 @@ export const releases: Release[] = [
       },
       {
         kind: 'new',
-        text: 'Turn on Fit colors to see the recovered surfaces. Brush over a seam and set separate fit strengths inside and outside the paint.',
+        text: 'Turn on Fit colors to see the recovered surfaces. Set separate fit strengths inside and outside the paint, or use Rebuild under paint to remove a seam.',
         guide: 'refine',
       },
     ],

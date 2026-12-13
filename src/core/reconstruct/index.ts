@@ -15,10 +15,11 @@ import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
-import { clamp, dist2, ease, measure, rings, scanOf, type Scan } from './scan';
+import { clamp, dist2, ease, measure, rings, scanOf, withPositions, type Scan } from './scan';
 import { bridgeSteps } from './seams';
 import { fitSeats, finishSeats } from './seats';
 import { fitSlots, finishSlots } from './slots';
+import { replaceStroke } from './stroke';
 import { fitSweeps } from './sweeps';
 
 /** A small island doesn't carry enough samples for a fit. For a whole-part
@@ -138,7 +139,7 @@ export function reconstruct(
   const specks = holdIslands(free, topology, mesh, wholePart ? step : 0);
   const strength = clamp(settings.strength),
     outside = paint ? clamp(settings.outside) : 0;
-  if ((!strength && !outside) || !free.includes(1) || !(step > 0 && Number.isFinite(step))) {
+  const unchanged = () => {
     report(1);
     return {
       position: mesh.position,
@@ -147,10 +148,44 @@ export function reconstruct(
       fits: undefined,
       specks: undefined,
     };
-  }
+  };
+  if ((!strength && !outside) || !free.includes(1) || !(step > 0 && Number.isFinite(step)))
+    return unchanged();
   const world = scanOf(mesh, topology, step, check);
   const frame = fittingFrame(world);
-  const scan = frame?.scan ?? world;
+  const source = frame?.scan ?? world;
+  const rebuild = settings.heal && !wholePart && strength > 0;
+  const stroke = rebuild
+    ? replaceStroke(source, paint ?? free, (f) => report(f * (outside ? 0.05 : 0.78)))
+    : undefined;
+  // A local replacement needs no whole-part detection. Only move samples
+  // supported by the surrounding surface, including at the ends of a stroke.
+  if (rebuild && !outside) {
+    if (!stroke) return unchanged();
+    const editable = new Uint8Array(mesh.weldedCount);
+    const label = new Uint8Array(mesh.weldedCount);
+    for (const v of stroke.region) {
+      editable[v] = free[v];
+      label[v] = fitTint.seam;
+    }
+    frame?.toWorld(stroke.position);
+    const guarded = safePositions(
+      world,
+      stroke.position,
+      new Float32Array(mesh.weldedCount),
+      editable,
+      strength,
+      (f) => report(0.78 + 0.22 * f),
+      repairFolds,
+      'fitted',
+    );
+    const fits = fittedFaces(world, guarded.position, label);
+    report(1);
+    return { ...guarded, fits, specks: undefined };
+  }
+  // With an outside strength, detect the full curves on the repaired
+  // sheet. Blend and check the result against the actual input only once.
+  const scan = stroke ? withPositions(source, stroke.position) : source;
   const original = measure(scan);
   report(0.06);
   const forms = fitForms(scan, original, (f) => report(0.06 + 0.31 * f));
@@ -251,6 +286,7 @@ export function reconstruct(
   }
   for (const inside of sockets) for (const v of inside) label[v] = fitTint.socket;
   if (steps) for (const v of steps) label[v] = fitTint.seam;
+  if (stroke) for (const v of stroke.region) label[v] = fitTint.seam;
   const fits = fittedFaces(world, guarded.position, label);
   report(1);
   return { ...guarded, fits, specks };
