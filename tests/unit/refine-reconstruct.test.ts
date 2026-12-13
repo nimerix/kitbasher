@@ -1002,6 +1002,31 @@ describe('Reconstruct', () => {
     expect(solve(model, { triangles: new Uint32Array() }).result.moved.length).toBe(0);
   });
 
+  it('keeps a fitted plane flat where the source turned up into a lip', () => {
+    const { mesh, topology, step } = modelOf(
+      heightField(1, () => 0, { step: 0.08, ripple: 0.001 }),
+    );
+    const scan = scanOf(mesh, topology, step, () => {});
+    let peak = 0;
+    const radius = (i: number) => Math.hypot(mesh.position[i], mesh.position[i + 2]);
+    for (let i = 0; i < mesh.weldedCount * 3; i += 3) if (radius(i) < radius(peak)) peak = i;
+    mesh.position[peak + 1] = 1.95 * step;
+    const proposal = mesh.position.slice();
+    for (let i = 1; i < mesh.weldedCount * 3; i += 3) proposal[i] = 0;
+    const { position } = safePositions(
+      scan,
+      proposal,
+      new Float32Array(mesh.weldedCount),
+      new Uint8Array(mesh.weldedCount).fill(1),
+      1,
+      () => {},
+    );
+    let error = 0;
+    for (let i = 1; i < mesh.weldedCount * 3; i += 3)
+      error = Math.max(error, Math.abs(position[i]));
+    expect(error).toBeLessThan(1e-7);
+  });
+
   it('limits sideways motion without denting a smooth fitted wall', () => {
     const { mesh, topology, step } = modelOf(
       heightField(1, () => 0, { step: 0.08, ripple: 0.004 }),
