@@ -27,6 +27,7 @@ import {
 import { settlePatchBorders } from '../../src/core/reconstruct/fair';
 import { fitFlares } from '../../src/core/reconstruct/flares';
 import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
+import { fittingFrame } from '../../src/core/reconstruct/frame';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { supportGuides } from '../../src/core/reconstruct/guides';
 import { settleJoins } from '../../src/core/reconstruct/joins';
@@ -192,6 +193,21 @@ describe('Reconstruct', () => {
     expect(wallError(after)).toBeLessThan(0.005);
     expect(fitError(after, new Matrix4()).surface).toBeLessThan(0.005);
     checkNormals(model.mesh, after);
+  });
+
+  it('keeps the same sampling bits at a rounding boundary after placing a scan', () => {
+    // With unit edges, 1/256 lies exactly halfway between two sampling
+    // coordinates. Even one different bit can change a fit's sample order.
+    const part = new PlaneGeometry(8, 5, 8, 5).translate(1 / 256, -1 / 256, 3 / 256);
+    const coordinates = ({ mesh, topology, step }: Model) =>
+      fittingFrame(scanOf(mesh, topology, step, () => {}))!.scan.mesh.position;
+    const reference = coordinates(modelOf(part));
+    const move = new Matrix4()
+      .makeRotationX(0.837)
+      .multiply(new Matrix4().makeRotationZ(-1.292))
+      .scale(new Vector3(-1.68, 1.68, 1.68))
+      .setPosition(73.1, -55.7, 36);
+    expect(coordinates(modelOf(part, move))).toEqual(reference);
   });
 
   it('finds the same features after placing, resizing or reflecting a part', () => {

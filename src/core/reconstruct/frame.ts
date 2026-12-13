@@ -1,3 +1,4 @@
+import { medianEdgeLength } from '../refine-mesh';
 import { along, at, cross, dot, unit, type Scan } from './scan';
 import type { Vec3 } from '../types';
 
@@ -18,15 +19,35 @@ export function fittingFrame(world: Scan) {
   const y = cross(z, x);
   if (mesh.flipped) for (let k = 0; k < 3; k++) z[k] *= -1;
   if (dot(y, 0, y, 0) < 0.99) return;
-  // Discard just the roundoff of the inverse placement. This is finer
-  // than float32 precision at one edge length. Collapse negative zero too.
-  const clean = (a: number) => Math.round((a / step) * 1e7) / 1e7 || 0;
+  // Rounding the final quotient alone is unstable at a half step. Recover
+  // source float32 values *before* measuring edge lengths. Keep a higher
+  // precision or edited value if it differs by more than inverse roundoff.
+  const sx = dot(x, 0, e, 0),
+    sy = dot(y, 0, e, 4),
+    sz = dot(z, 0, e, 8);
+  if (!(sx > 0 && sy > 0 && sz > 0)) return;
+  const local = (d: number, scale: number) => {
+    const value = d / scale;
+    const stored = Math.fround(value);
+    return Math.abs(d - stored * scale) < step * 1e-10 ? stored : value;
+  };
+  // Express all three axes in the same units. Remove rotational roundoff
+  // from the ratios without undoing any nonuniform scale.
+  const ry = Number((sy / sx).toPrecision(12)),
+    rz = Number((sz / sx).toPrecision(12));
   const position = new Float64Array(3 * weldedCount);
   for (let i = 0; i < position.length; i += 3) {
-    position[i] = clean(along(source, i, e, 12, x, 0));
-    position[i + 1] = clean(along(source, i, e, 12, y, 0));
-    position[i + 2] = clean(along(source, i, e, 12, z, 0));
+    position[i] = local(along(source, i, e, 12, x, 0), sx);
+    position[i + 1] = local(along(source, i, e, 12, y, 0), sy) * ry;
+    position[i + 2] = local(along(source, i, e, 12, z, 0), sz) * rz;
   }
+  // An edited mesh retains its original sampling interval. Only replace
+  // that interval when the two measurements agree to within roundoff.
+  const median = medianEdgeLength({ ...mesh, position });
+  const original = step / sx;
+  const h = Math.abs(median - original) < original * 1e-10 ? median : original;
+  for (let i = 0; i < position.length; i++)
+    position[i] = Math.round((position[i] / h) * 1e7) / 1e7 || 0;
   return {
     scan: {
       ...world,
