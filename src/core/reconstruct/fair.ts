@@ -270,8 +270,20 @@ export function keepDetail(
     // the broad bend. Limit any extra relief to what was actually lost.
     const limit = Math.abs(delta) * 0.32 + 0.025 * h;
     const lift = Math.max(-limit, Math.min(limit, (signal[v] - base[v]) * h * 1.1));
-    for (let j = 0; j < 3; j++)
-      a[i + j] += amount * (0.4 * (p[i + j] - a[i + j]) + ns[i + j] * (lift + 0.6 * delta));
+    weight[v] = amount * (delta + 0.8 * lift);
+  }
+  // Restore coherent relief along the new surface normal. Copying the raw
+  // XYZ residual would also undo the tangential spacing around a tight
+  // bend, pulling adjacent samples back into spikes and folds.
+  if (detail) {
+    const rise = blur(weight, 2);
+    const normals = new VertexNormals(result.mesh, result.topology);
+    for (let v = 0; v < n; v++) if (rise[v]) normals.of(v);
+    for (let v = 0; v < n; v++) {
+      const lift = rise[v] * ease(depth[v] / 2);
+      if (!lift) continue;
+      for (let i = 3 * v; i < 3 * v + 3; i++) a[i] += normals.normals[i] * lift;
+    }
   }
   // Paired Taubin steps settle fine sampling noise without erasing the relief.
   const spare = a.slice();

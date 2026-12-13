@@ -104,6 +104,7 @@ function constrain(
   { patch, read, project, classify, alignment, fade }: Fit,
   profiles: Profiles,
   reserved: Set<number>,
+  transition: Map<number, number>,
 ) {
   const {
     mesh: { position: p },
@@ -111,9 +112,8 @@ function constrain(
   } = scan;
   // Where the end meets an existing ridge, let vertices inside each
   // adjacent face determine its label. Both fits then use the same edge.
-  const weight = fade
-    ? (v: number) => 1 - 0.98 * ease(profiles.pin[v] / 0.68) * ease((-read(p, 3 * v)[2] - 2) / 2.1)
-    : undefined;
+  const weight = (v: number) =>
+    1 - 0.98 * ease(profiles.pin[v] / 0.68) * ease((-read(p, 3 * v)[2] - 2) / 2.1);
   const labels = surfaceLabels(scan, patch, (mid) => classify(read(mid, 0)), undefined, weight);
   const constraints = new Map<number, Constraint>();
   const corners: number[] = [];
@@ -140,6 +140,8 @@ function constrain(
   if (corners.length !== 4 || new Set(corners).size !== 4) return;
   fadeBoundary(scan, constraints, fade ? 3 : 4);
   attachEdges(constraints, profiles, reserved);
+  for (const [v, { gain }] of constraints)
+    if (gain >= 0.05 && gain < 1) transition.set(v, ease((1 - gain) / 0.64));
   return (result: Scan) =>
     relaxPatch(result, constraints, (p, i, bits) => project(read(p, i), bits), !fade);
 }
@@ -157,6 +159,7 @@ export function fitPosts(scan: Scan, field: Field, profiles: Profiles, reserved:
     if (field.k1[i] * h < 0.15 && field.k1[i] * h > -0.135) remaining[i] = 1;
   const remainingCaps: number[][] = [];
   const finishes: ((result: Scan) => void)[] = [];
+  const transition = new Map<number, number>();
   for (let v = 0; v < n; v++) {
     if (!(v % 4096)) scan.check();
     if (!remaining[v]) continue;
@@ -176,7 +179,7 @@ export function fitPosts(scan: Scan, field: Field, profiles: Profiles, reserved:
       remainingCaps.push(cap);
       continue;
     }
-    const finish = constrain(scan, fit, profiles, reserved);
+    const finish = constrain(scan, fit, profiles, reserved, transition);
     if (finish) finishes.push(finish);
   }
   // Establish complete posts first. Try a longer sweep only on unclaimed
@@ -187,11 +190,14 @@ export function fitPosts(scan: Scan, field: Field, profiles: Profiles, reserved:
     for (const scale of [1, 0.85, 1.22]) {
       const fit = sweptEnd(scan, field, cap, scale);
       if (!fit) continue;
-      const finish = constrain(scan, fit, profiles, reserved);
+      const finish = constrain(scan, fit, profiles, reserved, transition);
       if (!finish) continue;
       finishes.push(finish);
       break;
     }
   }
-  return (s: Scan) => finishes.forEach((f) => f(s));
+  return (s: Scan) => {
+    for (const finish of finishes) finish(s);
+    return transition;
+  };
 }

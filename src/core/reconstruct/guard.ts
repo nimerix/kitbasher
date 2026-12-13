@@ -4,7 +4,13 @@ import { vertexNormal } from '../refine-mesh';
 import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
 
 /** A source triangle's area vector, independent of the part's handedness. */
-function normal(p: Float64Array, index: Uint32Array, i: number, out: Float64Array, offset = i) {
+export function normal(
+  p: Float64Array,
+  index: Uint32Array,
+  i: number,
+  out: Float64Array,
+  offset = i,
+) {
   const a = 3 * index[i],
     b = 3 * index[i + 1],
     c = 3 * index[i + 2];
@@ -111,7 +117,7 @@ function straightenedSliver(
 /** Correct the few triangles pinched by a moving guide before blending any
  * neighbourhood back to the scan. Project the three corners along the gradient
  * of signed area. Free vertices can move more than the fitted edge itself. */
-function redistribute(
+export function redistribute(
   scan: Scan,
   p: Float64Array,
   pin: Float32Array,
@@ -119,6 +125,7 @@ function redistribute(
   original: Float64Array,
   area: Float64Array,
   repaired?: (i: number) => boolean,
+  localFaces?: number[],
 ) {
   const { index, check } = scan;
   const gradient = new Float64Array(9),
@@ -134,10 +141,13 @@ function redistribute(
     }
     return agree >= 2;
   }
-  for (let round = 0; round < 18; round++) {
+  // A local pass alternates with an angle correction on the same faces.
+  const limit = localFaces?.length ?? index.length / 3;
+  for (let round = 0; round < (localFaces ? 1 : 18); round++) {
     check();
     let count = 0;
-    for (let i = 0; i < index.length; i += 3) {
+    for (let t = 0; t < limit; t++) {
+      const i = localFaces ? localFaces[t] : 3 * t;
       const x = index[i] * 3,
         y = index[i + 1] * 3,
         z = index[i + 2] * 3;
