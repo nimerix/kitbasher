@@ -12,6 +12,7 @@ import {
   type RefineMesh,
 } from '../../src/core/refine-mesh';
 import { safePositions } from '../../src/core/reconstruct/guard';
+import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
@@ -122,6 +123,68 @@ function fitError(mesh: RefineMesh, toLocal: Matrix4) {
 }
 
 describe('Reconstruct', () => {
+  it('fits both sides of a raised outline without closing its central opening', () => {
+    // Four narrow strokes intersect an annulus on a curved face. Round off
+    // an initially linear drafted wall, then add irregular sampling and noise.
+    const distance = (x: number, z: number) => {
+      const r = Math.hypot(x, z);
+      const a = Math.hypot(z, Math.max(0, Math.abs(x) - 1.24));
+      const b = Math.hypot(x, Math.max(0, Math.abs(z) - 1.24));
+      return Math.min(Math.abs(r - 0.65), Math.max(0.62 - r, Math.min(a, b)));
+    };
+    const base = (x: number, z: number) => -0.05 * x * x - 0.04 * z * z;
+    const roll = (d: number) => 0.035 * Math.log1p(Math.exp(d / 0.035));
+    const model = modelOf(
+      heightField(
+        1.93,
+        (x, z) => {
+          const d = distance(x, z);
+          return base(x, z) + (0.244 * (roll(0.2 - d) - roll(0.14 - d))) / 0.06;
+        },
+        { step: 0.045, ripple: 0.002, noise: 0.0006, seed: 2, indexed: true },
+      ),
+    );
+    const { after } = solve(model);
+    const inspect = ({ position: p, weldedCount: n }: RefineMesh) => {
+      const bins = new Float64Array(36).fill(Infinity);
+      let middle = 0;
+      for (let i = 0; i < 3 * n; i += 3) {
+        const x = p[i],
+          z = p[i + 2],
+          rise = p[i + 1] - base(x, z);
+        const sector =
+          Math.floor((1 + Math.atan2(x, z) / (2 * Math.PI)) * bins.length) % bins.length;
+        const err = Math.hypot(rise - 0.244, distance(x, z) - 0.14);
+        bins[sector] = Math.min(bins[sector], err);
+        if (Math.hypot(x, z) < 0.25) middle = Math.max(middle, Math.abs(rise));
+      }
+      return { edge: Math.max(...bins), middle };
+    };
+    expect(inspect(model.mesh).edge).toBeGreaterThan(0.045);
+    expect(inspect(after).edge).toBeLessThan(0.018);
+    expect(inspect(after).middle).toBeLessThan(0.004);
+    checkNormals(model.mesh, after);
+  });
+
+  it('keeps round supports round and fits sides with uneven sample spacing', () => {
+    const circle = Array.from({ length: 96 }, (_, i) => {
+      const angle = (i * Math.PI) / 48,
+        r = 15 + 0.18 * Math.cos(angle * 11);
+      return [r * Math.cos(angle), r * Math.sin(angle), 0] as [number, number, number];
+    });
+    expect(polygon(circle)).toBeUndefined();
+    const outline: [number, number, number][] = [];
+    for (const sign of [1, -1]) {
+      for (let i = 0; i < 32; i++)
+        outline.push([sign * (16 - 32 * (i / 32) ** 1.4), sign * (10 + 0.07 * Math.cos(i)), 0]);
+      for (let i = 0; i < 20; i++) outline.push([-16 * sign, sign * (10 - i), 0]);
+    }
+    const result = polygon(outline)!;
+    expect(result).toHaveLength(outline.length);
+    for (const [x, y] of result)
+      expect(Math.min(Math.abs(Math.abs(x) - 16), Math.abs(Math.abs(y) - 10))).toBeLessThan(0.1);
+  });
+
   it('recovers the lip, rounded ends and floor of a tapered slot in a curved shell', () => {
     const radius = (x: number, z: number) => Math.hypot(Math.max(0, Math.abs(x) - 1.1), z);
     const roof = (x: number) => -0.077 * x * x;
