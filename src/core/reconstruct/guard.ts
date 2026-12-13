@@ -244,7 +244,7 @@ export function safePositions(
   proposal: Float64Array,
   pin: Float32Array,
   free: Uint8Array,
-  strength: number,
+  strength: number | Float32Array,
   report: (fraction: number) => void,
   repairFolds = false,
 ) {
@@ -277,7 +277,7 @@ export function safePositions(
     const i = v * 3,
       d = dist(proposal, i, source, i);
     if (!Number.isFinite(d)) continue;
-    mobility[v] = strength * ease(margin[v] / 5);
+    mobility[v] = (typeof strength === 'number' ? strength : strength[v]) * ease(margin[v] / 5);
     // The spacing pass may slide a sample a long way along a smooth
     // surface. If that uses up the movement budget, shorten the slide
     // first. Scaling the normal correction as well leaves a small dent.

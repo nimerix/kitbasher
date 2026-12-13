@@ -1,4 +1,4 @@
-import type { ReconstructionSettings } from '../refine-clean-settings';
+import { fitTint, type ReconstructionSettings } from '../refine-clean-settings';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import { fitDomes } from './domes';
 import { fair, keepDetail, settleNormals } from './fair';
@@ -13,7 +13,7 @@ import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
-import { clamp, measure, scanOf } from './scan';
+import { clamp, ease, measure, rings, scanOf, type Scan } from './scan';
 import { bridgeSteps } from './seams';
 import { fitSeats, finishSeats } from './seats';
 import { fitSlots, finishSlots } from './slots';
@@ -41,6 +41,40 @@ function holdIslands(free: Uint8Array, { neighbourStart: start, neighbours: nb }
   }
 }
 
+/** An unpainted vertex blends in from the outside strength. The default
+ * zero outside is handled by the same fixed border as every other clean. */
+function strengths(scan: Scan, inside: number, outside: number, paint?: Uint8Array) {
+  if (!paint || inside === outside) return inside;
+  if (!inside) return outside;
+  const border: number[] = [];
+  for (let v = 0; v < paint.length; v++) if (!paint[v]) border.push(v);
+  const depth = rings(scan, border, 5);
+  return Float32Array.from(depth, (d) => outside + (inside - outside) * ease(d / 5));
+}
+
+/** Mark actual fitted patches, omitting triangles outside the area that
+ * moved. The overlay uses the original triangle numbers, never mesh colors. */
+function fittedFaces(scan: Scan, position: Float64Array, label: Uint8Array) {
+  const { mesh, index } = scan;
+  const faces = new Uint8Array(mesh.triangleCount);
+  let any = false;
+  for (let v = 0; v < label.length; v++) {
+    const i = 3 * v,
+      p = mesh.position;
+    if (p[i] === position[i] && p[i + 1] === position[i + 1] && p[i + 2] === position[i + 2])
+      label[v] = 0;
+  }
+  for (let t = 0; t < faces.length; t++) {
+    const a = label[index[3 * t]],
+      b = label[index[3 * t + 1]],
+      c = label[index[3 * t + 2]];
+    if (!a || !b || !c) continue;
+    faces[t] = b === c ? b : a;
+    any = true;
+  }
+  return any ? faces : undefined;
+}
+
 /** Fit from the complete part so a brush stroke can use evidence from both
  * sides of a defect. Only publish motion inside the editable mask. The
  * original mesh and its vertex, colour and triangle identities stay intact. */
@@ -53,6 +87,7 @@ export function reconstruct(
   progress: (fraction: number) => void,
   check: () => void,
   repairFolds = false,
+  paint?: Uint8Array,
 ) {
   const report = (fraction: number) => {
     progress(fraction);
@@ -60,10 +95,11 @@ export function reconstruct(
   };
   report(0);
   holdIslands(free, topology);
-  const strength = clamp(settings.strength);
-  if (!strength || !free.includes(1) || !(step > 0 && Number.isFinite(step))) {
+  const strength = clamp(settings.strength),
+    outside = paint ? clamp(settings.outside) : 0;
+  if ((!strength && !outside) || !free.includes(1) || !(step > 0 && Number.isFinite(step))) {
     report(1);
-    return { position: mesh.position, held: 0, creases: new Uint32Array() };
+    return { position: mesh.position, held: 0, creases: new Uint32Array(), fits: undefined };
   }
   const scan = scanOf(mesh, topology, step, check);
   const original = measure(scan);
@@ -106,7 +142,7 @@ export function reconstruct(
   report(0.78);
   const finishRibbing = fitRibbing(scan, result, profiles.pin, reserved, detail);
   keepDetail(scan, result, field, profiles, forms, sockets, detail);
-  finishSteps?.(result);
+  const steps = finishSteps?.(result);
   report(0.8);
   settleNormals(result, profiles.pin, reserved, forms.weight);
   finishPanels?.(result);
@@ -124,10 +160,34 @@ export function reconstruct(
     result.mesh.position,
     profiles.pin,
     free,
-    strength,
+    strengths(scan, strength, outside, paint),
     (f) => report(0.82 + 0.18 * f),
     repairFolds,
   );
+  const label = new Uint8Array(mesh.weldedCount);
+  for (let v = 0; v < label.length; v++) {
+    if (forms.weight[v] < 0.5) continue;
+    const shape = forms.forms[forms.assigned[v]].shape;
+    label[v] =
+      shape.kind === 'cylinder'
+        ? fitTint.cylinder
+        : shape.radius > 0
+          ? fitTint.ball
+          : fitTint.socket;
+  }
+  for (const v of reserved) label[v] = fitTint.relief;
+  for (const { outer } of slots) for (const v of outer.inside) label[v] = fitTint.slot;
+  for (const rim of rims) {
+    for (const v of rim.face.keys()) label[v] = fitTint.rim;
+    for (const v of rim.boundary) label[v] = fitTint.rim;
+  }
+  for (const layer of flares) {
+    for (const v of layer.inside) label[v] = fitTint.bevel;
+    for (const v of layer.path) label[v] = fitTint.bevel;
+  }
+  for (const inside of sockets) for (const v of inside) label[v] = fitTint.socket;
+  if (steps) for (const v of steps) label[v] = fitTint.seam;
+  const fits = fittedFaces(scan, guarded.position, label);
   report(1);
-  return guarded;
+  return { ...guarded, fits };
 }

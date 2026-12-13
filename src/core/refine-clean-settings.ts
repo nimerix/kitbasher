@@ -2,6 +2,8 @@
 export interface ReconstructionSettings {
   /** Fraction of the proposed displacement, 0 to 1. */
   strength: number;
+  /** Independent strength beyond a painted selection. Zero keeps the rest fixed. */
+  outside: number;
   /** Restore fine relief away from recovered curves, 0 to 1. */
   detail: number;
   /** Continue matching profiles through breaks and across planar rims. */
@@ -10,9 +12,22 @@ export interface ReconstructionSettings {
 
 export const reconstructionDefaults: ReconstructionSettings = {
   strength: 1,
+  outside: 0,
   detail: 1,
   bridge: true,
 };
+
+/** One-based indices in Refine's surface palette. Zero leaves the scan visible. */
+export const fitTint = {
+  socket: 1,
+  relief: 2,
+  slot: 3,
+  ball: 4,
+  rim: 5,
+  bevel: 6,
+  cylinder: 7,
+  seam: 8,
+} as const;
 
 /** Shared by the session and panel without loading the worker's geometry code. */
 export interface CleanSettings {

@@ -207,5 +207,6 @@ export function bridgeSteps(
         for (let j = i; j < i + 3; j++) q[j] += delta * normals[j];
       }
     }
+    return region.filter((v) => depth[v] <= 4);
   };
 }

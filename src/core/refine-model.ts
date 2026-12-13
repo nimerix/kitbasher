@@ -182,6 +182,7 @@ export function unpackClean(value: unknown): CleanResult {
   if (
     !(result?.moved instanceof Uint32Array) ||
     !(result.creases instanceof Uint32Array) ||
+    (result.fits !== undefined && !(result.fits instanceof Uint8Array)) ||
     !(result.position instanceof Float64Array) ||
     result.position.length !== result.moved.length * 3 ||
     !(result.triangles instanceof Uint32Array) ||
