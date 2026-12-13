@@ -12,6 +12,7 @@ import {
   type RefineMesh,
 } from '../../src/core/refine-mesh';
 import { fitFlares } from '../../src/core/reconstruct/flares';
+import { fitForms } from '../../src/core/reconstruct/forms';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitPosts } from '../../src/core/reconstruct/posts';
@@ -58,6 +59,32 @@ function checkNormals(mesh: RefineMesh, after: RefineMesh) {
     worst = Math.min(worst, dot(a, 0, b, 0));
   }
   expect(worst).toBeGreaterThan(0);
+}
+
+/** Height and normal error at triangle centres. Exclude the fixed border
+ * and measure against the actual position after any tangential movement. */
+function surfaceError(mesh: RefineMesh, height: (x: number, z: number) => number) {
+  let error = 0,
+    angle = 0,
+    count = 0;
+  const normal = new Float32Array(3);
+  const delta = 1e-5;
+  for (let t = 0; t < mesh.triangleCount; t++) {
+    const corners = ([0, 1, 2] as const).map((k) => weldedCorner(mesh, t, k) * 3);
+    const [x, y, z] = [0, 1, 2].map(
+      (k) => corners.reduce((sum, i) => sum + mesh.position[i + k], 0) / 3,
+    );
+    if (Math.max(Math.abs(x), Math.abs(z)) > 1.45) continue;
+    triangleNormal(mesh, t, normal);
+    const nx = (height(x - delta, z) - height(x + delta, z)) / (2 * delta);
+    const nz = (height(x, z - delta) - height(x, z + delta)) / (2 * delta);
+    const length = Math.hypot(nx, 1, nz);
+    const cosine = (nx * normal[0] + normal[1] + nz * normal[2]) / length;
+    error += ((y - height(x, z)) / length) ** 2;
+    angle += Math.acos(Math.min(1, Math.max(-1, cosine))) ** 2;
+    count++;
+  }
+  return { rms: Math.sqrt(error / count), degrees: (Math.sqrt(angle / count) * 180) / Math.PI };
 }
 
 /** A spherical recess, filleted into an annular shelf, with an uneven scanner
@@ -490,6 +517,30 @@ describe('Reconstruct', () => {
     expect(nearGap(fitProfiles(scan, field, [traces[0], other.slice(middle + 10)], true).pin)).toBe(
       false,
     );
+  });
+
+  it('keeps a saddle continuous instead of fitting two cylindrical strips', () => {
+    const height = (x: number, z: number) => 0.3 * x * x - 0.16 * z * z + 0.05 * x * z;
+    const model = modelOf(heightField(1.94, height, { step: 0.061, ripple: 0.006, noise: 0.0035 }));
+    const { after } = solve(model);
+    const before = surfaceError(model.mesh, height),
+      actual = surfaceError(after, height);
+    expect(actual.rms).toBeLessThan(before.rms * 0.65);
+    expect(actual.degrees).toBeLessThan(1);
+    checkNormals(model.mesh, after);
+  });
+
+  it('leaves a parabolic flank off its nearby circular fit', () => {
+    const height = (x: number, z: number) =>
+      -0.6 * Math.abs(x + 0.4 * z * z) - 0.05 * (z - 0.5) ** 2;
+    const { mesh, topology, step } = modelOf(
+      heightField(1.94, height, { step: 0.061, ripple: 0.006, noise: 0.0035 }),
+    );
+    const scan = scanOf(mesh, topology, step, () => {});
+    const fit = fitForms(scan, measure(scan), () => {});
+    const a = surfaceError(mesh, height),
+      b = surfaceError(fit.scan.mesh, height);
+    expect(b.rms).toBeLessThan(a.rms * 1.3);
   });
 
   it('keeps a shallow compound curve and distinguishes a repeated rib from a single seam', () => {

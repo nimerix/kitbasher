@@ -1,6 +1,6 @@
 import { fitShape, shapeDistance, shapeNormal, type Shape } from '../refine-fit';
 import { principalAxes } from '../refine-polyline';
-import { height, solveFit } from './quadratic';
+import { solveFit } from './quadratic';
 import {
   along,
   at,
@@ -51,7 +51,13 @@ function estimate(
 /** A shallow doubly curved panel can be very close to a sphere or a
  * cylinder while bending differently along its two axes. Reject the
  * primitive if most of the mismatch follows a broad, systematic bend. */
-function systematicBend(p: Float64Array, vertices: number[], shape: Round, h: number) {
+function systematicBend(
+  p: Float64Array,
+  vertices: number[],
+  shape: Round,
+  h: number,
+  interior = false,
+) {
   const points: number[] = [];
   const n = Math.min(vertices.length, 420);
   for (let j = 0; j < n; j++)
@@ -63,9 +69,24 @@ function systematicBend(p: Float64Array, vertices: number[], shape: Round, h: nu
   const rows = [],
     z = [];
   for (let j = 0; j < points.length; j += 3) {
-    const x = along(points, j, mean, 0, a, 0) / h,
-      y = along(points, j, mean, 0, b, 0) / h;
-    rows.push([1, x, y, x * x, x * y, y * y]);
+    const x = along(points, j, mean, 0, a, 0) / (16 * h),
+      y = along(points, j, mean, 0, b, 0) / (16 * h);
+    const row = [1, x, y, x * x, x * y, y * y];
+    // Two patches can even have the same curvature at their centre. Away
+    // from the fillets, test the cubic and quartic terms of the residual.
+    if (interior)
+      row.push(
+        x ** 3,
+        x * x * y,
+        x * y * y,
+        y ** 3,
+        x ** 4,
+        x ** 3 * y,
+        x * x * y * y,
+        x * y ** 3,
+        y ** 4,
+      );
+    rows.push(row);
     z.push(shapeDistance(shape, ...at(points, j)) / h);
   }
   const c = solveFit(
@@ -77,10 +98,13 @@ function systematicBend(p: Float64Array, vertices: number[], shape: Round, h: nu
   let trend = 0,
     error = 0;
   for (let i = 0; i < n; i++) {
-    trend += height(c, rows[i][1], rows[i][2]) ** 2;
+    trend += rows[i].reduce((sum, x, j) => sum + x * c[j], 0) ** 2;
     error += z[i] * z[i];
   }
-  return trend > n * 0.23 ** 2 && trend > 0.68 * error;
+  // The more flexible fit must explain almost all the measured variation.
+  return interior
+    ? trend > n * 0.17 ** 2 && trend > 0.95 * error
+    : trend > n * 0.23 ** 2 && trend > 0.68 * error;
 }
 
 /** Start well inside a smooth region. Grow through modest scan steps, refitting from
@@ -190,7 +214,7 @@ function findForms(scan: Scan, { ns, k1 }: Field, report: (f: number) => void) {
       const alignment = norm(x, y, z) / total,
         support = total / vertices.length;
       if (total < 120 || support < 0.46 || alignment > 0.98) continue;
-      if (alignment > 0.9 && systematicBend(p, vertices, shape, h)) continue;
+      if (alignment > 0.79 && systematicBend(p, vertices, shape, h)) continue;
       for (const v of strong) covered[v] = 1;
       candidates.push({
         shape,
@@ -237,8 +261,27 @@ export function fitForms(scan: Scan, field: Field, report: (f: number) => void) 
     }
   }
   const depth = rings(scan, boundary, 6);
+  // Judge a partial fit on the interior it actually won. Normals on a
+  // small cap must agree more closely than those on a surface that wraps
+  // around the axis. A weak hypothesis can still help locate a cap or a
+  // socket, where the ledge supplies independent evidence for the fit.
+  const project = forms.map(({ vertices, shape, alignment }, id) => {
+    if (alignment < 0.78) return true;
+    const interior = vertices.filter((v) => assigned[v] === id && depth[v] >= 2);
+    const threshold = 0.99 + 0.006 * ease((alignment - 0.78) / 0.15);
+    let agree = 0;
+    for (const v of interior) {
+      const i = v * 3;
+      shapeNormal(shape, p[i], p[i + 1], p[i + 2], normal);
+      if (dot(normal, 0, field.ns, i) > threshold) agree++;
+    }
+    return (
+      agree > 0.57 * interior.length &&
+      (interior.length <= 120 || !systematicBend(p, interior, shape, scan.step, true))
+    );
+  });
   for (let v = 0; v < n; v++) {
-    if (assigned[v] < 0) continue;
+    if (assigned[v] < 0 || !project[assigned[v]]) continue;
     const { shape, support, alignment } = forms[assigned[v]],
       i = v * 3;
     const distance = shapeDistance(shape, p[i], p[i + 1], p[i + 2]);
