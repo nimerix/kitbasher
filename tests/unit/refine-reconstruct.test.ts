@@ -16,7 +16,7 @@ import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
 import { closedMesh, modelOf } from '../helpers/refine';
-import { heightField, rippledSphere, softCylinder } from '../helpers/soft-edges';
+import { heightField, rippledSphere, softBox, softCylinder } from '../helpers/soft-edges';
 
 const options: CleanInput = {
   ...cleanDefaults,
@@ -115,6 +115,41 @@ function fitError(mesh: RefineMesh, toLocal: Matrix4) {
 }
 
 describe('Reconstruct', () => {
+  it('continues the two edges of an arch to the end walls across a raised seam', () => {
+    const radius = 3.2,
+      span = 1.17,
+      side = 0.48,
+      depth = 0.83;
+    const geometry = softBox([radius * span, side, depth], 0.15, { step: 0.061, indexed: true });
+    const p = geometry.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      const angle = p.getX(i) / radius;
+      const seam = 0.052 * Math.exp(-((angle - 0.34) ** 2) / 0.0011);
+      const r = radius + p.getY(i) + seam;
+      p.setXYZ(i, r * Math.sin(angle), r * Math.cos(angle), p.getZ(i) + 0.43 * seam);
+    }
+    geometry.computeVertexNormals();
+    const model = modelOf(geometry);
+    const { after } = solve(model);
+    const cornerError = (mesh: RefineMesh) => {
+      let worst = 0;
+      for (const a of [span, -span])
+        for (const r of [radius - side, radius + side])
+          for (const z of [depth, -depth]) {
+            const point = [Math.sin(a) * r, Math.cos(a) * r, z];
+            let delta = Infinity;
+            for (let v = 0; v < mesh.weldedCount; v++)
+              delta = Math.min(delta, dist(mesh.position, 3 * v, point, 0));
+            worst = Math.max(worst, delta);
+          }
+      return worst;
+    };
+    expect(cornerError(model.mesh)).toBeGreaterThan(0.1);
+    expect(cornerError(after)).toBeLessThan(0.03);
+    expect(closedMesh(after)).toBe(true);
+    checkNormals(model.mesh, after);
+  });
+
   it.each([false, true])(
     'recovers the opening and sphere through a scan step (mirror %s)',
     (mirror) => {
