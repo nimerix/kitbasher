@@ -3,9 +3,10 @@ import { fitCircle, onCircle, principalAxes, type Circle } from '../refine-polyl
 import type { Vec3 } from '../types';
 import { shortcuts, type Profiles } from './profiles';
 import { walker } from './ridges';
+import { capEnds, fillRim } from './rim-ends';
 import { along, at, cross, dist, dist2, dot, ease, type Field, type Scan } from './scan';
 
-interface Rim {
+export interface Rim {
   centre: Vec3;
   axis: Vec3;
   boundary: Set<number>;
@@ -119,60 +120,6 @@ function projectCurve(
     for (let l = 0; l < 3; l++) goal[i + l] += (projection[l] - goal[i + l]) * weight;
     pin[w] = Math.max(pin[w], weight);
   }
-}
-
-/** Cap an open strip only where a short, supported route runs directly
- * between its two ends. Keep both fitted edges out of that route. */
-function capEnds(
-  scan: Scan,
-  { pin, goal }: Profiles,
-  rim: Rim,
-  ns: Float32Array,
-  sign: number,
-  a: number[],
-  b: number[],
-  walk: ReturnType<typeof walker>,
-  obstacle: Uint32Array,
-) {
-  const {
-    mesh: { position: p },
-    step: h,
-  } = scan;
-  const { centre, axis, boundary } = rim;
-  for (const v of boundary) obstacle[v] = 1;
-  for (const end of [0, -1]) {
-    const x = a.at(end)!,
-      y = b.at(end)!,
-      ix = x * 3,
-      iy = y * 3;
-    const d = dist(p, ix, p, iy);
-    if (d < 3.5 * h || d > 30 * h) continue;
-    const cap = walk(x, y, obstacle, (7 * d) / h, (v, t) => {
-      const i = v * 3,
-        z = along(p, i, centre, 0, axis, 0),
-        cos = dot(ns, i, axis, 0) * sign;
-      if (Math.abs(z) > 4.6 * h || cos < 0.02) return Infinity;
-      const f = t / d;
-      let offset = 0;
-      for (let k = 0; k < 3; k++)
-        offset += ((p[i + k] - goal[ix + k] * (1 - f) - goal[iy + k] * f) / h) ** 2;
-      return 0.2 + 0.7 * offset + 0.51 * Math.max(0, cos - 0.78);
-    });
-    if (!cap) continue;
-    for (let j = 1; j < cap.length - 1; j++) {
-      // The walk is reconstructed backwards, from y to x.
-      const w = cap[j],
-        i = 3 * w;
-      let s = 0;
-      for (let k = 0; k < 3; k++) s += ((p[i + k] - p[iy + k]) * (p[ix + k] - p[iy + k])) / (d * d);
-      s = 0.58 * s + (0.42 * j) / (cap.length - 1);
-      for (let k = 0; k < 3; k++) goal[i + k] = goal[iy + k] * (1 - s) + goal[ix + k] * s;
-      boundary.add(w);
-      pin[w] = 1;
-      obstacle[w] = 1;
-    }
-  }
-  for (const v of boundary) obstacle[v] = 0;
 }
 
 function inPlane(vertices: number[], goal: Float64Array, centre: Vec3, axis: Vec3) {
@@ -392,7 +339,17 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
       projectCurve(p, h, profiles, boundary, second, b);
       const face = new Map<number, number>(),
         rim = { centre, axis, boundary, face };
-      capEnds(scan, profiles, rim, ns, sign, a, b, walk, obstacle);
+      const closed = capEnds(
+        scan,
+        profiles,
+        rim,
+        ns,
+        sign,
+        { edge: a, circle: fit },
+        { edge: b, circle: second },
+        walk,
+        obstacle,
+      );
       for (const w of boundary) used[w] = 1;
       for (const w of near) {
         if (boundary.has(w)) continue;
@@ -411,6 +368,7 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
         face.set(w, ease((alignment - 0.5) / 0.26));
         if (depth[w] > 1 && gap < -0.7 * h) pin[w] = 0;
       }
+      if (closed) fillRim(scan, rim, pin);
       rims.push(rim);
     }
   return rims;
