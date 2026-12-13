@@ -7,6 +7,7 @@ import {
   reconstructionDefaults,
 } from '../../src/core/refine-clean-settings';
 import { weldedPositionIndex } from '../../src/core/mesh-topology';
+import { foldedFanTest } from '../../src/core/refine-folds';
 import {
   cloneRefineMesh,
   moveVertex,
@@ -1495,6 +1496,26 @@ describe('Reconstruct', () => {
     triangleNormal({ ...mesh, position: actual }, 1, right);
     expect(dot(left, 0, right, 0)).toBeGreaterThan(0.94);
     checkNormals(mesh, { ...mesh, position: actual });
+  });
+
+  it('admits a lone sliver to fold repair while still holding folds in the surrounding sheet', () => {
+    function held(width: number, raised: number, repair: boolean) {
+      const geometry = new BufferGeometry();
+      geometry.setAttribute(
+        'position',
+        new Float32BufferAttribute(
+          [-1, 0, 0, 1, 0, 0, 0, -width, 0.01, 0, -1, 0, 1, 1, raised, -1, 1, 0],
+          3,
+        ),
+      );
+      geometry.setIndex([0, 1, 2, 1, 0, 3, 2, 1, 4, 0, 2, 5]);
+      const { mesh, topology } = modelOf(geometry);
+      return foldedFanTest(mesh, topology, repair)(mesh.weldOf[1]);
+    }
+    expect(held(0.02, 0, false)).toBe(true);
+    expect(held(0.02, 0, true)).toBe(false);
+    expect(held(0.2, 0, true)).toBe(true);
+    expect(held(0.02, 0.9, true)).toBe(true);
   });
 
   it('only straightens a backwards sliver with fold repair and three agreeing neighbours', () => {

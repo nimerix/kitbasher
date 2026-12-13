@@ -1,6 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane } from 'three';
 import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
-import { vertexNormal } from '../refine-mesh';
+import { sliverTriangle, vertexNormal } from '../refine-mesh';
 import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
 
 /** A source triangle's area vector, independent of the part's handedness. */
@@ -71,7 +71,7 @@ function holdFacets(
  * three much larger, mutually aligned neighbours and check the actual
  * new normals too. A border, a crease or a second folded face disqualifies it. */
 function straightenedSliver(
-  { mesh: { position: source }, index, opposite }: Scan,
+  { mesh, index, opposite }: Scan,
   i: number,
   p: Float64Array,
   area: Float64Array,
@@ -83,17 +83,7 @@ function straightenedSliver(
     y = index[i + 1] * 3,
     z = index[i + 2] * 3;
   const old = area[i / 3];
-  if (
-    !old ||
-    old >=
-      0.04 *
-        Math.max(
-          dist2(source, x, source, y),
-          dist2(source, y, source, z),
-          dist2(source, z, source, x),
-        )
-  )
-    return false;
+  if (!sliverTriangle(mesh, i / 3, old)) return false;
   const size = normal(p, index, i, after);
   if (
     size <= old ||
