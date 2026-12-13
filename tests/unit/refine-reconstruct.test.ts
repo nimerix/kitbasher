@@ -18,6 +18,7 @@ import {
 import { fitFlares } from '../../src/core/reconstruct/flares';
 import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
 import { safePositions } from '../../src/core/reconstruct/guard';
+import { supportGuides } from '../../src/core/reconstruct/guides';
 import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitPosts } from '../../src/core/reconstruct/posts';
 import { fitProfiles, releaseFragments } from '../../src/core/reconstruct/profiles';
@@ -648,6 +649,46 @@ describe('Reconstruct', () => {
       checkNormals(model.mesh, after);
     },
   );
+
+  it.each([1.1, 1.65])('leaves a rounded cable continuous across a %s mm run', (length) => {
+    const height = (x: number, z: number) => {
+      const d = x - 0.25 * z - 0.065 * Math.sin(3 * z);
+      return 0.26 * Math.exp(-0.5 * (d / 0.355) ** 2 - (z / length) ** 6);
+    };
+    const model = modelOf(
+      heightField(1.18, height, { step: 0.064, ripple: 0.004, noise: 0.0027, seed: 5 }),
+    );
+    const { after, result } = solve(model);
+    const error = surfaceError(after, height, 0.82);
+    expect(result.creases).toHaveLength(0);
+    expect(error.degrees).toBeLessThan(2);
+    expect(error.rms).toBeLessThan(0.003);
+    checkNormals(model.mesh, after);
+  });
+
+  it('keeps a groove continuous through isolated smooth samples and fades its free end', () => {
+    const { mesh, topology, step } = modelOf(bowl());
+    const scan = scanOf(mesh, topology, step, () => {});
+    const field = measure(scan);
+    const edge = Array.from({ length: 64 }, (_, i) => mesh.weldOf[1 + 40 * samples + i]);
+    const pin = new Float32Array(mesh.weldedCount);
+    const rolling = new Uint8Array(mesh.weldedCount);
+    edge.forEach((v, i) => {
+      field.k1[v] = -0.32 / step;
+      pin[v] = 1;
+      if (i % 3 === 1) rolling[v] = 1;
+    });
+    const fixed = new Set([edge[0]]);
+    supportGuides(scan, field, pin, fixed, rolling);
+    expect(edge.slice(0, -7).every((v) => pin[v] === 1)).toBe(true);
+    expect(pin[edge.at(-4)!]).toBeGreaterThan(0);
+    expect(pin[edge.at(-4)!]).toBeLessThan(0.1);
+    expect(pin[edge.at(-1)!]).toBe(0);
+    rolling.fill(1);
+    supportGuides(scan, field, pin, fixed, rolling);
+    expect(pin[edge[0]]).toBe(1);
+    expect(edge.slice(1).every((v) => pin[v] === 0)).toBe(true);
+  });
 
   it('keeps a saddle continuous instead of fitting two cylindrical strips', () => {
     const height = (x: number, z: number) => 0.3 * x * x - 0.16 * z * z + 0.05 * x * z;

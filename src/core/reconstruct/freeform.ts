@@ -1,4 +1,5 @@
 import type { Forms } from './forms';
+import { supportGuides } from './guides';
 import type { Profiles } from './profiles';
 import { along, dot, ease, neighbourhood, rings, type Field, type Scan } from './scan';
 
@@ -115,7 +116,10 @@ export function freeform(
     )
       sharp.push(v);
   const distance = rings(scan, sharp, 16);
-  if (!distance.some((d) => d > 9)) return;
+  if (!distance.some((d) => d > 9)) {
+    supportGuides(scan, field, pin, reserved);
+    return;
+  }
   const nearby = neighbourhood(scan);
   const smooth = new Float32Array(n),
     roll = new Float32Array(n),
@@ -133,13 +137,20 @@ export function freeform(
   const support = roll.slice();
   blur(scan, scratch, support, 32);
   blur(scan, scratch, smooth, 44);
-  const fixed: number[] = [];
+  const release = new Uint8Array(n);
   for (let v = 0; v < n; v++) {
     const rolling = support[v] > 0.037 && smooth[v] > 0.57;
     // A short bridge can lack a measured angle of its own. Release those
     // links too when the whole surrounding patch is consistently smooth.
-    const gentle = smooth[v] > 0.94 && (roll[v] || angle[v] < 0.67);
-    if (distance[v] >= 10 && forms.weight[v] < 0.4 && (rolling || gentle)) pin[v] = 0;
+    // On a rounded cable the turn is spread over most of the section
+    // between the two measured flanks, even at its steepest point.
+    const broad = angle[v] > 4.75 * Math.abs(field.k1[v]) * h;
+    const gentle = smooth[v] > 0.94 && (roll[v] || angle[v] < 0.67 || broad);
+    if (distance[v] >= 10 && forms.weight[v] < 0.4 && (rolling || gentle)) release[v] = 1;
+  }
+  supportGuides(scan, field, pin, reserved, release);
+  const fixed: number[] = [];
+  for (let v = 0; v < n; v++) {
     if (reserved.has(v) || pin[v] > 0.27 || (forms.weight[v] > 0.24 && wraps(v))) fixed.push(v);
   }
   const depth = rings(scan, fixed, 6);
