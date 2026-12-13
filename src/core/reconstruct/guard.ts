@@ -1,0 +1,314 @@
+import { Box3, BufferAttribute, BufferGeometry, Plane } from 'three';
+import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
+import { dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
+
+/** A source triangle's area vector, independent of the part's handedness. */
+function normal(p: Float64Array, index: Uint32Array, i: number, out: Float64Array) {
+  const a = 3 * index[i],
+    b = 3 * index[i + 1],
+    c = 3 * index[i + 2];
+  const x = p[b] - p[a],
+    y = p[b + 1] - p[a + 1],
+    z = p[b + 2] - p[a + 2];
+  const u = p[c] - p[a],
+    v = p[c + 1] - p[a + 1],
+    w = p[c + 2] - p[a + 2];
+  const dx = y * w - z * v,
+    dy = z * u - x * w,
+    dz = x * v - y * u;
+  const length = norm(dx, dy, dz),
+    inv = 1 / (length || 1);
+  out[i] = dx * inv;
+  out[i + 1] = dy * inv;
+  out[i + 2] = dz * inv;
+  return length;
+}
+
+/** An already flat panel or cut edge can be mixed into a scanned part.
+ * Leave a fan alone when every edge is either coplanar or an abrupt turn
+ * and we have at least two coplanar pairs. A single bad triangle is not
+ * evidence of a machined edge. */
+function holdFacets(
+  { mesh, index, opposite, topology: { neighbourStart: start, neighbours } }: Scan,
+  normals: Float64Array,
+  free: Uint8Array,
+) {
+  const flat = new Uint32Array(mesh.weldedCount),
+    curved = new Uint8Array(mesh.weldedCount);
+  for (let i = 0; i < index.length; i++) {
+    const j = opposite[i];
+    if (j <= i || opposite[j] !== i) continue;
+    const a = index[i],
+      b = index[next(i)];
+    const cosine = dot(normals, i - (i % 3), normals, j - (j % 3));
+    if (cosine > 1 - 1e-8) {
+      flat[a]++;
+      flat[b]++;
+    } else if (cosine > 0.86) curved[a] = curved[b] = 1;
+  }
+  for (let v = 0; v < flat.length; v++) {
+    if (curved[v] || !free[v]) continue;
+    // At a three-way corner each face can contribute just one triangle.
+    let support = flat[v];
+    for (let j = start[v]; j < start[v + 1] && support < 2; j++) {
+      const u = neighbours[j];
+      if (!curved[u] && flat[u] >= 2) support++;
+    }
+    if (support >= 2) free[v] = 0;
+  }
+}
+
+/** Correct the few triangles pinched by a moving guide before blending any
+ * neighbourhood back to the scan. Project the three corners along the gradient
+ * of signed area. Free vertices can move more than the fitted edge itself. */
+function redistribute(
+  scan: Scan,
+  p: Float64Array,
+  pin: Float32Array,
+  mobility: Float32Array,
+  original: Float64Array,
+  area: Float64Array,
+) {
+  const { index, check } = scan;
+  const gradient = new Float64Array(9),
+    weights = new Float64Array(3);
+  for (let round = 0; round < 18; round++) {
+    check();
+    let count = 0;
+    for (let i = 0; i < index.length; i += 3) {
+      const x = index[i] * 3,
+        y = index[i + 1] * 3,
+        z = index[i + 2] * 3;
+      const b = p[y] - p[x],
+        c = p[y + 1] - p[x + 1],
+        d = p[y + 2] - p[x + 2];
+      const e = p[z] - p[x],
+        f = p[z + 1] - p[x + 1],
+        g = p[z + 2] - p[x + 2];
+      const ax = c * g - d * f,
+        ay = d * e - b * g,
+        az = b * f - c * e;
+      const nx = original[i],
+        ny = original[i + 1],
+        nz = original[i + 2];
+      const current = nx * ax + ny * ay + nz * az;
+      const minimum = Math.max(0.2 * area[i / 3], 0.28 * norm(ax, ay, az));
+      if (current >= minimum || !area[i / 3]) continue;
+      let total = 0;
+      for (let a = 0; a < 3; a++) {
+        const v = index[i + a],
+          j = 3 * index[i + ((a + 1) % 3)],
+          k = 3 * index[i + ((a + 2) % 3)];
+        const dx = p[j] - p[k],
+          dy = p[j + 1] - p[k + 1],
+          dz = p[j + 2] - p[k + 2];
+        const s = a * 3;
+        gradient[s] = dy * nz - dz * ny;
+        gradient[s + 1] = dz * nx - dx * nz;
+        gradient[s + 2] = dx * ny - dy * nx;
+        weights[a] = mobility[v] * (1 - 0.91 * pin[v]);
+        total += weights[a] * dot(gradient, s, gradient, s);
+      }
+      if (!total) continue;
+      count++;
+      for (let a = 0; a < 3; a++) {
+        const v = index[i + a];
+        if (!weights[a]) continue;
+        const scale = Math.min(0.34, ((minimum - current) * 1.25 * weights[a]) / total);
+        for (let k = 0; k < 3; k++) p[3 * v + k] += gradient[3 * a + k] * scale;
+      }
+    }
+    if (!count) break;
+  }
+}
+
+/** Use the live, indexed geometry. A crossing is new only if two non-neighbour
+ * triangles pass through one another here but did not already do so in the
+ * source. Coplanar faces and touching endpoints are deliberately excluded. */
+function crossingTest({ mesh, index, step, check }: Scan, p: Float64Array) {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(p, 3));
+  geometry.setIndex(new BufferAttribute(index, 1));
+  const tree = new MeshBVH(geometry, { indirect: true, targetLeafSize: 6, setBoundingBox: false });
+  const face = new ExtendedTriangle(),
+    before = new ExtendedTriangle(),
+    otherBefore = new ExtendedTriangle();
+  const primary = new Plane(),
+    secondary = new Plane(),
+    box = new Box3();
+  const read = (tri: ExtendedTriangle, points: Float64Array, t: number) => {
+    tri.a.fromArray(points, 3 * index[3 * t]);
+    tri.b.fromArray(points, 3 * index[3 * t + 1]);
+    tri.c.fromArray(points, 3 * index[3 * t + 2]);
+    tri.needsUpdate = true;
+  };
+  const eps = step * 1e-8;
+  const spans = (plane: Plane, triangle: ExtendedTriangle) => {
+    const x = plane.distanceToPoint(triangle.a),
+      y = plane.distanceToPoint(triangle.b),
+      z = plane.distanceToPoint(triangle.c);
+    return Math.min(x, y, z) < -eps && Math.max(x, y, z) > eps;
+  };
+  const existed = (i: number, j: number) => {
+    read(before, mesh.position, i);
+    read(otherBefore, mesh.position, j);
+    before.getPlane(secondary);
+    if (!spans(secondary, otherBefore)) return false;
+    otherBefore.getPlane(secondary);
+    return spans(secondary, before) && before.intersectsTriangle(otherBefore);
+  };
+  return (active: Uint8Array, refit: boolean, flag: (t: number) => void) => {
+    if (refit) tree.refit();
+    for (let t = 0; t < mesh.triangleCount; t++) {
+      if ((t & 8191) === 0) check();
+      if (!active[t]) continue;
+      const x = index[t * 3],
+        y = index[t * 3 + 1],
+        z = index[t * 3 + 2];
+      read(face, p, t);
+      face.getPlane(primary);
+      box.makeEmpty().expandByPoint(face.a).expandByPoint(face.b).expandByPoint(face.c);
+      tree.shapecast({
+        intersectsBounds: (bounds) => box.intersectsBox(bounds),
+        intersectsTriangle: (tri, j) => {
+          if (j <= t && active[j]) return false;
+          for (let k = 3 * j; k < 3 * j + 3; k++)
+            if (index[k] === x || index[k] === y || index[k] === z) return false;
+          if (!spans(primary, tri)) return false;
+          tri.getPlane(secondary);
+          if (spans(secondary, face) && face.intersectsTriangle(tri) && !existed(t, j)) {
+            flag(t);
+            flag(j);
+          }
+          return false;
+        },
+      });
+    }
+  };
+}
+/** Guard the actual blended result, including the feathered boundary of the
+ * paint. A safe full-strength reconstruction can still fold at half strength. */
+export function safePositions(
+  scan: Scan,
+  proposal: Float64Array,
+  pin: Float32Array,
+  free: Uint8Array,
+  strength: number,
+  report: (fraction: number) => void,
+) {
+  const {
+    mesh: { position: source, weldedCount: n, triangleCount, clearance },
+    step: h,
+    index,
+    topology,
+    check,
+  } = scan;
+  const { triangleStart, trianglesOf } = topology;
+  const p = source.slice(),
+    before = new Float64Array(index.length),
+    after = before.slice(),
+    area = new Float64Array(triangleCount);
+  const fixed: number[] = [];
+  for (let i = 0; i < index.length; i += 3) {
+    area[i / 3] = normal(source, index, i, before);
+    if (!area[i / 3]) free[index[i]] = free[index[i + 1]] = free[index[i + 2]] = 0;
+  }
+  holdFacets(scan, before, free);
+  for (let v = 0; v < n; v++) if (!free[v]) fixed.push(v);
+  const margin = rings(scan, fixed, 5),
+    mobility = new Float32Array(n);
+  const cap = 4.1 * h;
+  for (let v = 0; v < n; v++) {
+    if (!free[v]) continue;
+    const i = v * 3,
+      d = dist(proposal, i, source, i);
+    if (!Number.isFinite(d)) continue;
+    mobility[v] = strength * ease(margin[v] / 5);
+    const w = mobility[v] * Math.min(1, cap / d);
+    for (let k = i; k < i + 3; k++) p[k] = source[k] + (proposal[k] - source[k]) * w;
+  }
+  check();
+  redistribute(scan, p, pin, mobility, before, area);
+  const active = new Uint8Array(triangleCount);
+  const mark = (v: number) => {
+    for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++) active[trianglesOf[j]] = 1;
+  };
+  for (let v = 0; v < n; v++) {
+    if (!mobility[v]) continue;
+    const i = 3 * v,
+      limit = cap * mobility[v],
+      d = dist(p, i, source, i);
+    if (d > limit)
+      for (let k = i; k < i + 3; k++) p[k] = source[k] + (p[k] - source[k]) * (limit / d);
+    if (d > 0) mark(v);
+  }
+  report(0.22);
+  if (!active.includes(1)) return { position: source, held: 0 };
+  const flagged = new Set<number>(),
+    held = new Set<number>();
+  const flag = (t: number) => {
+    for (let k = 3 * t; k < 3 * t + 3; k++) if (mobility[index[k]]) flagged.add(index[k]);
+  };
+  function validFaces() {
+    // Check against the original at every iteration. Include adjacent fans:
+    // turning an entire crease inside out need not reverse either face.
+    for (let i = 0; i < index.length; i += 3) {
+      const length = normal(p, index, i, after);
+      const x = index[i] * 3,
+        y = index[i + 1] * 3,
+        z = index[i + 2] * 3;
+      if (
+        !(dot(before, i, after, i) > 0.17 && length > area[i / 3] * 0.12) ||
+        Math.min(dist2(p, x, p, y), dist2(p, y, p, z), dist2(p, z, p, x)) < clearance * clearance
+      )
+        flag(i / 3);
+    }
+    for (let v = 0; v < n; v++) {
+      for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++)
+        for (let k = triangleStart[v]; k < j; k++) {
+          const x = trianglesOf[j],
+            y = trianglesOf[k];
+          if (
+            dot(after, 3 * x, after, 3 * y) < -0.85 &&
+            dot(before, 3 * x, before, 3 * y) > -0.85
+          ) {
+            flag(x);
+            flag(y);
+          }
+        }
+    }
+    return !flagged.size;
+  }
+  function reduce(retain: number, width: number) {
+    const distance = rings(scan, [...flagged], width);
+    for (let v = 0; v < n; v++) {
+      if (!mobility[v] || distance[v] === width) continue;
+      if (!distance[v]) held.add(v);
+      const keep = retain + (1 - retain) * ease(distance[v] / width);
+      mobility[v] *= keep;
+      for (let i = 3 * v; i < 3 * v + 3; i++)
+        p[i] = keep ? source[i] + (p[i] - source[i]) * keep : source[i];
+      mark(v);
+    }
+    flagged.clear();
+  }
+  // Only the changed neighbourhoods need another spatial query after a correction.
+  let crossings: ReturnType<typeof crossingTest> | undefined;
+  for (let pass = 0; pass < 12; pass++) {
+    check();
+    for (let i = 0; !validFaces(); i++) {
+      if (i >= 12) return { position: source, held: n - fixed.length };
+      reduce(i < 6 ? 0.5 : 0, 5);
+      check();
+    }
+    report(0.28 + 0.7 * (1 - 1 / (pass + 1)));
+    crossings ??= crossingTest(scan, p);
+    crossings(active, !!pass, flag);
+    if (!flagged.size) return { position: p, held: held.size };
+    active.fill(0);
+    reduce(pass < 3 ? 0.35 : 0, 6);
+  }
+  // Pathological inputs can exhaust the retry budget. Never publish a result
+  // that did not pass the final validation.
+  return { position: source, held: n - fixed.length };
+}

@@ -1,4 +1,5 @@
 import { remapTriangles } from './refine-cut';
+import { reconstruct } from './reconstruct';
 import {
   type RefineMesh,
   type RefineTopology,
@@ -169,9 +170,26 @@ export function cleanSurface(
     if (signal?.aborted) throw cancelled();
   };
   const progress = input.repairFolds ? (f: number) => report(0.8 * f) : report;
-  const result = plan.square
-    ? squaredClean(mesh, topology, noise, step, input, plan, progress, check)
-    : cleanPass(mesh, topology, noise, step, input.triangles, plan, true, progress, check);
+  let result: CleanResult;
+  if (input.reconstruction) {
+    check();
+    const { free } = freeVertices(mesh, topology, input.triangles, false);
+    const { position, held } = reconstruct(
+      mesh,
+      topology,
+      step,
+      free,
+      input.reconstruction,
+      progress,
+      check,
+    );
+    result = { ...emptyResult(plan.size), held };
+    collectMoves(mesh, { ...mesh, position }, result);
+  } else {
+    result = plan.square
+      ? squaredClean(mesh, topology, noise, step, input, plan, progress, check)
+      : cleanPass(mesh, topology, noise, step, input.triangles, plan, true, progress, check);
+  }
   if (!input.repairFolds) return result;
   check();
   const work = result.mesh ?? cloneRefineMesh(mesh, false);

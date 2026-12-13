@@ -1,5 +1,23 @@
+/** Controls for recovering fitted profiles from the scan, independent of the filter sliders. */
+export interface ReconstructionSettings {
+  /** Fraction of the proposed displacement, 0 to 1. */
+  strength: number;
+  /** Restore fine relief away from recovered curves, 0 to 1. */
+  detail: number;
+  /** Continue matching profiles through breaks and across planar rims. */
+  bridge: boolean;
+}
+
+export const reconstructionDefaults: ReconstructionSettings = {
+  strength: 1,
+  detail: 1,
+  bridge: true,
+};
+
 /** Shared by the session and panel without loading the worker's geometry code. */
 export interface CleanSettings {
+  /** Omitted for the original smoothing and sharpening filters. */
+  reconstruction?: ReconstructionSettings;
   /** How much noise and small unevenness to remove, 0 to 1. */
   smooth: number;
   /** How crisp edges and corners become, 0 to 1. */
@@ -17,6 +35,7 @@ export interface CleanSettings {
 }
 
 export const cleanDefaults: CleanSettings = {
+  reconstruction: undefined,
   smooth: 0.5,
   sharpen: 0.7,
   polish: 0,

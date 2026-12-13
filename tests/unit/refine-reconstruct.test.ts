@@ -1,0 +1,260 @@
+import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 } from 'three';
+import { describe, expect, it } from 'vitest';
+import { cleanSurface, type CleanInput } from '../../src/core/refine-clean';
+import { cleanDefaults, reconstructionDefaults } from '../../src/core/refine-clean-settings';
+import { triangleNormal, weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
+import { safePositions } from '../../src/core/reconstruct/guard';
+import { fitProfiles } from '../../src/core/reconstruct/profiles';
+import { ridges } from '../../src/core/reconstruct/ridges';
+import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
+import { closedMesh, modelOf } from '../helpers/refine';
+import { heightField, rippledSphere, softCylinder } from '../helpers/soft-edges';
+
+const options: CleanInput = {
+  ...cleanDefaults,
+  reconstruction: reconstructionDefaults,
+  triangles: null,
+};
+type Model = ReturnType<typeof modelOf>;
+
+function solve(model: Model, settings: Partial<CleanInput> = {}) {
+  const { mesh, topology, noise, step } = model;
+  const result = cleanSurface(mesh, topology, noise, step, { ...options, ...settings });
+  const position = mesh.position.slice();
+  result.moved.forEach((v, i) => position.set(result.position.subarray(3 * i, 3 * i + 3), v * 3));
+  return { after: { ...mesh, position }, result };
+}
+
+function checkNormals(mesh: RefineMesh, after: RefineMesh) {
+  const a = new Float32Array(3),
+    b = new Float32Array(3);
+  let worst = 1;
+  for (let t = 0; t < mesh.triangleCount; t++) {
+    triangleNormal(mesh, t, a);
+    triangleNormal(after, t, b);
+    worst = Math.min(worst, dot(a, 0, b, 0));
+  }
+  expect(worst).toBeGreaterThan(0);
+}
+
+/** A spherical recess, filleted into an annular shelf, with an uneven scanner
+ * step across one side. Coordinates are known before adding the fillet. */
+const bowlRadius = 1.35;
+const shelf = -0.19;
+const mouth = Math.sqrt(bowlRadius ** 2 - shelf ** 2);
+
+function bowl() {
+  const samples = 152;
+  const rows: number[][] = [];
+  const theta = Math.acos(0.31 / bowlRadius);
+  for (let j = 1; j <= 30; j++) {
+    const t = (j * theta) / 30;
+    rows.push([bowlRadius * Math.sin(t), -bowlRadius * Math.cos(t)]);
+  }
+  const bevel = (0.31 + shelf) / (1 - Math.cos(theta));
+  const end = (bowlRadius + bevel) * Math.sin(theta);
+  for (let j = 1; j <= 5; j++) {
+    const t = theta * (1 - j / 5);
+    rows.push([end - bevel * Math.sin(t), shelf - bevel * (1 - Math.cos(t))]);
+  }
+  for (let j = 1; j <= 6; j++) rows.push([end + j * 0.052, shelf]);
+  for (let j = 1; j <= 8; j++) rows.push([end + 6 * 0.052 + j * 0.043, shelf + j * 0.036]);
+  const points = [0, -bowlRadius, 0],
+    indices: number[] = [];
+  for (let [j, [r, h]] of rows.entries()) {
+    for (let i = 0; i < samples; i++) {
+      const a = (i * 2 * Math.PI) / samples;
+      const seam = 0.056 * Math.exp(-((Math.sin(a) / 0.104) ** 2)) * (Math.cos(a) > 0.1 ? 1 : 0);
+      const ripple = 0.013 * Math.sin(7 * a + 0.12 * j) + 0.006 * Math.cos(5 * a - 1.5 * j);
+      const bias = (seam + ripple) * Math.min(1, r / 0.42);
+      points.push(
+        (r + (bias * r) / bowlRadius) * Math.cos(a),
+        h + bias,
+        (r + (bias * r) / bowlRadius) * Math.sin(a),
+      );
+      const v = 1 + j * samples + i,
+        u = 1 + j * samples + ((i + 1) % samples);
+      if (!j) indices.push(0, u, v);
+      else indices.push(v - samples, u - samples, u, v - samples, u, v);
+    }
+  }
+  const g = new BufferGeometry();
+  g.setAttribute('position', new Float32BufferAttribute(points, 3));
+  g.setIndex(indices);
+  return g;
+}
+
+function fitError(mesh: RefineMesh, toLocal: Matrix4) {
+  // Measure the closest approach to the known sharp corner in each sector,
+  // independent of how many triangles were used or which vertices moved.
+  const rim = new Float64Array(72).fill(Infinity);
+  const q = new Vector3();
+  let sum = 0,
+    count = 0;
+  for (let v = 0; v < mesh.weldedCount; v++) {
+    const { x, y, z } = q.fromArray(mesh.position, v * 3).applyMatrix4(toLocal);
+    const sector = Math.floor((Math.atan2(x, z) / (2 * Math.PI) + 1) * rim.length) % rim.length;
+    rim[sector] = Math.min(rim[sector], Math.hypot(Math.hypot(x, z) - mouth, y - shelf));
+    if (y < -0.49) {
+      sum += (q.length() - bowlRadius) ** 2;
+      count++;
+    }
+  }
+  return { rim: Math.max(...rim), surface: Math.sqrt(sum / count) };
+}
+
+describe('Reconstruct', () => {
+  it.each([false, true])(
+    'recovers the opening and sphere through a scan step (mirror %s)',
+    (mirror) => {
+      const transform = new Matrix4()
+        .makeRotationX(0.81)
+        .scale(new Vector3(mirror ? -2 : 2, 2, 2))
+        .setPosition(2, -5, 8);
+      const model = modelOf(bowl(), transform),
+        inverse = transform.clone().invert();
+      const { after, result } = solve(model);
+      const raw = fitError(model.mesh, inverse),
+        actual = fitError(after, inverse);
+      expect(raw.rim).toBeGreaterThan(0.04);
+      expect(actual.rim).toBeLessThan(0.009);
+      expect(actual.surface).toBeLessThan(raw.surface * 0.4);
+      expect(result.triangles.length).toBe(0);
+      expect(result.mesh).toBeNull();
+      checkNormals(model.mesh, after);
+    },
+  );
+
+  it('fits a single continuous arc only when both sides of a gap agree', () => {
+    const model = modelOf(softCylinder(1.35, 0.9, 0.13));
+    const scan = scanOf(model.mesh, model.topology, model.step, () => {});
+    const field = measure(scan),
+      [path, other] = ridges(scan, field);
+    const middle = path.length >> 1;
+    const traces = [path.slice(0, middle - 10), path.slice(middle + 10)];
+    const fitted = fitProfiles(scan, field, traces, true);
+    const { position: p } = model.mesh;
+    function nearGap(pin: Float32Array) {
+      return pin.some(
+        (weight, v) => weight > 0.8 && dist(p, 3 * v, p, 3 * path[middle]) < 3 * model.step,
+      );
+    }
+    expect(nearGap(fitProfiles(scan, field, traces, false).pin)).toBe(false);
+    expect(nearGap(fitted.pin)).toBe(true);
+    expect(fitted.arcs).toHaveLength(1);
+    expect(fitted.arcs[0].fit.radius).toBeCloseTo(1.35, 1);
+    expect(nearGap(fitProfiles(scan, field, [traces[0], other.slice(middle + 10)], true).pin)).toBe(
+      false,
+    );
+  });
+
+  it('preserves exact facets and sharp corners', () => {
+    const model = modelOf(new BoxGeometry(2, 2, 2, 14, 14, 14), new Matrix4().makeRotationY(0.44));
+    const { result } = solve(model);
+    expect(result.moved.length).toBe(0);
+    expect(result.held).toBe(0);
+  });
+
+  it('keeps the closed mesh, scales the fit, and ignores hidden filter settings', () => {
+    const model = modelOf(rippledSphere(1.2, { step: 0.095 }));
+    const p = model.mesh.position.slice();
+    const { after: full } = solve(model, { square: 1, sharpen: 0 });
+    const { after: half } = solve(model, {
+      reconstruction: { ...reconstructionDefaults, strength: 0.5 },
+    });
+    const { result } = solve(model, { reconstruction: { ...reconstructionDefaults, strength: 0 } });
+    expect(result.moved.length).toBe(0);
+    const radialError = ({ position: q, weldedCount: n }: RefineMesh) => {
+      let sum = 0;
+      for (let v = 0; v < n; v++)
+        sum += (Math.hypot(q[3 * v], q[3 * v + 1], q[3 * v + 2]) - 1.2) ** 2;
+      return Math.sqrt(sum / n);
+    };
+    expect(radialError(full)).toBeLessThan(radialError(model.mesh) * 0.5);
+    expect(radialError(half)).toBeGreaterThan(radialError(full));
+    expect(radialError(half)).toBeLessThan(radialError(model.mesh));
+    expect(closedMesh(full)).toBe(true);
+    expect(model.mesh.position).toEqual(p);
+    checkNormals(model.mesh, full);
+  });
+
+  it('only moves painted interiors and keeps open borders and marked creases fixed', () => {
+    const model = modelOf(
+      heightField(1.5, (x, z) => 0.05 * Math.cos(x * 12) * Math.cos(z * 5), { step: 0.09 }),
+    );
+    const { mesh, topology } = model;
+    const painted: number[] = [];
+    const fixed = new Set<number>();
+    for (let t = 0; t < mesh.triangleCount; t++) {
+      const ids = [weldedCorner(mesh, t, 0), weldedCorner(mesh, t, 1), weldedCorner(mesh, t, 2)];
+      if (ids.every((v) => mesh.position[3 * v] < 0.3)) painted.push(t);
+      else for (const v of ids) fixed.add(v);
+    }
+    for (let v = 0; v < mesh.weldedCount; v++) {
+      if (
+        topology.triangleStart[v + 1] - topology.triangleStart[v] !==
+        topology.neighbourStart[v + 1] - topology.neighbourStart[v]
+      )
+        fixed.add(v);
+      if (Math.abs(mesh.position[3 * v] + 0.5) < 0.055) {
+        mesh.crease[v] = 1;
+        fixed.add(v);
+      }
+    }
+    const { result } = solve(model, { triangles: Uint32Array.from(painted) });
+    expect(result.moved.length).toBeGreaterThan(150);
+    expect(result.moved.some((v) => fixed.has(v))).toBe(false);
+    expect(solve(model, { triangles: new Uint32Array() }).result.moved.length).toBe(0);
+  });
+
+  it('backs off a new crossing even when neither face has flipped', () => {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute(
+      'position',
+      new Float32BufferAttribute(
+        [0, 0, 0, 2, 0, 0, 0, 2, 0, 0.3, 0.3, 0.15, 0.8, 0.3, 0.15, 0.3, 0.8, 0.15],
+        3,
+      ),
+    );
+    const { mesh, topology, step } = modelOf(geometry);
+    const scan = scanOf(mesh, topology, step, () => {});
+    const p = mesh.position.slice();
+    p[11] = -0.18;
+    const { position, held } = safePositions(
+      scan,
+      p,
+      new Float32Array(6),
+      new Uint8Array(6).fill(1),
+      1,
+      () => {},
+    );
+    expect(held).toBeGreaterThan(0);
+    expect(position[11]).toBeGreaterThan(0);
+    expect(position[11]).toBeLessThan(mesh.position[11]);
+  });
+
+  it('reports progress and cancels during fitting without writing to the scan', () => {
+    const { mesh, topology, step, noise } = modelOf(rippledSphere(1, { step: 0.11 }));
+    const p = mesh.position.slice();
+    const controller = new AbortController();
+    const progress: number[] = [];
+    const run = () =>
+      cleanSurface(
+        mesh,
+        topology,
+        noise,
+        step,
+        options,
+        (value) => {
+          progress.push(value);
+          if (value > 0.5) controller.abort();
+        },
+        controller.signal,
+      );
+    expect(run).toThrow(expect.objectContaining({ name: 'AbortError' }));
+    expect(progress[0]).toBe(0);
+    expect(progress.at(-1)).toBeGreaterThan(0.5);
+    expect(progress).toEqual(progress.slice().sort((a, b) => a - b));
+    expect(mesh.position).toEqual(p);
+  });
+});
