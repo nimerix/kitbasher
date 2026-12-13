@@ -555,9 +555,7 @@ export function softCylinder(
   fillet: number,
   options?: SoftOptions,
 ) {
-  const surface = new Surface(options);
-  const { step } = surface.options;
-  const path = filletedPath(
+  return roundedLathe(
     [
       [0, -halfHeight],
       [radius, -halfHeight],
@@ -565,8 +563,15 @@ export function softCylinder(
       [0, halfHeight],
     ],
     fillet,
-    false,
+    options,
   );
+}
+
+/** Revolve a rounded radial profile about Y, varying the samples on each ring. */
+export function roundedLathe(corners: Vec2[], fillet: number, options?: SoftOptions) {
+  const surface = new Surface(options);
+  const { step } = surface.options;
+  const path = filletedPath(corners, fillet, false);
   const rows = Math.max(2, Math.round(path.length / step));
   const spacing = path.length / rows;
   const rings: number[][] = [];

@@ -253,6 +253,19 @@ export function fitForms(scan: Scan, field: Field, report: (f: number) => void) 
   const normal = new Float64Array(3);
   for (let v = 0; v < n; v++) {
     if (assigned[v] < 0) continue;
+    // On a wrapped shaft the axis is well constrained. End the wall
+    // where normals tip along that axis, even if a taper remains within
+    // the distance tolerance for many more rings. A short curved strip
+    // has an ambiguous axis and needs its full patch for rim detection.
+    const { shape, alignment } = forms[assigned[v]];
+    if (
+      shape.kind === 'cylinder' &&
+      alignment < 0.6 &&
+      Math.abs(dot(field.ns, 3 * v, shape.axis, 0)) > 0.14
+    ) {
+      boundary.push(v);
+      continue;
+    }
     for (let k = start[v]; k < start[v + 1]; k++) {
       if (assigned[nb[k]] !== assigned[v]) {
         boundary.push(v);
@@ -292,6 +305,7 @@ export function fitForms(scan: Scan, field: Field, report: (f: number) => void) 
     const distance = shapeDistance(shape, p[i], p[i + 1], p[i + 2]);
     shapeNormal(shape, p[i], p[i + 1], p[i + 2], normal);
     let gain = ease((depth[v] + 0.5) / 5) * ease((support - 0.42) / 0.19);
+    if (shape.kind === 'cylinder' && alignment < 0.6 && !depth[v]) gain = 0;
     if (shape.kind === 'cylinder' && alignment > 0.96) gain *= 0.4;
     if (shape.kind === 'sphere' && alignment < 0.9 && support > 0.66)
       gain = ease((depth[v] + 1) / 3.4);
