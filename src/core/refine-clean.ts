@@ -39,6 +39,8 @@ export interface CleanResult {
   moved: Uint32Array;
   /** Their new positions, three values each. */
   position: Float64Array;
+  /** Welded vertices along reconstructed edges that separate normal fans. */
+  creases: Uint32Array;
   /** The resolved feature size, mm. */
   size: number;
   /** Vertices kept in place because moving them would fold or collapse a triangle. */
@@ -174,7 +176,7 @@ export function cleanSurface(
   if (input.reconstruction) {
     check();
     const { free } = freeVertices(mesh, topology, input.triangles, false);
-    const { position, held } = reconstruct(
+    const { position, held, creases } = reconstruct(
       mesh,
       topology,
       step,
@@ -183,7 +185,7 @@ export function cleanSurface(
       progress,
       check,
     );
-    result = { ...emptyResult(plan.size), held };
+    result = { ...emptyResult(plan.size), held, creases };
     collectMoves(mesh, { ...mesh, position }, result);
   } else {
     result = plan.square
@@ -213,6 +215,7 @@ export function cleanSurface(
 const emptyResult = (size: number): CleanResult => ({
   moved: new Uint32Array(0),
   position: new Float64Array(0),
+  creases: new Uint32Array(0),
   size,
   held: 0,
   triangles: new Uint32Array(0),
@@ -227,6 +230,7 @@ const emptyResult = (size: number): CleanResult => ({
 /** Writes a pass's moves and turned triangles into `mesh`; returns the topology it now has, or null. */
 function applyPass(mesh: RefineMesh, result: CleanResult) {
   const { moved, position, triangles, corners } = result;
+  for (const v of result.creases) mesh.crease[v] = 1;
   for (let i = 0; i < moved.length; i++)
     moveVertex(mesh, moved[i], position[i * 3], position[i * 3 + 1], position[i * 3 + 2]);
   triangles.forEach((t, i) => mesh.corners.set(corners.subarray(i * 3, i * 3 + 3), t * 3));

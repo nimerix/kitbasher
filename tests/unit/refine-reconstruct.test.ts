@@ -2,7 +2,15 @@ import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 }
 import { describe, expect, it } from 'vitest';
 import { cleanSurface, type CleanInput } from '../../src/core/refine-clean';
 import { cleanDefaults, reconstructionDefaults } from '../../src/core/refine-clean-settings';
-import { triangleNormal, weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
+import { weldedPositionIndex } from '../../src/core/mesh-topology';
+import {
+  cloneRefineMesh,
+  moveVertex,
+  triangleNormal,
+  weldedCorner,
+  writeRefinedGeometry,
+  type RefineMesh,
+} from '../../src/core/refine-mesh';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
@@ -20,9 +28,11 @@ type Model = ReturnType<typeof modelOf>;
 function solve(model: Model, settings: Partial<CleanInput> = {}) {
   const { mesh, topology, noise, step } = model;
   const result = cleanSurface(mesh, topology, noise, step, { ...options, ...settings });
-  const position = mesh.position.slice();
-  result.moved.forEach((v, i) => position.set(result.position.subarray(3 * i, 3 * i + 3), v * 3));
-  return { after: { ...mesh, position }, result };
+  const after = cloneRefineMesh(mesh, false);
+  const p = result.position;
+  result.moved.forEach((v, i) => moveVertex(after, v, p[3 * i], p[3 * i + 1], p[3 * i + 2]));
+  for (const v of result.creases) after.crease[v] = 1;
+  return { after, result };
 }
 
 function checkNormals(mesh: RefineMesh, after: RefineMesh) {
@@ -81,6 +91,7 @@ function bowl() {
   const g = new BufferGeometry();
   g.setAttribute('position', new Float32BufferAttribute(points, 3));
   g.setIndex(indices);
+  g.computeVertexNormals();
   return g;
 }
 
@@ -111,7 +122,8 @@ describe('Reconstruct', () => {
         .makeRotationX(0.81)
         .scale(new Vector3(mirror ? -2 : 2, 2, 2))
         .setPosition(2, -5, 8);
-      const model = modelOf(bowl(), transform),
+      const geometry = bowl();
+      const model = modelOf(geometry, transform),
         inverse = transform.clone().invert();
       const { after, result } = solve(model);
       const raw = fitError(model.mesh, inverse),
@@ -121,6 +133,15 @@ describe('Reconstruct', () => {
       expect(actual.surface).toBeLessThan(raw.surface * 0.4);
       expect(result.triangles.length).toBe(0);
       expect(result.mesh).toBeNull();
+      // Each side of the sharp lip has its own normal. The split applies
+      // only to the render vertices, leaving the welded part connected.
+      expect(result.creases.length).toBeGreaterThan(90);
+      const written = writeRefinedGeometry(geometry, transform, after, model.topology);
+      expect(written.getAttribute('position').count).toBeGreaterThan(
+        geometry.getAttribute('position').count,
+      );
+      expect(written.index?.count).toBe(geometry.index?.count);
+      expect(weldedPositionIndex(written).vertices).toBe(model.mesh.weldedCount);
       checkNormals(model.mesh, after);
     },
   );
@@ -204,6 +225,7 @@ describe('Reconstruct', () => {
     const { result } = solve(model, { triangles: Uint32Array.from(painted) });
     expect(result.moved.length).toBeGreaterThan(150);
     expect(result.moved.some((v) => fixed.has(v))).toBe(false);
+    expect(result.creases.some((v) => fixed.has(v))).toBe(false);
     expect(solve(model, { triangles: new Uint32Array() }).result.moved.length).toBe(0);
   });
 

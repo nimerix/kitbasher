@@ -181,6 +181,7 @@ export function unpackClean(value: unknown): CleanResult {
   const mesh = result?.mesh;
   if (
     !(result?.moved instanceof Uint32Array) ||
+    !(result.creases instanceof Uint32Array) ||
     !(result.position instanceof Float64Array) ||
     result.position.length !== result.moved.length * 3 ||
     !(result.triangles instanceof Uint32Array) ||
