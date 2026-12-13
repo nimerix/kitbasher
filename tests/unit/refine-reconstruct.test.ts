@@ -25,6 +25,7 @@ import { fitPosts } from '../../src/core/reconstruct/posts';
 import { fitProfiles, releaseFragments } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { projectCurve, reachableArc } from '../../src/core/reconstruct/rims';
+import { fitRoundEnds } from '../../src/core/reconstruct/round-ends';
 import { fitCircle, onCircle, type Circle } from '../../src/core/refine-polyline';
 import { dist, dot, measure, next, scanOf } from '../../src/core/reconstruct/scan';
 import { fitSlots } from '../../src/core/reconstruct/slots';
@@ -990,6 +991,63 @@ describe('Reconstruct', () => {
     expect(error(model.mesh)).toBeGreaterThan(0.05);
     expect(error(after)).toBeLessThan(0.008);
     checkNormals(model.mesh, after);
+  });
+
+  it('confirms a round end across a seam without capping a recess, boss or taper', () => {
+    const r = 1.35;
+    for (const kind of ['seam', 'boss', 'recess', 'taper']) {
+      const end: [number, number][] =
+        kind === 'boss' || kind === 'recess'
+          ? [
+              [0.4, 0.9],
+              [0.4, kind === 'boss' ? 1.08 : 0.7],
+              [0, kind === 'boss' ? 1.08 : 0.7],
+            ]
+          : [[0, 0.9]];
+      const g = roundedLathe(
+        [
+          [0, -1.1],
+          [0.7 * r, -1.1],
+          [0.7 * r, 0.15],
+          [kind === 'taper' ? r + 0.22 : r, 0.15],
+          [r, 0.9],
+          ...end,
+        ],
+        0.13,
+        { indexed: true, ripple: 0.012, step: 0.06, noise: 0.002, seed: 3 },
+      );
+      if (kind === 'seam') {
+        const p = g.getAttribute('position');
+        for (let v = 0; v < p.count; v++) {
+          const y = p.getY(v);
+          const seam = Math.exp(-((p.getX(v) - 0.125) ** 2) / 0.022) * 0.086 * (p.getZ(v) / r) ** 3;
+          p.setY(v, y + Math.max(0, (y - 0.56) / 0.34) * seam);
+        }
+      }
+      const model = modelOf(g);
+      const { mesh, topology, step } = model;
+      const scan = scanOf(mesh, topology, step, () => {});
+      const field = measure(scan);
+      const { scan: fitted } = fitForms(scan, field, () => {});
+      const measured = measure(fitted);
+      const profiles = fitProfiles(fitted, measured, ridges(fitted, measured), true);
+      const ends = fitRoundEnds(scan, field, profiles, new Set());
+      const rim = ends.flatMap(({ constraints }) =>
+        [...constraints].filter(([v, q]) => q.bits === 3 && mesh.position[v * 3 + 1] > 0.65),
+      );
+      if (kind !== 'seam') {
+        expect(rim, kind).toHaveLength(0);
+        continue;
+      }
+      expect(rim.length).toBeGreaterThan(100);
+      const { after } = solve(model);
+      const p = after.position;
+      for (const [v] of rim) {
+        const radial = Math.hypot(p[3 * v], p[3 * v + 2]) - r;
+        expect(Math.hypot(radial, p[3 * v + 1] - 0.9)).toBeLessThan(0.008);
+      }
+      checkNormals(mesh, after);
+    }
   });
 
   it('locates both circles of a softened collar and leaves a gradual taper in place', () => {

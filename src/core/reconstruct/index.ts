@@ -16,6 +16,7 @@ import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
+import { fitRoundEnds, finishRoundEnds } from './round-ends';
 import { sampleRibs, spaceRibs } from './sample-ribs';
 import { clamp, dist2, ease, measure, rings, scanOf, withPositions, type Scan } from './scan';
 import { bridgeSteps } from './seams';
@@ -220,6 +221,7 @@ export function reconstruct(
   const finishPosts = fitPosts(scan, original, profiles, reserved);
   report(0.65);
   const collars = fitCollars(scan, original, profiles, reserved);
+  const ends = fitRoundEnds(scan, original, profiles, reserved);
   releaseFragments(scan, profiles, reserved);
   const restoreBends = freeform(scan, original, profiles, forms, reserved);
   const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
@@ -248,6 +250,7 @@ export function reconstruct(
   ribbing?.finish(result.mesh.position);
   const transition = finishPosts(result);
   collars.finish(result);
+  finishRoundEnds(result, ends, transition);
   finishRelief(result, relief);
   finishSlots(result, profiles, slots);
   finishRims(result, profiles, rims, reserved);
@@ -284,6 +287,7 @@ export function reconstruct(
   for (const v of sweeps.vertices) label[v] = fitTint.cylinder;
   for (const v of ribbing?.vertices ?? []) label[v] = fitTint.cylinder;
   for (const v of collars.vertices) label[v] = fitTint.cylinder;
+  for (const end of ends) for (const v of end.constraints.keys()) label[v] = fitTint.cylinder;
   for (const { outer } of slots) for (const v of outer.inside) label[v] = fitTint.slot;
   for (const rim of rims) {
     for (const v of rim.face.keys()) label[v] = fitTint.rim;
