@@ -8,6 +8,7 @@ import {
   moveVertex,
 } from './refine-mesh';
 import { foldedFanTest, repairScanFolds } from './refine-folds';
+import { exclusionWeights } from './refine-exclude';
 import { squareCorners } from './refine-square';
 import {
   autoCleanSize,
@@ -30,6 +31,8 @@ export {
 export interface CleanInput extends CleanSettings {
   /** The painted triangles to clean, or null for the whole part. */
   triangles: Uint32Array | null;
+  /** Exclude these faces from a whole-part reconstruction, including fold repair. */
+  excluded?: Uint32Array;
 }
 
 export interface CleanResult {
@@ -177,6 +180,7 @@ export function cleanSurface(
   };
   const progress = input.repairFolds ? (f: number) => report(0.8 * f) : report;
   let result: CleanResult;
+  const excluded = input.reconstruction && input.triangles === null ? input.excluded : undefined;
   if (input.reconstruction) {
     check();
     const { free, region } = freeVertices(
@@ -202,9 +206,14 @@ export function cleanSurface(
       input.reconstruction,
       progress,
       check,
-      input.repairFolds,
-      blend ? free : undefined,
-      input.triangles === null,
+      {
+        repairFolds: input.repairFolds,
+        paint: blend ? free : undefined,
+        wholePart: input.triangles === null,
+        weights: excluded?.length
+          ? exclusionWeights(mesh, topology, excluded, input.reconstruction.feather, check)
+          : undefined,
+      },
     );
     result = { ...emptyResult(plan.size), held, creases, fits, specks, ...subdivision };
     if (!subdivision) collectMoves(mesh, { ...mesh, position }, result);
@@ -221,17 +230,12 @@ export function cleanSurface(
     applyPass(work, result);
   }
   let painted = input.triangles;
+  let protect = excluded;
   if (painted?.length && input.reconstruction && input.reconstruction.outside > 0) {
     // Fold repair is separate from fit strength, but a zero-strength
     // protected area must stay fixed through both operations.
-    if (input.reconstruction.strength > 0) painted = null;
-    else {
-      const protectedFaces = new Uint8Array(mesh.triangleCount);
-      for (const t of painted) protectedFaces[t] = 1;
-      const outside: number[] = [];
-      for (let t = 0; t < protectedFaces.length; t++) if (!protectedFaces[t]) outside.push(t);
-      painted = Uint32Array.from(outside);
-    }
+    if (!input.reconstruction.strength) protect = painted;
+    painted = null;
   }
   if (painted && result.split.length) {
     const mask = new Set(painted);
@@ -239,7 +243,14 @@ export function cleanSurface(
       if (mask.has(result.split[i + 1])) mask.add(result.split[i]);
     painted = Uint32Array.from(mask);
   }
-  result.repaired = repairScanFolds(work, result.topology ?? topology, painted, step, check);
+  result.repaired = repairScanFolds(
+    work,
+    result.topology ?? topology,
+    painted,
+    step,
+    check,
+    protect,
+  );
   if (result.repaired && !result.mesh) collectMoves(mesh, work, result);
   report(1);
   return result;

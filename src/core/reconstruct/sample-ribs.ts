@@ -75,6 +75,7 @@ function corrections(
   tubes: Map<number, RibTarget>,
   free: Uint8Array,
   strength: number,
+  weights?: Float32Array,
 ) {
   const {
     mesh: { position: p },
@@ -84,7 +85,8 @@ function corrections(
   } = scan;
   const samples = new Map<number, Sample>();
   for (const [v, target] of tubes) {
-    if (!free[v] || target.gain < 0.24) continue;
+    const weight = weights?.[v] ?? 1;
+    if (!free[v] || !weight || target.gain < 0.24) continue;
     const { curve } = target,
       { path, q, radius, amp } = curve;
     const { t, r, radial, offset } = project(path, p, 3 * v, target.time);
@@ -92,7 +94,7 @@ function corrections(
     const rise = amp * Math.cos(angle);
     const error = radius + rise - r;
     if (Math.abs(offset) > 0.2 * h || Math.abs(error) > 0.48 * h) continue;
-    const gain = strength * target.gain * ease((target.gain - 0.24) / 0.51);
+    const gain = strength * weight * target.gain * ease((target.gain - 0.24) / 0.51);
     // Half-length chords need a quarter of the compensation for
     // interpolation error in the original rib fit.
     const shift = -0.75 * chordOffset(h, radius, rise);
@@ -154,11 +156,12 @@ export function sampleRibs(
   strength: number,
   fits: Uint8Array | undefined,
   report: (fraction: number) => void,
+  weights?: Float32Array,
 ) {
   if (!tubes.size || strength < 0.2 || guarded.position === world.mesh.position) return;
   const part = withPositions(world, guarded.position),
     frame = fittingFrame(part);
-  const { samples, edges } = corrections(frame?.scan ?? part, tubes, free, strength);
+  const { samples, edges } = corrections(frame?.scan ?? part, tubes, free, strength, weights);
   if (!edges.size) return;
   const mesh = cloneRefineMesh(part.mesh, true);
   for (let i = 0; i < mesh.weldedCount; i++)

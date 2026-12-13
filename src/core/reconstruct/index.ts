@@ -34,6 +34,7 @@ function holdIslands(
   { neighbourStart: start, neighbours: nb, triangleStart, trianglesOf }: RefineTopology,
   mesh: RefineMesh,
   step: number,
+  weights?: Float32Array,
 ) {
   const seen = new Uint8Array(free.length),
     queue = new Uint32Array(free.length);
@@ -66,6 +67,10 @@ function holdIslands(
     let small = true;
     for (let j = 0; j < end && small; j++) {
       const v = queue[j];
+      if (weights && !weights[v]) {
+        small = false;
+        break;
+      }
       for (let k = 0; k < j; k++) {
         if (dist2(mesh.position, 3 * v, mesh.position, 3 * queue[k]) > size * size) {
           small = false;
@@ -130,16 +135,24 @@ export function reconstruct(
   settings: ReconstructionSettings,
   progress: (fraction: number) => void,
   check: () => void,
-  repairFolds = false,
-  paint?: Uint8Array,
-  wholePart = false,
+  {
+    repairFolds,
+    paint,
+    wholePart,
+    weights,
+  }: {
+    repairFolds?: boolean;
+    paint?: Uint8Array;
+    wholePart: boolean;
+    weights?: Float32Array;
+  },
 ) {
   const report = (fraction: number) => {
     progress(fraction);
     check();
   };
   report(0);
-  const specks = holdIslands(free, topology, mesh, wholePart ? step : 0);
+  const specks = holdIslands(free, topology, mesh, wholePart ? step : 0, weights);
   const strength = clamp(settings.strength),
     outside = paint ? clamp(settings.outside) : 0;
   const unchanged = () => {
@@ -153,7 +166,12 @@ export function reconstruct(
       subdivision: undefined,
     };
   };
-  if ((!strength && !outside) || !free.includes(1) || !(step > 0 && Number.isFinite(step)))
+  if (
+    (!strength && !outside) ||
+    !free.includes(1) ||
+    (weights && !weights.some((w) => w > 0)) ||
+    !(step > 0 && Number.isFinite(step))
+  )
     return unchanged();
   const world = scanOf(mesh, topology, step, check);
   const frame = fittingFrame(world);
@@ -263,12 +281,17 @@ export function reconstruct(
   for (const [v, { gain }] of ribbing?.tubes ?? []) mobility[v] *= ease((0.33 - gain) / 0.33);
   settleJoins(scan, result.mesh.position, profiles.pin, mobility);
   frame?.toWorld(result.mesh.position);
+  // Exclusion has its own physical falloff. Leave the hard boundary
+  // guard for actual open borders, existing creases and folded faces.
+  const amount = weights
+    ? weights.map((w) => w * strength)
+    : strengths(scan, strength, outside, paint);
   const guarded = safePositions(
     world,
     result.mesh.position,
     profiles.pin,
     free,
-    strengths(scan, strength, outside, paint),
+    amount,
     (f) => report(0.82 + (ribs?.size ? 0.09 : 0.18) * f),
     repairFolds,
   );
@@ -302,7 +325,16 @@ export function reconstruct(
   if (stroke) for (const v of stroke.region) label[v] = fitTint.seam;
   const fits = fittedFaces(world, guarded.position, label);
   const subdivision = ribs?.size
-    ? sampleRibs(world, guarded, ribs, free, strength, fits, (f) => report(0.91 + 0.09 * f))
+    ? sampleRibs(
+        world,
+        guarded,
+        ribs,
+        free,
+        strength,
+        fits,
+        (f) => report(0.91 + 0.09 * f),
+        weights,
+      )
     : undefined;
   report(1);
   return { ...guarded, fits, specks, subdivision };
