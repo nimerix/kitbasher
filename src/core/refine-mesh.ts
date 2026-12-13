@@ -29,6 +29,8 @@ export interface RefineMesh {
   crease: Uint8Array;
   /** True when the part's world matrix mirrors, so triangle winding reads reversed. */
   flipped: boolean;
+  /** Mesh-local to world transform, retained for placement-independent fitting. */
+  placement: number[];
   sourceVertexCount: number;
   sourceTriangleCount: number;
   indexed: boolean;
@@ -93,6 +95,7 @@ export function buildRefineMesh(geometry: BufferGeometry, matrixWorld: Matrix4):
     touched: new Uint8Array(weldedCount),
     crease: new Uint8Array(weldedCount),
     flipped: matrixWorld.determinant() < 0,
+    placement: e.slice(),
     sourceVertexCount: vertexCount,
     sourceTriangleCount: indices.length / 3,
     indexed: !!index,

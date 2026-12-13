@@ -5,6 +5,7 @@ import { fitDomes } from './domes';
 import { fair, keepDetail, settleNormals } from './fair';
 import { fitFlares, finishFlares } from './flares';
 import { fitForms, restoreForms } from './forms';
+import { fittingFrame } from './frame';
 import { freeform } from './freeform';
 import { safePositions } from './guard';
 import { fitJunctions } from './junctions';
@@ -146,7 +147,9 @@ export function reconstruct(
       specks: undefined,
     };
   }
-  const scan = scanOf(mesh, topology, step, check);
+  const world = scanOf(mesh, topology, step, check);
+  const frame = fittingFrame(world);
+  const scan = frame?.scan ?? world;
   const original = measure(scan);
   report(0.06);
   const forms = fitForms(scan, original, (f) => report(0.06 + 0.31 * f));
@@ -202,8 +205,9 @@ export function reconstruct(
   finishFlares(result, flares, profiles);
   finishSeats(result, seats, profiles);
   report(0.82);
+  frame?.toWorld(result.mesh.position);
   const guarded = safePositions(
-    scan,
+    world,
     result.mesh.position,
     profiles.pin,
     free,
@@ -235,7 +239,7 @@ export function reconstruct(
   }
   for (const inside of sockets) for (const v of inside) label[v] = fitTint.socket;
   if (steps) for (const v of steps) label[v] = fitTint.seam;
-  const fits = fittedFaces(scan, guarded.position, label);
+  const fits = fittedFaces(world, guarded.position, label);
   report(1);
   return { ...guarded, fits, specks };
 }
