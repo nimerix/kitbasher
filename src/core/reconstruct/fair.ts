@@ -265,8 +265,11 @@ export function keepDetail(
   for (let v = 0; v < n; v++) {
     const i = 3 * v;
     const amount = Math.min(1, weight[v] * 1.13) * ease((depth[v] - 0.75) / 3.5) * detail;
-    const lift = (signal[v] - base[v]) * h * 1.1;
     const delta = along(p, i, a, i, ns, i);
+    // A rounded crest may already be back at full height after restoring
+    // the broad bend. Limit any extra relief to what was actually lost.
+    const limit = Math.abs(delta) * 0.32 + 0.025 * h;
+    const lift = Math.max(-limit, Math.min(limit, (signal[v] - base[v]) * h * 1.1));
     for (let j = 0; j < 3; j++)
       a[i + j] += amount * (0.4 * (p[i + j] - a[i + j]) + ns[i + j] * (lift + 0.6 * delta));
   }

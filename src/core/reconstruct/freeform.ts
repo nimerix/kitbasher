@@ -48,8 +48,8 @@ function rollsBack(
     const j = 3 * u;
     const x = along(p, j, p, i, across, i) / h,
       y = along(p, j, p, i, tangent, i) / h;
-    if (Math.abs(y) > 2.6 || Math.abs(x) < 4.3) continue;
-    const w = ease((Math.abs(x) - 4.3) / 1.9);
+    if (Math.abs(y) > 2.6 || Math.abs(x) < 6) continue;
+    const w = ease((Math.abs(x) - 6) / 1.9);
     const c = dot(ns, i, ns, j),
       s = Math.sign(k1[v]) * dot(across, i, ns, j);
     if (x < 0) {
@@ -103,11 +103,14 @@ export function freeform(
     step: h,
   } = scan;
   const sharp: number[] = [];
+  // A shallow partial fit on one flank doesn't rule out an adjacent
+  // rounded groove. Protect the fit itself without excluding the groove.
+  const wraps = (v: number) => forms.forms[forms.assigned[v]].alignment < 0.94;
   for (let v = 0; v < n; v++)
     if (
       reserved.has(v) ||
-      forms.weight[v] > 0.5 ||
-      (pin[v] > 0.52 && angle[v] > 1.42) ||
+      (forms.weight[v] > 0.5 && wraps(v)) ||
+      (pin[v] > 0.52 && angle[v] > 1.64) ||
       Math.abs(field.k1[v]) * h > 0.41
     )
       sharp.push(v);
@@ -120,8 +123,10 @@ export function freeform(
   for (let v = 0; v < n; v++) {
     if (distance[v] < 9) continue;
     smooth[v] = continuity(scan, field, v);
-    if (!pin[v] || angle[v] <= 0 || angle[v] > 1.25 || !smooth[v]) continue;
-    if (rollsBack(scan, field, nearby(v, 7.8 * h), v, angle[v])) roll[v] = 1;
+    // A rounded bead can produce a strong trace but no stable line of
+    // intersection. Include its measured angle even if the fit fell short.
+    if (angle[v] <= 0.32 || angle[v] > 1.57 || Math.abs(field.k1[v]) * h > 0.354) continue;
+    if (rollsBack(scan, field, nearby(v, 10.8 * h), v, angle[v])) roll[v] = 1;
   }
   // Require agreement along a stretch. One field counts curve samples
   // while the other covers a whole patch.
@@ -135,7 +140,7 @@ export function freeform(
     // links too when the whole surrounding patch is consistently smooth.
     const gentle = smooth[v] > 0.94 && (roll[v] || angle[v] < 0.67);
     if (distance[v] >= 10 && forms.weight[v] < 0.4 && (rolling || gentle)) pin[v] = 0;
-    if (reserved.has(v) || pin[v] > 0.27 || forms.weight[v] > 0.24) fixed.push(v);
+    if (reserved.has(v) || pin[v] > 0.27 || (forms.weight[v] > 0.24 && wraps(v))) fixed.push(v);
   }
   const depth = rings(scan, fixed, 6);
   return (result: Scan, detail: number) => {
@@ -163,7 +168,12 @@ export function freeform(
     }
     blur(scan, scratch, weight, 7);
     for (let v = 0; v < n; v++) {
-      const gain = detail * weight[v] * ease((depth[v] - 0.5) / 5.5) * ease((distance[v] - 9) / 7);
+      const gain =
+        detail *
+        weight[v] *
+        (1 - forms.weight[v]) *
+        ease((depth[v] - 0.5) / 5.5) *
+        ease((distance[v] - 9) / 7);
       if (gain < 0.01) continue;
       for (let i = 3 * v; i < 3 * v + 3; i++) q[i] += gain * (p[i] - q[i]);
     }
