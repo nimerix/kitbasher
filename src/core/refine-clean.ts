@@ -56,7 +56,7 @@ export interface CleanResult {
   /** The topology of the mesh with those corners, or with `mesh`; null when no triangle changed. */
   topology: RefineTopology | null;
   /**
-   * The whole cleaned mesh when Square cut it, which then stands in for `moved`, `position`,
+   * The whole cleaned mesh after a cut or subdivision, which then stands in for `moved`, `position`,
    * `triangles` and `corners`; null otherwise.
    */
   mesh: RefineMesh | null;
@@ -186,7 +186,7 @@ export function cleanSurface(
     // triangle belongs to the protected area.
     if (blend && !input.reconstruction.strength)
       for (let v = 0; v < editable.length; v++) if (region[v]) editable[v] = 0;
-    const { position, held, creases, fits, specks } = reconstruct(
+    const { position, held, creases, fits, specks, subdivision } = reconstruct(
       mesh,
       topology,
       step,
@@ -198,8 +198,8 @@ export function cleanSurface(
       blend ? free : undefined,
       input.triangles === null,
     );
-    result = { ...emptyResult(plan.size), held, creases, fits, specks };
-    collectMoves(mesh, { ...mesh, position }, result);
+    result = { ...emptyResult(plan.size), held, creases, fits, specks, ...subdivision };
+    if (!subdivision) collectMoves(mesh, { ...mesh, position }, result);
   } else {
     result = plan.square
       ? squaredClean(mesh, topology, noise, step, input, plan, progress, check)

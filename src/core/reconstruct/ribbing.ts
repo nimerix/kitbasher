@@ -257,5 +257,5 @@ export function fitRibbing(
       for (let k = 0; k < 3; k++) p[3 * v + k] += gain * (next[k] - p[3 * v + k]);
     }
   }
-  return { finish, vertices };
+  return { finish, vertices, tubes };
 }

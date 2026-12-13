@@ -777,6 +777,100 @@ describe('Reconstruct', () => {
     checkNormals(model.mesh, after);
   });
 
+  it('resamples a fitted cable without gaps, flips, lost colors or paint IDs', () => {
+    const radius = 0.67,
+      pitch = 0.39;
+    const { geometry, bend, arc, height } = ribbedBend(radius, pitch);
+    const colors = Float32Array.from(
+      { length: geometry.getAttribute('position').count * 3 },
+      (_, i) => (i % 7) / 7,
+    );
+    geometry.setAttribute('color', new Float32BufferAttribute(colors, 3));
+    geometry.computeVertexNormals();
+    const model = modelOf(geometry);
+    const { mesh } = model;
+    const coarse = solve(model);
+    expect(coarse.result.mesh).toBeNull();
+    const reconstruction = { ...reconstructionDefaults, subdivide: true };
+    const { result } = solve(model, { reconstruction });
+    const dense = result.mesh!;
+    const added = dense.weldedCount - mesh.weldedCount;
+    expect(added).toBeGreaterThan(1000);
+    expect(dense.triangleCount - mesh.triangleCount).toBe(2 * added);
+    expect(result.split.length).toBe(4 * added);
+    expect(result.fits?.length).toBe(dense.triangleCount);
+    const parent = new Map<number, number>();
+    for (let j = 0; j < result.split.length; j += 2)
+      parent.set(result.split[j], result.split[j + 1]);
+    expect(parent.size).toBe(2 * added);
+    const old = new Float32Array(3),
+      normal = old.slice();
+    let worst = 1,
+      wrong = 0;
+    for (let t = 0; t < dense.triangleCount; t++) {
+      const source = parent.get(t) ?? t;
+      if (source >= mesh.triangleCount || result.fits![t] !== result.fits![source]) wrong++;
+      triangleNormal(mesh, source, old);
+      triangleNormal(dense, t, normal);
+      worst = Math.min(worst, dot(normal, 0, old, 0));
+    }
+    expect(worst).toBeGreaterThan(0);
+    expect(wrong).toBe(0);
+    // The ends of the fixture are open. Every new edge must still have
+    // two incident faces. Shared colors interpolate once per edge.
+    const scan = scanOf(dense, result.topology!, model.step, () => {});
+    let loose = 0;
+    for (let e = 0; e < scan.index.length; e++)
+      if (scan.index[e] >= mesh.weldedCount && scan.opposite[scan.opposite[e]] !== e) loose++;
+    expect(loose).toBe(0);
+    const written = writeRefinedGeometry(geometry, new Matrix4(), dense, result.topology!);
+    expect(written.index!.count).toBe(dense.triangleCount * 3);
+    const tint = written.getAttribute('color');
+    expect(tint.count).toBe(written.getAttribute('position').count);
+    const g = mesh.vertexCount;
+    const endpoints = new Set<number>();
+    const w = dense.weldOf[g];
+    for (
+      let j = result.topology!.neighbourStart[w];
+      j < result.topology!.neighbourStart[w + 1];
+      j++
+    ) {
+      const v = result.topology!.neighbours[j];
+      if (v < mesh.weldedCount) endpoints.add(v);
+    }
+    const [a, b] = [...endpoints].map((v) => mesh.weldOf.indexOf(v));
+    expect(tint.getX(g)).toBeCloseTo((colors[3 * a] + colors[3 * b]) / 2, 6);
+    // Use analytic normals at triangle interiors, so simply dividing
+    // flat faces into four would not satisfy this check.
+    const angleError = (m: RefineMesh) => {
+      let sum = 0,
+        count = 0;
+      for (let t = 0; t < m.triangleCount; t++) {
+        const ids = ([0, 1, 2] as const).map((k) => 3 * weldedCorner(m, t, k));
+        const [x, y, z] = [0, 1, 2].map((k) => ids.reduce((s, i) => s + m.position[i + k] / 3, 0));
+        const angle = Math.atan2(y, x);
+        if (angle < 0.18 * arc || angle > 0.82 * arc) continue;
+        const r = Math.hypot(x, y),
+          d = Math.hypot(r - bend, z);
+        const f = (2 * Math.PI * bend) / pitch;
+        const slope = (f * height * Math.sin(f * angle)) / r;
+        const goal = [
+          (((r - bend) * x) / d - y * slope) / r,
+          (((r - bend) * y) / d + x * slope) / r,
+          z / d,
+        ];
+        triangleNormal(m, t, normal);
+        sum +=
+          Math.acos(Math.min(1, Math.max(-1, dot(normal, 0, goal, 0) / Math.hypot(...goal)))) ** 2;
+        count++;
+      }
+      return Math.sqrt(sum / count);
+    };
+    expect(angleError(dense)).toBeLessThan(0.75 * angleError(coarse.after));
+    const triangles = Uint32Array.from({ length: mesh.triangleCount }, (_, i) => i);
+    expect(solve(model, { triangles, reconstruction }).result.mesh).toBeNull();
+  });
+
   it('keeps a shallow compound curve and distinguishes a repeated rib from a single seam', () => {
     const support = (x: number, z: number) => -0.127 * x * x - 0.074 * z * z + 0.038 * x * z;
     const across = (x: number, z: number) => 0.877 * x + 0.48 * z;

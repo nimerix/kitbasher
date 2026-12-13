@@ -90,8 +90,15 @@ const cellKey = (x: number, y: number, z: number) =>
  * names corners 0 to 2 and the split point of edge k as 3 + k. `far` measures two of those points;
  * a quad left by two splits is divided along its shorter diagonal.
  */
-function divide(cut: number[], far: (p: number, q: number) => number): number[][] {
+export function divide(cut: number[], far: (p: number, q: number) => number): number[][] {
   if (cut.length === 0) return [[0, 1, 2]];
+  if (cut.length === 3)
+    return [
+      [0, 3, 5],
+      [1, 4, 3],
+      [2, 5, 4],
+      [3, 4, 5],
+    ];
   if (cut.length === 1) {
     const k = cut[0];
     const [a, b, c] = [k, (k + 1) % 3, (k + 2) % 3];

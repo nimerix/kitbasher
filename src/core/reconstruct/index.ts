@@ -15,6 +15,7 @@ import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
+import { sampleRibs, spaceRibs } from './sample-ribs';
 import { clamp, dist2, ease, measure, rings, scanOf, withPositions, type Scan } from './scan';
 import { bridgeSteps } from './seams';
 import { fitSeats, finishSeats } from './seats';
@@ -147,6 +148,7 @@ export function reconstruct(
       creases: new Uint32Array(),
       fits: undefined,
       specks: undefined,
+      subdivision: undefined,
     };
   };
   if ((!strength && !outside) || !free.includes(1) || !(step > 0 && Number.isFinite(step)))
@@ -181,7 +183,7 @@ export function reconstruct(
     );
     const fits = fittedFaces(world, guarded.position, label);
     report(1);
-    return { ...guarded, fits, specks: undefined };
+    return { ...guarded, fits, specks: undefined, subdivision: undefined };
   }
   // With an outside strength, detect the full curves on the repaired
   // sheet. Blend and check the result against the actual input only once.
@@ -234,6 +236,8 @@ export function reconstruct(
   restoreBends?.(result, detail);
   report(0.78);
   const ribbing = fitRibbing(scan, result, profiles.pin, reserved, detail, sweeps.vertices);
+  const ribs = settings.subdivide && wholePart ? ribbing?.tubes : undefined;
+  if (ribs?.size) spaceRibs(scan, ribs, detail);
   keepDetail(scan, result, field, profiles, forms, sockets, detail);
   const steps = finishSteps?.(result);
   report(0.8);
@@ -257,7 +261,7 @@ export function reconstruct(
     profiles.pin,
     free,
     strengths(scan, strength, outside, paint),
-    (f) => report(0.82 + 0.18 * f),
+    (f) => report(0.82 + (ribs?.size ? 0.09 : 0.18) * f),
     repairFolds,
   );
   const label = new Uint8Array(mesh.weldedCount);
@@ -288,6 +292,9 @@ export function reconstruct(
   if (steps) for (const v of steps) label[v] = fitTint.seam;
   if (stroke) for (const v of stroke.region) label[v] = fitTint.seam;
   const fits = fittedFaces(world, guarded.position, label);
+  const subdivision = ribs?.size
+    ? sampleRibs(world, guarded, ribs, free, strength, fits, (f) => report(0.91 + 0.09 * f))
+    : undefined;
   report(1);
-  return { ...guarded, fits, specks };
+  return { ...guarded, fits, specks, subdivision };
 }

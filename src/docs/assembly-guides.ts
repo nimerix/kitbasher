@@ -796,6 +796,10 @@ export const assemblyGuides: DocArticle[] = [
               'Keep this high for shallow engraving, ribs and rounded relief. Lower it if the scan texture still shows through.',
             ],
             [
+              'Subdivide ribs',
+              'If a ribbed cable still looks faceted, use Whole part with Fine detail above zero. This adds triangles along fitted ribs. Updating with Painted area keeps your stroke and returns to the original triangle count.',
+            ],
+            [
               'Bridge seams',
               'Continue matching profiles through interruptions and fit transitions between rims. Turn it off if a break is intentional.',
             ],
