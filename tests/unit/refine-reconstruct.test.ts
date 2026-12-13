@@ -26,6 +26,7 @@ import {
   rivetedPlate,
   softBox,
   softCylinder,
+  softDome,
 } from '../helpers/soft-edges';
 
 const options: CleanInput = {
@@ -134,6 +135,34 @@ function fitError(mesh: RefineMesh, toLocal: Matrix4) {
 }
 
 describe('Reconstruct', () => {
+  it.each([true, false])('keeps the dome and ledge distinct, with raised tabs %s', (tabs) => {
+    const { geometry, radius, top, angle, width } = softDome(tabs);
+    const model = modelOf(geometry);
+    const { after } = solve(model);
+    const errors = (mesh: RefineMesh, r: number) => {
+      const distances = [];
+      for (const direction of [0, Math.PI])
+        for (const a of [direction - width, direction + width]) {
+          const point = [
+            r * Math.sin(angle) * Math.cos(a),
+            r * Math.sin(angle) * Math.sin(a),
+            r * Math.cos(angle),
+          ];
+          let nearest = Infinity;
+          for (let v = 0; v < mesh.weldedCount; v++)
+            nearest = Math.min(nearest, dist(mesh.position, v * 3, point, 0));
+          distances.push(nearest);
+        }
+      return distances;
+    };
+    if (tabs) {
+      expect(Math.min(...errors(model.mesh, top))).toBeGreaterThan(0.1);
+      expect(Math.max(...errors(after, top), ...errors(after, radius))).toBeLessThan(0.025);
+    } else {
+      expect(Math.min(...errors(after, top))).toBeGreaterThan(0.29);
+    }
+    checkNormals(model.mesh, after);
+  });
   it('recovers a flared wall up to a tilted lip without fitting a second bowl', () => {
     const tilt = 0.075;
     const model = modelOf(bowl(tilt));

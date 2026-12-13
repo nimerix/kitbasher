@@ -1,4 +1,5 @@
-import { flareArcs, frame, type FlareArc, type Frame } from './flare-arcs';
+import { flareArcs, type FlareArc } from './flare-arcs';
+import { frame, type Frame } from './radial';
 import type { Profiles } from './profiles';
 import { projectCurve, traceArc } from './rims';
 import { at, cross, dot, ease, type Field, type Scan } from './scan';

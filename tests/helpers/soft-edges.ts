@@ -1044,3 +1044,44 @@ export function softPrism(
   if (area < 0) outline.reverse();
   return extrudedOutline(filletedPath(outline, rounding, true), 1, fillet, options);
 }
+
+/** Two concentric spherical surfaces with a flat ledge and optional
+ * tabs. Round the tab flanks and add a ripple before triangulating. */
+export function softDome(tabs: boolean) {
+  const radius = 1.46,
+    top = 1.77,
+    height = 0.52,
+    angle = 0.61,
+    width = 0.225;
+  const n = 158;
+  const pos = [0, 0, radius],
+    tri: number[] = [];
+  const t0 = Math.acos(height / radius),
+    t1 = Math.acos(height / top);
+  const samples: number[] = [];
+  for (let j = 1; j <= 29; j++) samples.push((t0 * j) / 29);
+  for (let j = 1; j <= 6; j++)
+    samples.push(Math.acos(height / (radius + ((top - radius) * j) / 6)));
+  for (let j = 1; j <= 14; j++) samples.push(t1 + j * 0.033);
+  for (const [j, t] of samples.entries())
+    for (let i = 0; i < n; i++) {
+      const a = (i * 2 * Math.PI) / n;
+      const d = Math.min(t - angle, width - Math.acos(Math.abs(Math.cos(a))));
+      const b = t <= t0 ? radius : t >= t1 ? top : height / Math.cos(t);
+      const u = Math.min(1, Math.max(0, 0.5 + d / 0.19));
+      const r =
+        b +
+        (tabs ? u * u * (3 - 2 * u) * (top - b) : 0) +
+        0.006 * Math.cos(a * 7 + t * 11) * Math.min(1, t * 3);
+      pos.push(r * Math.sin(t) * Math.cos(a), r * Math.sin(t) * Math.sin(a), r * Math.cos(t));
+      const v = 1 + j * n + i,
+        w = 1 + j * n + ((i + 1) % n);
+      if (!j) tri.push(0, v, w);
+      else tri.push(v - n, v, w, v - n, w, w - n);
+    }
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(Float32Array.from(pos), 3));
+  geometry.setIndex(tri);
+  geometry.computeVertexNormals();
+  return { geometry, radius, top, angle, width };
+}
