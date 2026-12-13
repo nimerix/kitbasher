@@ -115,6 +115,35 @@ export function repairScanFolds(
       });
   }
 
+  // Two folds can touch across a narrow trough. Only consider them together
+  // when both sides double back and a short surface path joins them. Do not
+  // use a spatial gap as evidence that two sheets belong together.
+  function oneFold(move: Set<number>) {
+    const unseen = new Set(move);
+    const groups: Set<number>[] = [];
+    for (const seed of unseen) {
+      if (groups.length === 2) return false;
+      const group = new Set([seed]);
+      for (const v of group) {
+        unseen.delete(v);
+        for (const u of adjacent(v)) if (unseen.has(u)) group.add(u);
+      }
+      groups.push(group);
+    }
+    if (groups.length === 1) return true;
+    for (const group of groups) {
+      if (![...group].some(doublesBack)) return false;
+      // At most two rings on each side, with no path through a crease or open border.
+      for (let i = 0; i < 2; i++)
+        for (const v of [...group])
+          for (const u of adjacent(v)) {
+            if (!mesh.crease[u] && around(u).length === adjacent(u).length) group.add(u);
+            if (group.size > 128) return false;
+          }
+    }
+    return [...groups[0]].some((v) => groups[1].has(v));
+  }
+
   // Relax just the crossed vertices. An entire connected patch must pass
   // validation before any of its changes can stick.
   let repaired = 0;
@@ -122,13 +151,12 @@ export function repairScanFolds(
   for (const start of pairs.keys()) {
     if (seen.has(start)) continue;
     check();
-    // Group by surface connectivity, not proximity. Every crossing must have both ends in
-    // this same small patch. Two different parts passing through one another cannot qualify.
     const patch = new Set([start]);
     const move = new Set<number>(),
       affected = new Set<number>();
     for (const t of patch) {
       seen.add(t);
+      for (const u of pairs.get(t)!) patch.add(u);
       for (const v of vertices(t)) {
         if (move.has(v)) continue;
         move.add(v);
@@ -136,8 +164,7 @@ export function repairScanFolds(
         for (const w of adjacent(v)) for (const u of around(w)) if (pairs.has(u)) patch.add(u);
       }
     }
-    if (move.size > 32 || [...patch].some((t) => pairs.get(t)!.some((u) => !patch.has(u))))
-      continue;
+    if (move.size > 32 || !oneFold(move)) continue;
     if (mask && [...affected].some((t) => !mask[t])) continue;
     if ([...move].some((v) => mesh.crease[v] || around(v).length !== adjacent(v).length)) continue;
     const original = new Map<number, Vector3>();
@@ -155,9 +182,12 @@ export function repairScanFolds(
         const mean = new Vector3();
         for (const u of adjacent(v)) mean.add(point.fromArray(p, 3 * u));
         mean.multiplyScalar(1 / adjacent(v).length);
-        changes.set(v, new Vector3().fromArray(p, 3 * v).lerp(mean, pass ? 0.4 : 0.6));
+        const next = new Vector3().fromArray(p, 3 * v).lerp(mean, pass ? 0.4 : 0.6);
+        const old = original.get(v)!;
+        const distance = next.distanceTo(old);
+        if (distance > maxMove) next.lerp(old, 1 - maxMove / distance);
+        changes.set(v, next);
       }
-      if ([...changes].some(([v, next]) => next.distanceTo(original.get(v)!) > maxMove)) break;
       for (const [v, next] of changes) next.toArray(p, 3 * v);
       let after = 0;
       for (const t of affected) {
