@@ -88,7 +88,7 @@ export class SurfacePicker {
     seed: number,
     kind: SurfaceKind,
     reach: SurfaceReach,
-    marked?: Set<number>,
+    brush?: { marked: Set<number>; stroke: Uint32Array },
   ): SurfaceMatch | null {
     if (
       !Number.isInteger(seed) ||
@@ -98,6 +98,7 @@ export class SurfacePicker {
     )
       return null;
     const { step, noise } = this.model;
+    const marked = brush?.marked;
     const allowance = Math.max(1e-6 / 3, fitAllowance(noise, step, reach));
     const radii = reach === 'standard' && !marked ? [6, 9, 13, 4] : [12, 18, 7, 5];
     const pending = new Set(kind === 'auto' ? autoKinds : [kind]);
@@ -115,6 +116,17 @@ export class SurfacePicker {
         const match = this.follow(seed, initial, allowance, reach, marked);
         if (!match) continue;
         pending.delete(shape);
+        // A larger shape beyond the brush is poor evidence if it misses the seam itself.
+        if (brush) {
+          // Both the edge-connected stroke and the match are sorted by face index.
+          let covered = 0,
+            i = 0;
+          for (const t of brush.stroke) {
+            while (i < match.triangles.length && match.triangles[i] < t) i++;
+            if (match.triangles[i] === t) covered++;
+          }
+          match.score *= covered / brush.stroke.length;
+        }
         if (!best || match.score > best.score) best = match;
       }
       if (!pending.size) break;
@@ -203,7 +215,9 @@ export class SurfacePicker {
       noise,
     } = this.model;
     const stamp = ++this.stamp;
-    const seamLimit = Math.max(tolerance, 14 * noise, 2 * step);
+    // Inside a stroke allow the seam's relief in addition to the chosen fit tolerance.
+    // The surrounding scan must still pass the ordinary distance and facing tests.
+    const seamLimit = Math.max(tolerance + 6 * noise, 2 * step);
     const fits = (v: number) => {
       if (Math.abs(this.fits[v]) !== stamp) {
         const j = v * 3,
@@ -299,8 +313,15 @@ export class SurfacePicker {
     let area = 0,
       agreement = 0;
     for (const t of patch.triangles) area += triangleArea(mesh, t);
-    // Auto prefers a broad, well-aligned surface over a narrow strip through the click.
-    for (const v of patch.vertices) agreement += Math.max(0, this.dot(shape, v)) ** 12;
+    // Score against the scan's actual noise even when growth has a wider tolerance. Otherwise
+    // a sphere wrapping over both fillets of a short cylinder can beat its much closer wall.
+    const scale = 3 * Math.max(this.model.noise, 0.05 * this.model.step, 1e-6);
+    const p = mesh.position;
+    for (const v of patch.vertices) {
+      const j = 3 * v;
+      const d = shapeDistance(shape, p[j], p[j + 1], p[j + 2]) / scale;
+      agreement += Math.max(0, this.dot(shape, v)) ** 12 / (1 + d * d);
+    }
     return {
       kind: shape.kind,
       triangles: Uint32Array.from(patch.triangles).sort(),
@@ -360,7 +381,7 @@ export function pickSurfaces(
       report(i / patches.length);
       const t = middleFace(mesh, patch);
       if (used[t]) continue;
-      const match = picker.pick(t, kind, reach, marked);
+      const match = picker.pick(t, kind, reach, { marked, stroke: patch });
       if (!match || match.triangles.some((t) => used[t])) continue;
       const seams = match.triangles.filter((t) => painted.has(t));
       if (!seams.length) continue;

@@ -261,6 +261,11 @@ function solvePatch(
           edge,
           blend,
         );
+  // On a small stud or a thin vent the blend band can leave too little interior
+  // for a weighted refit. Retry once with a narrower automatic band. A user-set
+  // width and any rejection by the triangle checks always stand.
+  if (!base && input.reach && input.blend == null && input.treatment !== 'smooth' && width > 0)
+    return solvePatch(mesh, topology, triangles, { ...input, blend: width / 2 }, noise);
   if (!base) return null;
   if (input.nearSeams && input.seams?.length) {
     const seam = seamMask(mesh, region, input)!;
