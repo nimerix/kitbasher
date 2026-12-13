@@ -1,5 +1,6 @@
 import { fitTint, type ReconstructionSettings } from '../refine-clean-settings';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
+import { fitCollars } from './collars';
 import { fitDomes } from './domes';
 import { fair, keepDetail, settleNormals } from './fair';
 import { fitFlares, finishFlares } from './flares';
@@ -173,6 +174,7 @@ export function reconstruct(
     : undefined;
   const finishPosts = fitPosts(scan, original, profiles, reserved);
   report(0.65);
+  const collars = fitCollars(scan, original, profiles, reserved);
   const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   const restoreBends = freeform(scan, original, profiles, forms, reserved);
   const finishSteps = settings.bridge
@@ -192,6 +194,7 @@ export function reconstruct(
   finishPanels?.(result);
   finishRibbing?.(result.mesh.position);
   finishPosts(result);
+  collars.finish(result);
   finishRelief(result, relief);
   finishSlots(result, profiles, slots);
   finishRims(result, profiles, rims, reserved);
@@ -220,6 +223,7 @@ export function reconstruct(
           : fitTint.socket;
   }
   for (const v of reserved) label[v] = fitTint.relief;
+  for (const v of collars.vertices) label[v] = fitTint.cylinder;
   for (const { outer } of slots) for (const v of outer.inside) label[v] = fitTint.slot;
   for (const rim of rims) {
     for (const v of rim.face.keys()) label[v] = fitTint.rim;

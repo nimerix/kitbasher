@@ -35,6 +35,7 @@ import {
   softCylinder,
   softDome,
   speckledSphere,
+  roundedLathe,
 } from '../helpers/soft-edges';
 import {
   bowl,
@@ -644,6 +645,49 @@ describe('Reconstruct', () => {
     expect(error(model.mesh)).toBeGreaterThan(0.05);
     expect(error(after)).toBeLessThan(0.008);
     checkNormals(model.mesh, after);
+  });
+
+  it('locates both circles of a softened collar and leaves a gradual taper in place', () => {
+    const pose = new Matrix4().makeRotationX(-0.82).multiply(new Matrix4().makeRotationZ(0.95));
+    const local = pose.clone().invert();
+    const small = 0.51,
+      large = 0.75;
+    for (const step of [0.058, 0.073])
+      for (const transition of [0, 0.08, 0.33]) {
+        const g = roundedLathe(
+          [
+            [0, -1.8],
+            [large, -1.8],
+            [large, -transition],
+            [small, transition],
+            [small, 1.8],
+            [0, 1.8],
+          ],
+          transition ? 0.123 : 0.11,
+          { step, indexed: true, ripple: 0.006, noise: 0.002, seed: 3 },
+        );
+        const model = modelOf(g, pose);
+        const { after } = solve(model);
+        // Check the entire circumference. A fit to only the visible half
+        // must not pass by finding one close sample on each edge.
+        for (const radius of [small, large]) {
+          const errors = ({ position, weldedCount }: RefineMesh) => {
+            const bins = new Float64Array(32).fill(Infinity);
+            const point = new Vector3();
+            for (let i = 0; i < weldedCount; i++) {
+              const { x, y, z } = point.fromArray(position, 3 * i).applyMatrix4(local);
+              const b = Math.floor((Math.atan2(z, x) + Math.PI) * (16 / Math.PI)) % 32;
+              bins[b] = Math.min(bins[b], Math.hypot(Math.hypot(x, z) - radius, y));
+            }
+            return bins;
+          };
+          expect(Math.min(...errors(model.mesh))).toBeGreaterThan(0.034);
+          if (transition > 0.2) expect(Math.min(...errors(after))).toBeGreaterThan(0.085);
+          else expect(Math.max(...errors(after))).toBeLessThan(0.01);
+        }
+        expect(closedMesh(after)).toBe(true);
+        checkNormals(model.mesh, after);
+      }
   });
 
   it('distinguishes small rectangular tips from round pegs in arbitrary poses', () => {

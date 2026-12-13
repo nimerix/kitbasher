@@ -1,6 +1,6 @@
 import type { Vec3 } from '../types';
 import type { Profiles } from './profiles';
-import { ease, type Scan } from './scan';
+import { at, ease, type Scan } from './scan';
 
 export interface Constraint {
   /** Each bit represents one incident surface. */
@@ -96,4 +96,38 @@ export function fadeBoundary(
     }
   }
   for (const [v, d] of distance) constraints.get(v)!.gain *= ease(d / width);
+}
+
+/** Redistribute triangles tangentially while repeatedly placing each
+ * sample on its measured surface or intersection. Blend the result back
+ * towards the unconstrained mesh at the boundary of the patch. */
+export function relaxPatch(
+  result: Scan,
+  constraints: Map<number, Constraint>,
+  project: (p: Float64Array, i: number, bits: number) => Vec3,
+  soften = false,
+) {
+  const {
+    topology: { neighbourStart: start, neighbours: nb },
+  } = result;
+  const p = result.mesh.position;
+  const old = new Map<number, Vec3>();
+  for (const [v, { gain }] of constraints) if (gain < 1) old.set(v, at(p, v * 3));
+  for (let round = 0; round < 28; round++) {
+    if (!(round % 8)) result.check();
+    for (const [v, { bits, gain }] of constraints) {
+      for (let k = 0; k < 3; k++) {
+        let sum = 0;
+        for (let j = start[v]; j < start[v + 1]; j++) sum += p[nb[j] * 3 + k];
+        p[v * 3 + k] +=
+          0.53 * (0.4 + 0.6 * gain) * (sum / (start[v + 1] - start[v]) - p[v * 3 + k]);
+      }
+      const next = project(p, v * 3, bits);
+      for (let k = 0; k < 3; k++) p[v * 3 + k] += (soften ? gain : 1) * (next[k] - p[v * 3 + k]);
+    }
+  }
+  for (const [v, q] of old) {
+    const gain = constraints.get(v)!.gain;
+    for (let k = 0; k < 3; k++) p[v * 3 + k] = q[k] + gain * (p[v * 3 + k] - q[k]);
+  }
 }

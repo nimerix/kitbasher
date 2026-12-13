@@ -1,9 +1,9 @@
 import type { Vec3 } from '../types';
 import type { Profiles } from './profiles';
-import { surfaceLabels, attachEdges, fadeBoundary, type Constraint } from './patches';
+import { surfaceLabels, relaxPatch, attachEdges, fadeBoundary, type Constraint } from './patches';
 import { postFrame, postCoordinates, sign } from './post-frame';
 import { sweptEnd } from './swept-end';
-import { along, at, dist, dot, ease, type Scan, type Field } from './scan';
+import { along, dist, dot, ease, type Scan, type Field } from './scan';
 
 type Wall = { intercept: number; slope: number };
 /** Measure each wall in sampling intervals from the tip. Fit offset as a
@@ -108,7 +108,6 @@ function constrain(
   const {
     mesh: { position: p },
     step: h,
-    topology: { neighbourStart: start, neighbours: nb },
   } = scan;
   // Where the end meets an existing ridge, let vertices inside each
   // adjacent face determine its label. Both fits then use the same edge.
@@ -141,28 +140,8 @@ function constrain(
   if (corners.length !== 4 || new Set(corners).size !== 4) return;
   fadeBoundary(scan, constraints, fade ? 3 : 4);
   attachEdges(constraints, profiles, reserved);
-  return (result: Scan) => {
-    const p = result.mesh.position;
-    const old = new Map<number, Vec3>();
-    for (const [v, { gain }] of constraints) if (gain < 1) old.set(v, at(p, v * 3));
-    for (let round = 0; round < 28; round++) {
-      if (!(round % 8)) result.check();
-      for (const [v, { bits, gain }] of constraints) {
-        for (let k = 0; k < 3; k++) {
-          let sum = 0;
-          for (let j = start[v]; j < start[v + 1]; j++) sum += p[nb[j] * 3 + k];
-          p[v * 3 + k] +=
-            0.53 * (0.4 + 0.6 * gain) * (sum / (start[v + 1] - start[v]) - p[v * 3 + k]);
-        }
-        const next = project(read(p, v * 3), bits);
-        for (let k = 0; k < 3; k++) p[v * 3 + k] += (fade ? 1 : gain) * (next[k] - p[v * 3 + k]);
-      }
-    }
-    for (const [v, q] of old) {
-      const gain = constraints.get(v)!.gain;
-      for (let k = 0; k < 3; k++) p[v * 3 + k] = q[k] + gain * (p[v * 3 + k] - q[k]);
-    }
-  };
+  return (result: Scan) =>
+    relaxPatch(result, constraints, (p, i, bits) => project(read(p, i), bits), !fade);
 }
 
 /** Small end caps have too few flat samples for the large panel fit.

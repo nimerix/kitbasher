@@ -35,6 +35,11 @@ on connected triangles across the full part, even for a painted repair.
   [socket and ledge](../src/core/reconstruct/seats.ts) or a
   [flared wall](../src/core/reconstruct/flares.ts) together. The two ends
   of a flare can be tilted relative to each other.
+- Check whether a [tubular surface](../src/core/reconstruct/tubes.ts) and
+  its [collar](../src/core/reconstruct/collars.ts) share an axis. Keep a
+  gradual taper when there is no distinct shoulder. Follow the
+  [bends of narrow strips](../src/core/reconstruct/swept-end.ts) to their
+  ends and fit the faces of [small posts](../src/core/reconstruct/posts.ts).
 - With **Bridge seams**, follow interrupted profiles where a measured bend
   continues. For an [offset seam](../src/core/reconstruct/seams.ts), compare
   the slopes and heights on both sides before removing the step. A deliberate
