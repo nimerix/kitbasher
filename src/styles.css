@@ -4853,6 +4853,9 @@ optgroup {
 .refine-controls .warp-actions > .button {
   padding-inline: 8px;
 }
+.refine-reconstruct-actions {
+  grid-column: 1 / -1;
+}
 .refine-compare {
   grid-column: 1 / -1;
   touch-action: none;

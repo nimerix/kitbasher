@@ -15,6 +15,7 @@ import {
   cleanTitle,
   fittedPaint,
   guidePlacements,
+  pendingExclusion,
   reconstructionAdded,
   reconstructionFits,
   reconstructionSpecks,
@@ -79,6 +80,7 @@ const panelView = (refine: RefineSession | null) =>
     clean: refine.clean,
     comparing: refine.comparing,
     updateClean: canUpdateClean(refine),
+    pendingExclusion: pendingExclusion(refine),
     folds: refine.folds.length,
     skipped: refine.skipped.length,
     edited: refineEdited(refine),
@@ -333,15 +335,17 @@ function Choice<T extends string>({
   label,
   value,
   options,
+  wide,
   onChange,
 }: {
   label: string;
   value: T | null;
   options: { id: T; label: string }[];
+  wide?: boolean;
   onChange: (value: T) => void;
 }) {
   return (
-    <div className="refine-choice">
+    <div className={wide ? 'refine-choice refine-fit' : 'refine-choice'}>
       <span>{label}</span>
       <RadioGroup
         label={label}
@@ -718,7 +722,7 @@ const shapes: { id: RegionShape; label: string }[] = [
 ];
 
 /** Paint and Erase, the brush radius, and how much is painted. Session undo takes paint back. */
-function PaintControls() {
+function PaintControls({ exclude = false }: { exclude?: boolean }) {
   const painted = useEditor((s) => s.refine?.triangles.length ?? 0);
   const show = useEditor((s) =>
     s.refine && fittedPaint(s.refine) ? s.refine.clean.showPaint : undefined,
@@ -726,7 +730,7 @@ function PaintControls() {
   return (
     <>
       <BrushSettings />
-      {show !== undefined ? (
+      {show !== undefined && painted > 0 ? (
         <SwitchRow
           title={`Show paint · ${painted.toLocaleString()} ${painted === 1 ? 'triangle' : 'triangles'}`}
           label="Show paint"
@@ -737,9 +741,20 @@ function PaintControls() {
       ) : (
         <p className="anchor-help" role="status">
           {painted
-            ? `${painted.toLocaleString()} ${painted === 1 ? 'triangle' : 'triangles'} painted.`
-            : 'Nothing painted yet.'}
+            ? `${painted.toLocaleString()} ${painted === 1 ? 'triangle' : 'triangles'} ${exclude ? 'excluded' : 'painted'}.`
+            : exclude
+              ? 'Nothing excluded. The whole part will be fitted.'
+              : 'Nothing painted yet.'}
         </p>
+      )}
+      {exclude && painted > 0 && (
+        <button
+          type="button"
+          className="button secondary full-width refine-spaced"
+          onClick={() => editor().clearRefineExclusions()}
+        >
+          Clear exclusions
+        </button>
       )}
     </>
   );
@@ -1331,24 +1346,12 @@ function CleanControls({ view, owned }: ModeProps) {
     reconstruction.strength > 0 &&
     !reconstruction.outside;
   const [lastFit, rememberFit] = useState(reconstructionDefaults);
-  const title = cleanTitle(clean);
   const model = view.model!;
   const fits = reconstruction && reconstructionFits(model);
   const added = reconstruction && reconstructionAdded(model);
   const legend = useMemo(() => fits && fitKey.filter(({ id }) => fits.includes(id)), [fits]);
-  const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
-  const task = useActivity((s) =>
-    s.tasks.find((task) => task.title === title && isTaskActive(task)),
-  );
   const set = (options: Partial<Omit<RefineSession['clean'], 'running'>>) =>
     editor().setRefineClean(options);
-  const idle =
-    !clean.repairFolds &&
-    (reconstruction
-      ? !reconstruction.strength && (clean.where === 'part' || !reconstruction.outside)
-      : !clean.smooth && !clean.sharpen && !clean.polish && !clean.depth && !clean.square);
-  const disabled =
-    view.detect.running || view.surface.running || idle || (clean.where === 'painted' && !painted);
   const autoSize = manualStart(autoRule('size', model), cleanSizeRange);
   return (
     <>
@@ -1366,11 +1369,13 @@ function CleanControls({ view, owned }: ModeProps) {
           }}
         />
         <p className="anchor-help">
-          {localRepair
-            ? 'Replace the seam using the surface around your stroke.'
-            : reconstruction
-              ? 'Fit curves, rims and sockets. Lower Fit strength to keep more of the scan.'
-              : 'Try Hard surface for panels or Reconstruct to recover smooth curves from a scan.'}
+          {clean.where === 'exclude'
+            ? 'Paint what should stay as scanned. Hold Alt to erase. The orange fade shows where the repair blends in.'
+            : localRepair
+              ? 'Replace the seam using the surface around your stroke.'
+              : reconstruction
+                ? 'Fit curves, rims and sockets. Lower Fit strength to keep more of the scan.'
+                : 'Try Hard surface for panels or Reconstruct to recover smooth curves from a scan.'}
         </p>
         {fits ? (
           <SwitchRow
@@ -1394,15 +1399,26 @@ function CleanControls({ view, owned }: ModeProps) {
         <Choice
           label="Area"
           value={clean.where}
+          wide={!!reconstruction}
           options={[
             { id: 'part', label: 'Whole part' },
             { id: 'painted', label: 'Painted area' },
+            ...(reconstruction ? [{ id: 'exclude' as const, label: 'Exclude' }] : []),
           ]}
           onChange={(where) => set({ where })}
         />
-        {clean.where === 'painted' ? <PaintControls /> : null}
+        {clean.where !== 'part' ? <PaintControls exclude={clean.where === 'exclude'} /> : null}
         {reconstruction ? (
           <>
+            {clean.where === 'exclude' ? (
+              <SliderSetting
+                label="Feather"
+                range={cleanSizeRange}
+                value={reconstruction.feather}
+                owned={owned}
+                onSet={(feather) => set({ reconstruction: { ...reconstruction, feather } })}
+              />
+            ) : null}
             <SliderSetting
               label="Fit strength"
               value={reconstruction.strength}
@@ -1454,7 +1470,7 @@ function CleanControls({ view, owned }: ModeProps) {
                   onChange={(bridge) => set({ reconstruction: { ...reconstruction, bridge } })}
                 />
                 <p className="anchor-help">Continue matching curves across scan seams.</p>
-                {clean.where === 'part' && reconstruction.detail > 0 ? (
+                {clean.where !== 'painted' && reconstruction.detail > 0 ? (
                   <>
                     <SwitchRow
                       title="Subdivide ribs"
@@ -1566,6 +1582,36 @@ function CleanControls({ view, owned }: ModeProps) {
           </p>
         ) : null}
       </fieldset>
+      {reconstruction ? (
+        view.updateClean ? (
+          <p className="anchor-help">
+            Updates use the surface from before the fit, with your current paint.
+          </p>
+        ) : null
+      ) : (
+        <CleanActions view={view} />
+      )}
+    </>
+  );
+}
+
+function CleanActions({ view }: { view: PanelView }) {
+  const { clean } = view;
+  const { reconstruction } = clean;
+  const title = cleanTitle(clean);
+  const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
+  const task = useActivity((s) =>
+    s.tasks.find((task) => task.title === title && isTaskActive(task)),
+  );
+  const idle =
+    !clean.repairFolds &&
+    (reconstruction
+      ? !reconstruction.strength && (clean.where !== 'painted' || !reconstruction.outside)
+      : !clean.smooth && !clean.sharpen && !clean.polish && !clean.depth && !clean.square);
+  const disabled =
+    view.detect.running || view.surface.running || idle || (clean.where === 'painted' && !painted);
+  return (
+    <>
       {clean.running ? (
         <>
           <div className="job-inline-progress" role="status">
@@ -1579,24 +1625,17 @@ function CleanControls({ view, owned }: ModeProps) {
             className="button secondary full-width refine-spaced"
             onClick={() => editor().cancelRefineClean()}
           >
-            Cancel
+            {reconstruction ? 'Stop reconstruction' : 'Cancel'}
           </button>
         </>
       ) : reconstruction ? (
-        <>
-          <button
-            className="button primary full-width refine-spaced"
-            disabled={disabled}
-            onClick={() => void editor().cleanRefine(view.updateClean ? 'update' : 'add')}
-          >
-            {view.updateClean ? 'Update reconstruction' : 'Reconstruct surface'}
-          </button>
-          {view.updateClean ? (
-            <p className="anchor-help">
-              Updates use the surface from before the fit, with your current paint.
-            </p>
-          ) : null}
-        </>
+        <button
+          className="button primary full-width"
+          disabled={disabled || view.comparing}
+          onClick={() => void editor().cleanRefine(view.updateClean ? 'update' : 'add')}
+        >
+          {view.updateClean ? 'Update reconstruction' : 'Reconstruct surface'}
+        </button>
       ) : view.updateClean ? (
         <>
           <div className="warp-gap-row">
@@ -1692,7 +1731,11 @@ export function RefineControls() {
   // This choice belongs only to the preview whose specks the user reviewed.
   const [omit, setOmit] = useState<ReturnType<typeof reconstructionSpecks>>();
   const specks =
-    view?.mode === 'clean' && view.clean.reconstruction && view.clean.where === 'part' && view.model
+    view?.mode === 'clean' &&
+    view.clean.reconstruction &&
+    view.clean.where !== 'painted' &&
+    !view.pendingExclusion &&
+    view.model
       ? reconstructionSpecks(view.model)
       : undefined;
   const part = useEditor(
@@ -1791,13 +1834,17 @@ export function RefineControls() {
         <p className="anchor-help refine-counts" role="status">
           {view.comparing
             ? 'Showing the original surface'
-            : view.mode === 'clean' && !view.features.length
-              ? view.edited
-                ? 'Apply saves the current surface to the part.'
-                : view.clean.reconstruction
-                  ? 'Preview the fit, then Apply to keep it.'
-                  : 'Clean surface previews the result before Apply.'
-              : counts}
+            : view.pendingExclusion
+              ? view.updateClean
+                ? 'Update reconstruction to use the current exclusions.'
+                : 'Reconstruct the surface to use the current exclusions.'
+              : view.mode === 'clean' && !view.features.length
+                ? view.edited
+                  ? 'Apply saves the current surface to the part.'
+                  : view.clean.reconstruction
+                    ? 'Preview the fit, then Apply to keep it.'
+                    : 'Clean surface previews the result before Apply.'
+                : counts}
           {view.failure && <span className="refine-refusal">{view.failure}</span>}
         </p>
         {view.folds ? (
@@ -1822,6 +1869,11 @@ export function RefineControls() {
         )}
       </div>
       <div className="warp-actions">
+        {!building && view.mode === 'clean' && view.clean.reconstruction && (
+          <div className="refine-reconstruct-actions">
+            <CleanActions view={view} />
+          </div>
+        )}
         {building ? null : <CompareOriginal view={view} />}
         <button className="button secondary" onClick={cancel}>
           Cancel
@@ -1831,6 +1883,7 @@ export function RefineControls() {
           disabled={
             building ||
             !view.edited ||
+            view.pendingExclusion ||
             part.locked ||
             view.comparing ||
             view.clean.running ||
@@ -1840,9 +1893,11 @@ export function RefineControls() {
           title={
             part.locked
               ? `Unlock ${part.name} to apply the refinement.`
-              : view.edited
-                ? undefined
-                : 'Accept a feature, make a stroke or clean the surface first.'
+              : view.pendingExclusion
+                ? 'Update the fit to use the current exclusions.'
+                : view.edited
+                  ? undefined
+                  : 'Accept a feature, make a stroke or clean the surface first.'
           }
           onClick={() => editor().applyRefine(omit === specks ? specks : undefined)}
         >

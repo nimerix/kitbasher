@@ -20,6 +20,7 @@ import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js
 import { hiddenByIsolation } from '../core/isolation';
 import { drawnCurve, type EdgeCurve } from '../core/refine-curve';
 import type { EdgeSegment, EdgeSolve } from '../core/refine-edge';
+import { exclusionWeights } from '../core/refine-exclude';
 import type { RefineMesh } from '../core/refine-mesh';
 import type { RefineModel } from '../core/refine-model';
 import type { RegionSolve } from '../core/refine-region';
@@ -27,6 +28,7 @@ import {
   chosenRefinePoint,
   fittedPaint,
   reconstructionFits,
+  reconstructionSource,
   refineSolved,
   useEditor,
   type RefineFeature,
@@ -331,6 +333,7 @@ const surfacePalette = fitKey.map(({ color }) => color);
 // A fit can replace several fragments at once. Keep the other patches recognizable
 // through selection, comparison with the original, dismissal and undo.
 const surfaceColors = new WeakMap<Uint32Array, number>();
+const exclusionColor = '#ff8945';
 const tintStyles = [
   ...surfacePalette.map((color) => ({ color, opacity: 0.43 })),
   { color: regionColor, opacity: 0.3 },
@@ -339,7 +342,95 @@ const tintStyles = [
   { color: warpRegionColor, opacity: 0.5 },
   { color: seamColor, opacity: 0.84 },
   { color: foldColor, opacity: 0.75 },
+  { color: exclusionColor, opacity: 0.72 },
 ] as const;
+
+/** Keep the solid brush feedback immediate. Compute the translucent
+ * feather once the stroke has finished, using the same input as Update. */
+function ExclusionBand({ refine }: { refine: RefineSession }) {
+  const invalidate = useThree((s) => s.invalidate);
+  const painting = useEditor((s) => s.painting);
+  const preview = refine.preview!;
+  const model = refine.model!;
+  const source = reconstructionSource(refine) ?? model;
+  const width = refine.clean.reconstruction!.feather;
+  const paint = refine.triangles;
+  const band = useMemo(() => {
+    const material = new MeshBasicMaterial({
+      color: exclusionColor,
+      transparent: true,
+      vertexColors: true,
+      side: DoubleSide,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -3,
+      polygonOffsetUnits: -3,
+    });
+    const mesh = new Mesh(new BufferGeometry(), material);
+    mesh.frustumCulled = false;
+    mesh.renderOrder = 5;
+    mesh.visible = false;
+    mesh.raycast = () => {};
+    return mesh;
+  }, []);
+  useEffect(() => () => band.material.dispose(), [band]);
+
+  useLayoutEffect(() => {
+    if (painting) return;
+    const timer = window.setTimeout(() => {
+      // Split groups always include the original face. The distance walk
+      // ignores its additional children and retains the input vertex IDs.
+      const w = exclusionWeights(source.mesh, source.topology, paint, width);
+      const { mesh, topology } = model;
+      const { neighbourStart, neighbours } = topology;
+      const opacity = new Uint8Array(mesh.weldedCount);
+      for (let v = 0; v < w.length; v++) opacity[v] = Math.round(120 * (1 - w[v]));
+      // Each added point lies on an original mesh edge.
+      for (let v = w.length; v < opacity.length; v++) {
+        let sum = 0,
+          n = 0;
+        for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
+          const u = neighbours[j];
+          if (u < w.length) {
+            sum += opacity[u];
+            n++;
+          }
+        }
+        if (n) opacity[v] = Math.round(sum / n);
+      }
+      const position = preview.getAttribute('position');
+      const rgba = new Uint8Array(position.count * 4);
+      const corners = preview.index?.array;
+      const triangles: number[] = [];
+      for (let i = 0; i < mesh.triangleCount * 3; i += 3) {
+        const a = opacity[mesh.weldOf[mesh.corners[i]]],
+          b = opacity[mesh.weldOf[mesh.corners[i + 1]]],
+          c = opacity[mesh.weldOf[mesh.corners[i + 2]]];
+        if (!(a || b || c) || (a === 120 && b === 120 && c === 120)) continue;
+        for (let k = i; k < i + 3; k++) {
+          const v = corners ? corners[k] : k;
+          triangles.push(v);
+          rgba[4 * v] = rgba[4 * v + 1] = rgba[4 * v + 2] = 255;
+          rgba[4 * v + 3] = opacity[mesh.weldOf[mesh.corners[k]]];
+        }
+      }
+      const geometry = band.geometry;
+      geometry.setAttribute('position', position);
+      geometry.setAttribute('color', new BufferAttribute(rgba, 4, true));
+      geometry.setIndex(triangles);
+      band.visible = !!triangles.length;
+      invalidate();
+    }, 80);
+    return () => {
+      window.clearTimeout(timer);
+      band.visible = false;
+      band.geometry.deleteAttribute('position');
+      band.geometry.dispose();
+      invalidate();
+    };
+  }, [band, invalidate, model, paint, painting, preview, source, width]);
+  return <primitive object={band} />;
+}
 
 /**
  * Every tinted triangle in one geometry drawing the preview's own positions through its own index,
@@ -352,6 +443,7 @@ function Tints({ refine, part, fits }: { refine: RefineSession; part: Part; fits
   const features = refine.mode === 'clean' ? [] : refine.features;
   const colored = refine.mode === 'region' || refine.mode === 'detect';
   const manual = refine.mode !== 'region' || refine.surface.tool === 'manual';
+  const excluding = refine.mode === 'clean' && refine.clean.where === 'exclude';
   const paint =
     fits ||
     !manual ||
@@ -379,6 +471,7 @@ function Tints({ refine, part, fits }: { refine: RefineSession; part: Part; fits
     colored,
     refine.surface.colors,
     paint,
+    excluding,
     seams,
     refine.folds,
     refine.skipped,
@@ -435,7 +528,7 @@ function Tints({ refine, part, fits }: { refine: RefineSession; part: Part; fits
         sets[group].push(triangles);
       });
     if (edgeSolves.length) sets[count + 2].push(bandTriangles(refine, edgeSolves));
-    if (paint) sets[count + 3].push(paint);
+    if (paint) sets[count + (excluding ? 6 : 3)].push(paint);
     if (seams) sets[count + 4].push(seams);
     if (fits) {
       const groups = surfacePalette.map(() => [] as number[]);
@@ -486,6 +579,7 @@ function Tints({ refine, part, fits }: { refine: RefineSession; part: Part; fits
   return (
     <group position={part.position} quaternion={part.quaternion} scale={part.scale}>
       <primitive object={tint.mesh} />
+      {excluding && !!paint?.length && <ExclusionBand refine={refine} />}
     </group>
   );
 }

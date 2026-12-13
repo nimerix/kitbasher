@@ -536,7 +536,7 @@ export interface RefineSession {
     running: boolean;
   };
   clean: CleanSettings & {
-    where: 'part' | 'painted';
+    where: 'part' | 'painted' | 'exclude';
     running: boolean;
     showFits: boolean;
     showPaint: boolean;
@@ -781,6 +781,7 @@ interface EditorState {
   fitRefineSurface: (triangle?: number) => Promise<void>;
   cancelRefineSurface: () => void;
   clearRefineSeams: () => void;
+  clearRefineExclusions: () => void;
   editRefineSeams: () => void;
   adjustRefineRegion: (change: 'add' | 'subtract') => void;
   setRefineDetect: (options: Partial<Omit<RefineSession['detect'], 'running'>>) => void;
@@ -3780,6 +3781,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       !refine?.model ||
       refine.stage !== 'ready' ||
       (omit && omit !== reconstructionSpecks(refine.model)) ||
+      pendingExclusion(refine) ||
       !refineEdited(refine) ||
       refine.comparing ||
       refine.surface.running ||
@@ -3968,6 +3970,16 @@ export const useEditor = create<EditorState>((set, get) => ({
     const refine = readyRefine();
     if (refine?.seams.length && !refine.surface.running) commitRefine({ seams: [] });
   },
+  clearRefineExclusions: () => {
+    const refine = readyRefine();
+    if (
+      refine?.mode === 'clean' &&
+      refine.clean.where === 'exclude' &&
+      !refine.clean.running &&
+      refine.triangles.length
+    )
+      commitRefine({ triangles: [] });
+  },
   editRefineSeams: () => {
     const refine = readyRefine();
     if (!refine || !markingSeams(refine) || refine.surface.running) return;
@@ -4001,13 +4013,10 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
   setRefineClean: (options) => {
     const { refine } = get();
-    if (refine)
-      set({
-        refine: {
-          ...refine,
-          clean: { ...refine.clean, ...options, running: refine.clean.running },
-        },
-      });
+    if (!refine) return;
+    const clean = { ...refine.clean, ...options, running: refine.clean.running };
+    if (clean.where === 'exclude' && !clean.reconstruction) clean.where = 'part';
+    set({ refine: { ...refine, clean } });
   },
   addRefinePoint: (placed, close = false) => {
     const refine = readyRefine();
@@ -4862,6 +4871,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         {
           ...settings,
           triangles: where === 'painted' ? Uint32Array.from(paint) : null,
+          excluded: where === 'exclude' ? Uint32Array.from(paint) : undefined,
         },
         controller.signal,
         (progress) => updateTask(taskId, { progress }),
@@ -4891,7 +4901,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       live.id !== refine.id ||
       live.model !== refine.model ||
       live.clean.where !== where ||
-      (where === 'painted' && live.triangles !== refine.triangles) ||
+      (where !== 'part' && live.triangles !== refine.triangles) ||
       (refit && reconstructionSource(live) !== refit) ||
       (previous && (live.undo.at(-1) !== previous || !canUpdateClean(live)))
     ) {
@@ -4900,7 +4910,9 @@ export const useEditor = create<EditorState>((set, get) => ({
       return;
     }
     completeTask(taskId);
-    if (!result.moved.length && !result.mesh) {
+    // An exclusion can protect the last movable sample. In that case the
+    // correct updated preview is the input, even if the previous fit moved it.
+    if (!result.moved.length && !result.mesh && !(refit && where === 'exclude')) {
       const repair = settings.reconstruction;
       get().notify(
         !settings.reconstruction && settings.square > 0 && !result.squared
@@ -4929,6 +4941,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       const seams = next.seams ?? source.seams;
       cleanRecords.set(next.model, {
         where,
+        feather: settings.reconstruction?.feather,
         features: next.features,
         triangles,
         seams,
@@ -6831,6 +6844,7 @@ const cleanRecords = new WeakMap<
   RefineModel,
   Pick<RefineSession, 'features' | 'triangles' | 'seams' | 'folds' | 'skipped'> &
     Pick<RefineSession['clean'], 'where'> & {
+      feather?: number;
       fits?: Uint8Array;
       specks?: CleanResult['specks'];
       subdivision?: RefineSubdivision;
@@ -6850,14 +6864,29 @@ export function fittedPaint(refine: RefineSession) {
   if (refine.mode !== 'clean' || !refine.clean.reconstruction || !refine.model) return false;
   const record = cleanRecords.get(refine.model);
   return (
-    !!record?.reconstruction && record.where === 'painted' && record.triangles === refine.triangles
+    !!record?.reconstruction &&
+    record.where !== 'part' &&
+    record.where === refine.clean.where &&
+    record.triangles === refine.triangles &&
+    (record.where !== 'exclude' || record.feather === refine.clean.reconstruction.feather)
+  );
+}
+
+/** Applying the old preview after painting would discard the protection.
+ * Erasing the final stroke must also update a previously masked fit. */
+export function pendingExclusion(refine: RefineSession) {
+  if (refine.mode !== 'clean' || refine.clean.where !== 'exclude' || !refine.model) return false;
+  const prior = cleanRecords.get(refine.model);
+  return (
+    !!(refine.triangles.length || (prior?.where === 'exclude' && prior.triangles.length)) &&
+    !fittedPaint(refine)
   );
 }
 
 /** Reconstruction retains the correspondence to the source triangles,
  * so a stroke painted on the preview can be replayed on the input.
  * Only reference models the undo budget is already keeping. */
-function reconstructionSource(refine: RefineSession) {
+export function reconstructionSource(refine: RefineSession) {
   if (!refine.clean.reconstruction || !refine.model) return;
   const record = cleanRecords.get(refine.model);
   if (
@@ -8024,7 +8053,7 @@ export const paintingRefine = (state: Pick<EditorState, 'tool' | 'refine'>) =>
     state.refine.surface.tool !== 'pick' &&
     !state.refine.surface.running) ||
     (state.refine?.mode === 'detect' && state.refine.detect.where === 'painted') ||
-    (state.refine?.mode === 'clean' && state.refine.clean.where === 'painted'));
+    (state.refine?.mode === 'clean' && state.refine.clean.where !== 'part'));
 
 /** Whether a press on the part makes a brush stroke. */
 export const brushingRefine = (state: Pick<EditorState, 'tool' | 'refine'>) =>

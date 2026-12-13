@@ -16,7 +16,7 @@ import { IconButton } from './ui';
 
 /** The status hint for each Refine mode, naming the brush size keys as bound. */
 function refineHints(
-  mode: RefineMode | 'building' | 'pick' | 'seams',
+  mode: RefineMode | 'building' | 'pick' | 'seams' | 'exclude',
   smaller: string,
   larger: string,
 ) {
@@ -37,6 +37,8 @@ function refineHints(
       return 'Find edges and surfaces, then accept the proposals you want.';
     case 'clean':
       return 'Clean the whole part, or paint the area to clean. Undo steps back.';
+    case 'exclude':
+      return 'Paint to keep the scan. Alt erases. Feather sets the blend width.';
   }
 }
 
@@ -56,7 +58,9 @@ function useStatusHint(orbitHint: string) {
           ? 'building'
           : s.refine.mode === 'region' && s.refine.surface.tool !== 'manual'
             ? s.refine.surface.tool
-            : s.refine.mode
+            : s.refine.mode === 'clean' && s.refine.clean.where === 'exclude'
+              ? 'exclude'
+              : s.refine.mode
         : undefined,
     ),
     // Escape keeps the tool while leaving would lose work, so the hint says how to leave.
