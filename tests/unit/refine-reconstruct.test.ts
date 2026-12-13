@@ -63,7 +63,7 @@ function checkNormals(mesh: RefineMesh, after: RefineMesh) {
 
 /** Height and normal error at triangle centres. Exclude the fixed border
  * and measure against the actual position after any tangential movement. */
-function surfaceError(mesh: RefineMesh, height: (x: number, z: number) => number) {
+function surfaceError(mesh: RefineMesh, height: (x: number, z: number) => number, half = 1.45) {
   let error = 0,
     angle = 0,
     count = 0;
@@ -74,7 +74,7 @@ function surfaceError(mesh: RefineMesh, height: (x: number, z: number) => number
     const [x, y, z] = [0, 1, 2].map(
       (k) => corners.reduce((sum, i) => sum + mesh.position[i + k], 0) / 3,
     );
-    if (Math.max(Math.abs(x), Math.abs(z)) > 1.45) continue;
+    if (Math.max(Math.abs(x), Math.abs(z)) > half) continue;
     triangleNormal(mesh, t, normal);
     const nx = (height(x - delta, z) - height(x + delta, z)) / (2 * delta);
     const nz = (height(x, z - delta) - height(x, z + delta)) / (2 * delta);
@@ -541,6 +541,33 @@ describe('Reconstruct', () => {
     const a = surfaceError(mesh, height),
       b = surfaceError(fit.scan.mesh, height);
     expect(b.rms).toBeLessThan(a.rms * 1.3);
+  });
+
+  it('continues a curved shell through a step between offset scans', () => {
+    const shell = (x: number, z: number) => -0.133 * x * x - 0.096 * z * z + 0.012 * x * z;
+    const scanned = (x: number, z: number) =>
+      shell(x, z) -
+      0.126 * Math.tanh((x - 0.105 * z) / 0.169) * Math.exp(-((x / 1.65) ** 2) - (z / 1.42) ** 4);
+    const model = modelOf(
+      heightField(2.05, scanned, { step: 0.061, ripple: 0.004, noise: 0.0035, seed: 12 }),
+    );
+    const separate = solve(model, { reconstruction: { ...reconstructionDefaults, bridge: false } });
+    const { after } = solve(model);
+    const before = surfaceError(separate.after, shell, 0.64);
+    const actual = surfaceError(after, shell, 0.64);
+    expect(actual.rms).toBeLessThan(before.rms * 0.4);
+    expect(actual.degrees).toBeLessThan(before.degrees * 0.4);
+    checkNormals(model.mesh, after);
+  });
+
+  it('keeps a shallow step between parallel panels when bridging is on', () => {
+    const edge = (x: number, z: number) => -0.126 * Math.tanh((x - 0.105 * z) / 0.169);
+    const model = modelOf(
+      heightField(2.05, edge, { step: 0.061, ripple: 0.004, noise: 0.0035, seed: 5 }),
+    );
+    const { after } = solve(model);
+    expect(surfaceError(after, edge, 0.64).rms).toBeLessThan(0.005);
+    checkNormals(model.mesh, after);
   });
 
   it.each([5, 44])('follows a rolling surface through its crests and troughs, seed %i', (seed) => {
