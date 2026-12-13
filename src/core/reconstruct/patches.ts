@@ -21,6 +21,7 @@ export function surfaceLabels(
   points: Set<number> | Map<number, unknown>,
   classify: (mid: Vec3) => number,
   include?: (v: number) => boolean,
+  weight?: (v: number) => number,
 ) {
   const label = new Map<number, number>();
   for (const v of points.keys()) {
@@ -32,7 +33,12 @@ export function surfaceLabels(
         b = index[3 * t + 1],
         c = index[3 * t + 2];
       if (!points.has(a) || !points.has(b) || !points.has(c)) continue;
-      const mid = [0, 1, 2].map((k) => (p[3 * a + k] + p[3 * b + k] + p[3 * c + k]) / 3) as Vec3;
+      const x = weight?.(a) ?? 1,
+        y = weight?.(b) ?? 1,
+        z = weight?.(c) ?? 1;
+      const mid = [0, 1, 2].map(
+        (k) => (p[3 * a + k] * x + p[3 * b + k] * y + p[3 * c + k] * z) / (x + y + z),
+      ) as Vec3;
       label.set(t, classify(mid));
     }
   }

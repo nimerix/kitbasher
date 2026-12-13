@@ -1,23 +1,11 @@
 import type { Vec3 } from '../types';
 import type { Profiles } from './profiles';
 import { surfaceLabels, attachEdges, fadeBoundary, type Constraint } from './patches';
-import { frame } from './radial';
-import {
-  along,
-  at,
-  cross,
-  dist,
-  dist2,
-  dot,
-  ease,
-  norm,
-  unit,
-  type Scan,
-  type Field,
-} from './scan';
+import { postFrame, postCoordinates, sign } from './post-frame';
+import { sweptEnd } from './swept-end';
+import { along, at, dist, dot, ease, type Scan, type Field } from './scan';
 
 type Wall = { intercept: number; slope: number };
-const sign = [1, 1, -1, -1];
 /** Measure each wall in sampling intervals from the tip. Fit offset as a
  * function of depth so the post can lean and taper. Normals constrain the
  * slope when a fillet leaves only a short stretch of straight wall. */
@@ -55,62 +43,16 @@ function wall(
   return { intercept, slope };
 }
 
-/** Average the fourth harmonic of the outward wall normals around a
- * flat tip. Four perpendicular faces vote for one orientation, while a
- * round peg cancels out. No assumption about the part's axes or pose. */
-function rectangle(scan: Scan, { ns }: Field, cap: number[]) {
+function rectangle(scan: Scan, field: Field, cap: number[]) {
+  const basis = postFrame(scan, field, cap);
+  if (!basis) return;
+  const { x, y, centre, h, side, patch, axis } = basis;
   const {
     mesh: { position: p },
-    step: h,
-    topology: { neighbourStart: start, neighbours: nb },
   } = scan;
-  const centre: Vec3 = [0, 0, 0],
-    mean: Vec3 = [0, 0, 0];
-  for (const v of cap)
-    for (let k = 0; k < 3; k++) {
-      centre[k] += p[3 * v + k] / cap.length;
-      mean[k] += ns[3 * v + k] / cap.length;
-    }
-  if (norm(...mean) < 0.967) return;
-  const axis = unit(mean),
-    { a, b } = frame({ axis, centre, height: 0 });
-  if (cap.some((v) => Math.abs(along(p, 3 * v, centre, 0, axis, 0)) > 0.28 * h)) return;
-  const side: number[] = [];
-  const visited = new Set(cap),
-    patch = new Set(cap);
-  let c = 0,
-    s = 0,
-    w = 0;
-  for (const v of patch) {
-    if (patch.size > 1700) return;
-    for (let i = start[v]; i < start[v + 1]; i++) {
-      const u = nb[i];
-      if (visited.has(u)) continue;
-      visited.add(u);
-      const j = 3 * u,
-        z = along(p, j, centre, 0, axis, 0) / h;
-      const rr = dist2(p, j, centre, 0) / (h * h);
-      if (rr > 175 || z < -10 || z > 2.1) continue;
-      patch.add(u);
-      if (z > -1.5 || z < -6.7 || rr - z * z > 9.4 ** 2) continue;
-      const nz = dot(ns, j, axis, 0);
-      if (nz < -0.29 || nz > 0.568 || along(p, j, centre, 0, ns, j) / h - z * nz < 2) continue;
-      const angle = 4 * Math.atan2(dot(ns, j, b, 0), dot(ns, j, a, 0));
-      const weight =
-        Math.max(0.12, 1 - (nz - 0.09) ** 2 * 7) * Math.max(0.28, 1 - (z + 3.75) ** 2 * 0.092);
-      c += Math.cos(angle) * weight;
-      s += Math.sin(angle) * weight;
-      w += weight;
-      side.push(u);
-    }
-  }
-  if (side.length < 72 || Math.hypot(c, s) < 0.32 * w) return;
-  const theta = Math.atan2(s, c) / 4;
-  const x = a.map((t, i) => Math.cos(theta) * t + Math.sin(theta) * b[i]) as Vec3;
-  const y = cross(axis, x);
+  const { ns } = field;
   const dims = [x, y, axis];
-  const read = (p: Float64Array | Vec3, i: number) =>
-    dims.map((d) => along(p, i, centre, 0, d, 0) / h) as Vec3;
+  const { read, write, alignment } = postCoordinates(basis, field, x, y);
   let strong = 0;
   const walls: Wall[] = [];
   for (let i = 0; i < 4; i++) {
@@ -139,7 +81,7 @@ function rectangle(scan: Scan, { ns }: Field, cap: number[]) {
       const d = edge(i, q[2]);
       q[i % 2] = sign[i] * (bits & (2 << i) ? d : Math.min(d - 0.13, q[i % 2] * sign[i]));
     }
-    return centre.map((t, k) => t + h * (x[k] * q[0] + y[k] * q[1] + axis[k] * q[2])) as Vec3;
+    return write(q);
   }
   function classify(q: Vec3) {
     let m = q[2],
@@ -153,19 +95,13 @@ function rectangle(scan: Scan, { ns }: Field, cap: number[]) {
     }
     return bits;
   }
-  function alignment(bits: number, v: number) {
-    let score = bits & 1 ? dot(axis, 0, ns, 3 * v) : -1;
-    for (let i = 0; i < 4; i++)
-      if (bits & (2 << i)) score = Math.max(score, sign[i] * dot(dims[i % 2], 0, ns, 3 * v));
-    return score;
-  }
   return { patch, read, alignment, project, classify };
 }
-type Fit = NonNullable<ReturnType<typeof rectangle>>;
+type Fit = NonNullable<ReturnType<typeof rectangle>> & { fade?: (q: Vec3) => number };
 
 function constrain(
   scan: Scan,
-  { patch, read, project, classify, alignment }: Fit,
+  { patch, read, project, classify, alignment, fade }: Fit,
   profiles: Profiles,
   reserved: Set<number>,
 ) {
@@ -174,7 +110,12 @@ function constrain(
     step: h,
     topology: { neighbourStart: start, neighbours: nb },
   } = scan;
-  const labels = surfaceLabels(scan, patch, (mid) => classify(read(mid, 0)));
+  // Where the end meets an existing ridge, let vertices inside each
+  // adjacent face determine its label. Both fits then use the same edge.
+  const weight = fade
+    ? (v: number) => 1 - 0.98 * ease(profiles.pin[v] / 0.68) * ease((-read(p, 3 * v)[2] - 2) / 2.1)
+    : undefined;
+  const labels = surfaceLabels(scan, patch, (mid) => classify(read(mid, 0)), undefined, weight);
   const constraints = new Map<number, Constraint>();
   const corners: number[] = [];
   for (const v of patch) {
@@ -186,7 +127,9 @@ function constrain(
     const next = project(q.slice() as Vec3, bits);
     const d = dist(p, v * 3, next, 0) / h;
     const gain =
-      ease((q[2] + 8.9) / 4.4) * ease((3.9 - d) / 1.16) * ease((alignment(bits, v) - 0.09) / 0.45);
+      (fade ? fade(q) : ease((q[2] + 8.9) / 4.4)) *
+      ease((3.9 - d) / 1.16) *
+      ease((alignment(bits, v) - 0.09) / 0.45);
     if (bits & 1 && bits & 10 && bits & 20) {
       if (gain < 0.31 || reserved.has(v)) return;
       corners.push(bits);
@@ -194,9 +137,9 @@ function constrain(
     if (gain <= 0.001 || reserved.has(v)) continue;
     constraints.set(v, { bits, gain, next });
   }
-  // Require exactly one vertex at each three-plane intersection.
+  // Require exactly one vertex at each three-way corner.
   if (corners.length !== 4 || new Set(corners).size !== 4) return;
-  fadeBoundary(scan, constraints, 4);
+  fadeBoundary(scan, constraints, fade ? 3 : 4);
   attachEdges(constraints, profiles, reserved);
   return (result: Scan) => {
     const p = result.mesh.position;
@@ -212,7 +155,7 @@ function constrain(
             0.53 * (0.4 + 0.6 * gain) * (sum / (start[v + 1] - start[v]) - p[v * 3 + k]);
         }
         const next = project(read(p, v * 3), bits);
-        for (let k = 0; k < 3; k++) p[v * 3 + k] += gain * (next[k] - p[v * 3 + k]);
+        for (let k = 0; k < 3; k++) p[v * 3 + k] += (fade ? 1 : gain) * (next[k] - p[v * 3 + k]);
       }
     }
     for (const [v, q] of old) {
@@ -233,6 +176,7 @@ export function fitPosts(scan: Scan, field: Field, profiles: Profiles, reserved:
   const remaining = new Uint8Array(n);
   for (let i = 0; i < n; i++)
     if (field.k1[i] * h < 0.15 && field.k1[i] * h > -0.135) remaining[i] = 1;
+  const remainingCaps: number[][] = [];
   const finishes: ((result: Scan) => void)[] = [];
   for (let v = 0; v < n; v++) {
     if (!(v % 4096)) scan.check();
@@ -249,9 +193,26 @@ export function fitPosts(scan: Scan, field: Field, profiles: Profiles, reserved:
       }
     if (cap.length < 7 || cap.length > 105 || cap.some((u) => reserved.has(u))) continue;
     const fit = rectangle(scan, field, cap);
-    if (!fit) continue;
+    if (!fit) {
+      remainingCaps.push(cap);
+      continue;
+    }
     const finish = constrain(scan, fit, profiles, reserved);
     if (finish) finishes.push(finish);
+  }
+  // Establish complete posts first. Try a longer sweep only on unclaimed
+  // ends. Nearby sampling densities can differ from the median for the part.
+  for (const cap of remainingCaps) {
+    scan.check();
+    if (cap.some((u) => reserved.has(u))) continue;
+    for (const scale of [1, 0.85, 1.22]) {
+      const fit = sweptEnd(scan, field, cap, scale);
+      if (!fit) continue;
+      const finish = constrain(scan, fit, profiles, reserved);
+      if (!finish) continue;
+      finishes.push(finish);
+      break;
+    }
   }
   return (s: Scan) => finishes.forEach((f) => f(s));
 }
