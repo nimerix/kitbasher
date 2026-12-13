@@ -1,6 +1,7 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane } from 'three';
 import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
-import { dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
+import { vertexNormal } from '../refine-mesh';
+import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
 
 /** A source triangle's area vector, independent of the part's handedness. */
 function normal(p: Float64Array, index: Uint32Array, i: number, out: Float64Array) {
@@ -218,12 +219,30 @@ export function safePositions(
   const margin = rings(scan, fixed, 5),
     mobility = new Float32Array(n);
   const cap = 4.1 * h;
+  const target = { ...scan.mesh, position: proposal },
+    normalAt = new Float32Array(3);
   for (let v = 0; v < n; v++) {
     if (!free[v]) continue;
     const i = v * 3,
       d = dist(proposal, i, source, i);
     if (!Number.isFinite(d)) continue;
     mobility[v] = strength * ease(margin[v] / 5);
+    // The spacing pass may slide a sample a long way along a smooth
+    // surface. If that uses up the movement budget, shorten the slide
+    // first. Scaling the normal correction as well leaves a small dent.
+    if (d > cap && pin[v] < 0.3) {
+      vertexNormal(target, topology, v, normalAt);
+      const rise = along(proposal, i, source, i, normalAt, 0);
+      if (Math.abs(rise) < 0.8 * cap && dot(normalAt, 0, normalAt, 0) > 0.99) {
+        const slide = Math.sqrt((cap * cap - rise * rise) / (d * d - rise * rise));
+        for (let k = 0; k < 3; k++) {
+          const delta = proposal[i + k] - source[i + k];
+          p[i + k] =
+            source[i + k] + mobility[v] * (slide * delta + (1 - slide) * rise * normalAt[k]);
+        }
+        continue;
+      }
+    }
     const w = mobility[v] * Math.min(1, cap / d);
     for (let k = i; k < i + 3; k++) p[k] = source[k] + (proposal[k] - source[k]) * w;
   }
