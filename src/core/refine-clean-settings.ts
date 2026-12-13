@@ -4,6 +4,8 @@ export interface ReconstructionSettings {
   strength: number;
   /** Independent strength beyond a painted selection. Zero keeps the rest fixed. */
   outside: number;
+  /** Distance in mm from the edge of excluded paint to full reconstruction. */
+  feather: number;
   /** Restore fine relief away from recovered curves, 0 to 1. */
   detail: number;
   /** Continue matching profiles through breaks and across planar rims. */
@@ -17,6 +19,7 @@ export interface ReconstructionSettings {
 export const reconstructionDefaults: ReconstructionSettings = {
   strength: 1,
   outside: 0,
+  feather: 0.5,
   detail: 1,
   bridge: true,
   heal: false,

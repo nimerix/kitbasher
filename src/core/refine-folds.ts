@@ -56,11 +56,17 @@ export function repairScanFolds(
   painted: Uint32Array | null,
   step: number,
   check: () => void,
+  excluded?: Uint32Array,
 ) {
   const { position: p, triangleCount, weldedCount, corners, weldOf } = mesh;
   const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
-  const mask = painted ? new Uint8Array(triangleCount) : null;
+  const mask = painted
+    ? new Uint8Array(triangleCount)
+    : excluded?.length
+      ? new Uint8Array(triangleCount).fill(1)
+      : null;
   if (mask && painted) for (const t of painted) mask[t] = 1;
+  if (mask && excluded) for (const t of excluded) mask[t] = 0;
   const around = (v: number) => trianglesOf.subarray(triangleStart[v], triangleStart[v + 1]);
   const adjacent = (v: number) => neighbours.subarray(neighbourStart[v], neighbourStart[v + 1]);
   const doublesBack = foldedFanTest(mesh, topology);

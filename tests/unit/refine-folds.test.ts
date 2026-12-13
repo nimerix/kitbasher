@@ -125,6 +125,14 @@ describe('local scan folds', () => {
     expect(run(all).moved).toHaveLength(0);
     expect(run(paint).repaired).toBe(0);
     expect(run(Uint32Array.of(0, 1)).repaired).toBe(5);
+    const excluding = (excluded: Uint32Array) =>
+      cleanSurface(mesh, topology, noise, step, {
+        ...settings,
+        reconstruction: reconstructionDefaults,
+        excluded,
+      });
+    expect(excluding(paint).repaired).toBe(0);
+    expect(excluding(Uint32Array.of(0, 1)).repaired).toBe(5);
     expect(
       cleanSurface(mesh, topology, noise, step, { ...settings, triangles: all }).repaired,
     ).toBe(5);
