@@ -19,7 +19,7 @@ export function surfaceLabels(
     topology: { triangleStart: ts, trianglesOf: tt },
   }: Scan,
   points: Set<number> | Map<number, unknown>,
-  classify: (mid: Vec3) => number,
+  classify: (mid: Vec3, triangle: number) => number,
   include?: (v: number) => boolean,
   weight?: (v: number) => number,
 ) {
@@ -39,7 +39,7 @@ export function surfaceLabels(
       const mid = [0, 1, 2].map(
         (k) => (p[3 * a + k] * x + p[3 * b + k] * y + p[3 * c + k] * z) / (x + y + z),
       ) as Vec3;
-      label.set(t, classify(mid));
+      label.set(t, classify(mid, t));
     }
   }
   // Remove one-face teeth before snapping. Otherwise a whole triangle
