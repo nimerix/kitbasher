@@ -38,6 +38,11 @@ export const releases: Release[] = [
         text: 'Reconstruct follows ribbed cables around bends. Turn on Subdivide ribs to add triangles along the fitted curves.',
         guide: 'refine',
       },
+      {
+        kind: 'new',
+        text: 'Choose Exclude and brush over details to keep their scanned shape. Set Feather to blend the repair back in, then choose Update reconstruction.',
+        guide: 'refine',
+      },
     ],
   },
   {
