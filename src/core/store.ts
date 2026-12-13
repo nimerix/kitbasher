@@ -4815,7 +4815,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     refineJobs.add(controller);
     refineClean = controller;
     const taskId = startTask({
-      title: cleanTitle,
+      title: cleanTitle(settings),
       progress: 0,
       notify: false,
       cancel: () => controller.abort(),
@@ -4868,7 +4868,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     completeTask(taskId);
     if (!result.moved.length && !result.mesh) {
       get().notify(
-        settings.square > 0 && !result.squared
+        !settings.reconstruction && settings.square > 0 && !result.squared
           ? noSquareNotice
           : 'These settings leave the surface as it is.',
         'info',
@@ -4946,7 +4946,8 @@ export const useEditor = create<EditorState>((set, get) => ({
           ? 'Repaired 1 triangle crossing.'
           : `Repaired ${result.repaired} triangle crossings.`,
       );
-    if (settings.square > 0 && !result.squared) notices.push(noSquareNotice);
+    if (!settings.reconstruction && settings.square > 0 && !result.squared)
+      notices.push(noSquareNotice);
     else if (result.held) notices.push(heldNotice(result.held));
     if (notices.length) get().notify(notices.join(' '), 'info');
   },
@@ -6937,7 +6938,8 @@ async function fitSurface(triangle?: number) {
 /** The clean running in the session, which Cancel aborts. */
 let refineClean: AbortController | null = null;
 /** The activity title of a clean, which the panel finds its progress by. */
-export const cleanTitle = 'Cleaning the surface';
+export const cleanTitle = (settings: CleanSettings) =>
+  settings.reconstruction ? 'Reconstructing the surface' : 'Cleaning the surface';
 /** Said when Square found nothing to rebuild. */
 export const noSquareNotice = 'No rounded edge between faces at about 90° was found to square.';
 /** Said when a clean kept some vertices short of where it would have moved them. */

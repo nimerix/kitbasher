@@ -2,7 +2,11 @@ import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { Eye, LoaderCircle, TriangleAlert } from 'lucide-react';
 import { isTaskActive, useActivity } from '../core/activity';
-import { cleanDefaults, hardSurfaceDefaults } from '../core/refine-clean-settings';
+import {
+  cleanDefaults,
+  hardSurfaceDefaults,
+  reconstructionDefaults,
+} from '../core/refine-clean-settings';
 import type { EdgeInput, EdgePosition, EdgeSolve } from '../core/refine-edge';
 import type { RegionInput, RegionSolve, RegionShape, Treatment } from '../core/refine-region';
 import type { SurfaceKind, SurfaceReach } from '../core/refine-surface';
@@ -1302,29 +1306,44 @@ function DetectControls({ view, targets, owned }: ModeProps) {
 
 function CleanControls({ view, owned }: ModeProps) {
   const { clean } = view;
+  const { reconstruction } = clean;
+  const [lastFit, rememberFit] = useState(reconstructionDefaults);
+  const title = cleanTitle(clean);
   const model = view.model!;
   const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
   const task = useActivity((s) =>
-    s.tasks.find((task) => task.title === cleanTitle && isTaskActive(task)),
+    s.tasks.find((task) => task.title === title && isTaskActive(task)),
   );
   const set = (options: Partial<Omit<RefineSession['clean'], 'running'>>) =>
     editor().setRefineClean(options);
   const idle =
-    !clean.smooth &&
-    !clean.sharpen &&
-    !clean.polish &&
-    !clean.depth &&
-    !clean.square &&
-    !clean.repairFolds;
+    !clean.repairFolds &&
+    (reconstruction
+      ? !reconstruction.strength
+      : !clean.smooth && !clean.sharpen && !clean.polish && !clean.depth && !clean.square);
   const disabled =
     view.detect.running || view.surface.running || idle || (clean.where === 'painted' && !painted);
   const autoSize = manualStart(autoRule('size', model), cleanSizeRange);
   return (
     <>
-      <p className="anchor-help">
-        Try Hard surface for panels and rims. Lower Polish to keep fine texture on curves.
-      </p>
       <fieldset className="refine-settings" disabled={clean.running}>
+        <Choice
+          label="Method"
+          value={reconstruction ? 'reconstruct' : 'filters'}
+          options={[
+            { id: 'filters', label: 'Filters' },
+            { id: 'reconstruct', label: 'Reconstruct' },
+          ]}
+          onChange={(method) => {
+            if (reconstruction) rememberFit(reconstruction);
+            set({ reconstruction: method === 'reconstruct' ? lastFit : undefined });
+          }}
+        />
+        <p className="anchor-help">
+          {reconstruction
+            ? 'Fit curves, rims and sockets from the scan. Lower Fit strength to keep more of the original shape.'
+            : 'Try Hard surface for panels or Reconstruct to recover smooth curves from a scan.'}
+        </p>
         <Choice
           label="Area"
           value={clean.where}
@@ -1335,76 +1354,103 @@ function CleanControls({ view, owned }: ModeProps) {
           onChange={(where) => set({ where })}
         />
         {clean.where === 'painted' ? <PaintControls /> : null}
-        <div className="warp-gap-row">
-          <button
-            type="button"
-            className="button secondary"
-            onClick={() => set(hardSurfaceDefaults)}
-          >
-            Hard surface
-          </button>
-          <button
-            type="button"
-            className="button secondary"
-            aria-label="Reset clean settings"
-            onClick={() => set(cleanDefaults)}
-          >
-            Reset
-          </button>
-        </div>
-        <SliderSetting
-          label="Smooth"
-          value={clean.smooth}
-          owned={owned}
-          onSet={(smooth) => set({ smooth })}
-        />
-        <SliderSetting
-          label="Sharpen"
-          value={clean.sharpen}
-          owned={owned}
-          onSet={(sharpen) => set({ sharpen })}
-        />
-        <SliderSetting
-          label="Polish"
-          value={clean.polish ?? 0}
-          owned={owned}
-          onSet={(polish) => set({ polish })}
-        />
-        <SliderSetting
-          label="Depth"
-          value={clean.depth}
-          most={cleanDepthMax}
-          owned={owned}
-          onSet={(depth) => set({ depth })}
-        />
-        <SliderSetting
-          label="Square"
-          value={clean.square}
-          owned={owned}
-          onSet={(square) => set({ square })}
-        />
-        <AutoSetting
-          label="Size"
-          values={[clean.size]}
-          autoValue={`${autoSize.value.toFixed(2)} mm`}
-          seed={() => {
-            set({ size: autoSize.value });
-            return autoSize.adjusted;
-          }}
-          onSet={(size) => set({ size })}
-        >
-          {(size, mixed, setSize) => (
+        {reconstruction ? (
+          <>
             <SliderSetting
-              label="Size"
-              value={size}
-              mixed={mixed}
-              range={cleanSizeRange}
+              label="Fit strength"
+              value={reconstruction.strength}
               owned={owned}
-              onSet={setSize}
+              onSet={(strength) => set({ reconstruction: { ...reconstruction, strength } })}
             />
-          )}
-        </AutoSetting>
-        <p className="anchor-help">Match Size to the width of the softened detail.</p>
+            <SliderSetting
+              label="Fine detail"
+              value={reconstruction.detail}
+              owned={owned}
+              onSet={(detail) => set({ reconstruction: { ...reconstruction, detail } })}
+            />
+            <SwitchRow
+              title="Bridge seams"
+              label="Bridge seams"
+              checked={reconstruction.bridge}
+              mixed={false}
+              onChange={(bridge) => set({ reconstruction: { ...reconstruction, bridge } })}
+            />
+            <p className="anchor-help">Continue matching edges across gaps in the scan.</p>
+          </>
+        ) : (
+          <>
+            <div className="warp-gap-row">
+              <button
+                type="button"
+                className="button secondary"
+                onClick={() => set(hardSurfaceDefaults)}
+              >
+                Hard surface
+              </button>
+              <button
+                type="button"
+                className="button secondary"
+                aria-label="Reset clean settings"
+                onClick={() => set(cleanDefaults)}
+              >
+                Reset
+              </button>
+            </div>
+            <SliderSetting
+              label="Smooth"
+              value={clean.smooth}
+              owned={owned}
+              onSet={(smooth) => set({ smooth })}
+            />
+            <SliderSetting
+              label="Sharpen"
+              value={clean.sharpen}
+              owned={owned}
+              onSet={(sharpen) => set({ sharpen })}
+            />
+            <SliderSetting
+              label="Polish"
+              value={clean.polish ?? 0}
+              owned={owned}
+              onSet={(polish) => set({ polish })}
+            />
+            <SliderSetting
+              label="Depth"
+              value={clean.depth}
+              most={cleanDepthMax}
+              owned={owned}
+              onSet={(depth) => set({ depth })}
+            />
+            <SliderSetting
+              label="Square"
+              value={clean.square}
+              owned={owned}
+              onSet={(square) => set({ square })}
+            />
+            <AutoSetting
+              label="Size"
+              values={[clean.size]}
+              autoValue={`${autoSize.value.toFixed(2)} mm`}
+              seed={() => {
+                set({ size: autoSize.value });
+                return autoSize.adjusted;
+              }}
+              onSet={(size) => set({ size })}
+            >
+              {(size, mixed, setSize) => (
+                <SliderSetting
+                  label="Size"
+                  value={size}
+                  mixed={mixed}
+                  range={cleanSizeRange}
+                  owned={owned}
+                  onSet={setSize}
+                />
+              )}
+            </AutoSetting>
+            <p className="anchor-help">Match Size to the width of the softened detail.</p>
+          </>
+        )}
         <SwitchRow
           title="Repair folds"
           label="Repair folds"
@@ -1420,7 +1466,7 @@ function CleanControls({ view, owned }: ModeProps) {
         <>
           <div className="job-inline-progress" role="status">
             <p>
-              {cleanTitle}
+              {title}
               {task?.progress != null ? ` · ${Math.round(task.progress * 100)}%` : ''}
             </p>
             <progress aria-label="Clean progress" max={1} value={task?.progress ?? undefined} />
@@ -1431,6 +1477,19 @@ function CleanControls({ view, owned }: ModeProps) {
           >
             Cancel
           </button>
+        </>
+      ) : reconstruction ? (
+        <>
+          <button
+            className="button primary full-width refine-spaced"
+            disabled={disabled}
+            onClick={() => void editor().cleanRefine(view.updateClean ? 'update' : 'add')}
+          >
+            {view.updateClean ? 'Update reconstruction' : 'Reconstruct surface'}
+          </button>
+          {view.updateClean ? (
+            <p className="anchor-help">Updates start from the surface before the last pass.</p>
+          ) : null}
         </>
       ) : view.updateClean ? (
         <>
@@ -1603,7 +1662,9 @@ export function RefineControls() {
             : view.mode === 'clean' && !view.features.length
               ? view.edited
                 ? 'Apply saves the current surface to the part.'
-                : 'Clean surface previews the result before Apply.'
+                : view.clean.reconstruction
+                  ? 'Reconstruct surface previews the result before Apply.'
+                  : 'Clean surface previews the result before Apply.'
               : counts}
           {view.failure && <span className="refine-refusal">{view.failure}</span>}
         </p>
