@@ -12,16 +12,24 @@ import {
   type RefineMesh,
   type RefineTopology,
   moveVertex,
+  patchesOf,
   vertexNormal,
   weldedCorner,
 } from './refine-mesh';
 import { smoothScale, smoothTargets } from './refine-smooth';
+import { fitAllowance, type SurfaceReach } from './refine-surface';
 import { type Sweep, fitSweep, sweepAt } from './refine-sweep';
 
 export type Treatment = 'smooth' | 'flatten' | 'shape';
 export type RegionShape = 'auto' | 'cylinder' | 'cone' | 'sphere' | 'sweep';
 export interface RegionInput {
   triangles: Uint32Array;
+  /** Fit tolerance for a picked or expanded surface. Omitted for ordinary painted regions. */
+  reach?: SurfaceReach;
+  /** Painted faces inside this region whose relief is a seam, even with Keep detail on. */
+  seams?: Uint32Array;
+  /** Ease the correction back to zero outside the brush instead of reshaping the full surface. */
+  nearSeams?: boolean;
   treatment: Treatment;
   /** Used when treatment is 'shape'. */
   shape: RegionShape;
@@ -207,6 +215,20 @@ interface PatchSolve {
   resolved: RegionResolved;
 }
 
+/** Only the marked part of this patch loses detail protection. The usual fixed borders,
+ * restored creases, facing and triangle checks still apply to those vertices. */
+function seamMask(mesh: RefineMesh, region: Region, input: RegionInput) {
+  if (!input.seams?.length) return null;
+  const mask = new Uint8Array(region.vertices.length);
+  for (const t of input.seams) {
+    for (const k of [0, 1, 2] as const) {
+      const i = region.indexOf[weldedCorner(mesh, t, k)];
+      if (i >= 0) mask[i] = 1;
+    }
+  }
+  return mask;
+}
+
 function solvePatch(
   mesh: RefineMesh,
   topology: RefineTopology,
@@ -219,7 +241,7 @@ function solvePatch(
   const count = vertices.length;
   if (!border.includes(0)) return null;
   const edge = medianEdge(mesh, triangles);
-  const blend = blendWeights(mesh, topology, region, input.blend ?? 4 * edge);
+  const { width, blend } = blendWeights(mesh, topology, region, input, edge);
   const normals = new Float32Array(count * 3);
   const normal = new Float32Array(3);
   for (let i = 0; i < count; i++) {
@@ -229,14 +251,30 @@ function solvePatch(
   const base =
     input.treatment === 'smooth'
       ? smoothBase(mesh, topology, region, input, noise, normals, edge)
-      : fitBase(mesh, topology, region, input, noise, normals, edge, blend);
+      : fitBase(
+          mesh,
+          topology,
+          region,
+          input,
+          fitAllowance(noise, edge, input.reach),
+          normals,
+          edge,
+          blend,
+        );
   if (!base) return null;
+  if (input.nearSeams && input.seams?.length) {
+    const seam = seamMask(mesh, region, input)!;
+    const sources = Int32Array.from(seam, (marked) => (marked ? 0 : -1));
+    const { distance } = surfaceDistance(mesh, topology, region, sources, width);
+    for (let i = 0; i < count; i++)
+      if (!seam[i]) blend[i] *= width > 0 ? 1 - smoothstep(distance[i] / width) : 0;
+  }
   for (let i = 0; i < count; i++)
-    if (!border[i] && !base.detail[i] && !base.held[i]) {
+    if (!border[i] && !base.detail[i] && !base.held[i] && blend[i] > 0) {
       const settled = settle(mesh, topology, region, base, blend, input.strength, edge);
       if (settled === 'refused') return settled;
       const resolved = {
-        blend: input.blend ?? 4 * edge,
+        blend: width,
         scale: input.scale ?? smoothScale(edge),
         detail: base.limit,
       };
@@ -274,6 +312,7 @@ function fitBase(
   const blended = Float64Array.from(blend, (b, i) => (border[i] ? 0 : b ** fitWeightPower));
   const first = fitOf(points, normals, input, noise, edge, blended);
   if (!first) return null;
+  const seam = seamMask(mesh, region, input);
   const kind = first.kind;
   let projected: Float32Array | null = null;
   const offsetUsed: { limit: number | null } = { limit: null };
@@ -281,7 +320,17 @@ function fitBase(
     const sample = sampled(shape, points, input.keepDetail);
     projected = sample.projected;
     const detail = sample.offset
-      ? detailOf(topology, region, sample.offset, noise, input.detail, points, normals, offsetUsed)
+      ? detailOf(
+          topology,
+          region,
+          sample.offset,
+          noise,
+          input.detail,
+          points,
+          normals,
+          offsetUsed,
+          seam,
+        )
       : new Uint8Array(count);
     return { detail, held: facingAway(sample.normal, normals, detail) };
   };
@@ -306,6 +355,10 @@ function fitBase(
     const weights = Float64Array.from(blend, (b, i) =>
       border[i] || near[i] < Infinity || nearCrease[i] < Infinity ? 0 : b ** fitWeightPower,
     );
+    // Estimate from the undamaged flanks. A stroke covering the entire patch may
+    // leave too little support, in which case the ordinary robust fit still applies.
+    if (seam && weights.reduce((n, w, i) => (seam[i] ? n : n + w), 0) >= minimumWeight)
+      for (let i = 0; i < count; i++) if (seam[i]) weights[i] = 0;
     if (used && weights.every((w, i) => w === used![i])) break;
     const next = weightedFit(points, normals, shape, noise, weights, edge);
     if (!next) return null;
@@ -469,7 +522,17 @@ function smoothBase(
         offset[i] += (position[v + axis] - base[i * 3 + axis]) * normals[i * 3 + axis];
       }
     }
-    detail = detailOf(topology, region, offset, noise, input.detail, points, normals, offsetUsed);
+    detail = detailOf(
+      topology,
+      region,
+      offset,
+      noise,
+      input.detail,
+      points,
+      normals,
+      offsetUsed,
+      seamMask(mesh, region, input),
+    );
     if (detail.includes(1)) {
       start = position.slice();
       for (let i = 0; i < count; i++)
@@ -501,6 +564,7 @@ function detailOf(
   points: Float32Array,
   normals: Float32Array,
   used?: { limit: number | null },
+  seam?: Uint8Array | null,
 ): Uint8Array {
   const { vertices, indexOf } = region;
   const count = vertices.length;
@@ -510,7 +574,7 @@ function detailOf(
   const detail = new Uint8Array(count);
   const queue: number[] = [];
   for (let i = 0; i < count; i++)
-    if (Math.abs(offset[i]) > limit) {
+    if (!seam?.[i] && Math.abs(offset[i]) > limit) {
       detail[i] = 1;
       queue.push(i);
     }
@@ -520,7 +584,7 @@ function detailOf(
     const v = vertices[i];
     for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
       const k = indexOf[neighbours[j]];
-      if (k < 0 || detail[k]) continue;
+      if (k < 0 || detail[k] || seam?.[k]) continue;
       const o = offset[k];
       if (o * offset[i] > 0 && Math.abs(o) > local && Math.abs(o) < Math.abs(offset[i])) {
         detail[k] = 1;
@@ -849,49 +913,6 @@ function carried(
   return carry;
 }
 
-/** The region's triangles split into edge-connected patches, ordered by smallest triangle. */
-function patchesOf(mesh: RefineMesh, topology: RefineTopology, triangles: Uint32Array) {
-  const slot = new Int32Array(mesh.triangleCount).fill(-1);
-  const sorted = Uint32Array.from(triangles).sort();
-  let count = 0;
-  for (const t of sorted) if (slot[t] < 0) sorted[(slot[t] = count++)] = t;
-  const parent = Int32Array.from({ length: count }, (_, n) => n);
-  const root = (n: number): number => {
-    while (parent[n] !== n) n = parent[n] = parent[parent[n]];
-    return n;
-  };
-  const { triangleStart, trianglesOf } = topology;
-  const { corners, weldOf } = mesh;
-  for (let n = 0; n < count; n++) {
-    const t = sorted[n];
-    for (let k = 0; k < 3; k++) {
-      const a = weldOf[corners[t * 3 + k]],
-        b = weldOf[corners[t * 3 + ((k + 1) % 3)]];
-      for (let j = triangleStart[a]; j < triangleStart[a + 1]; j++) {
-        const u = trianglesOf[j];
-        const m = slot[u];
-        if (m < 0 || u === t) continue;
-        const shares =
-          weldOf[corners[u * 3]] === b ||
-          weldOf[corners[u * 3 + 1]] === b ||
-          weldOf[corners[u * 3 + 2]] === b;
-        if (!shares) continue;
-        const x = root(n),
-          y = root(m);
-        if (x !== y) parent[Math.max(x, y)] = Math.min(x, y);
-      }
-    }
-  }
-  const groups = new Map<number, number[]>();
-  for (let n = 0; n < count; n++) {
-    const r = root(n);
-    const list = groups.get(r);
-    if (list) list.push(sorted[n]);
-    else groups.set(r, [sorted[n]]);
-  }
-  return [...groups.values()].map((list) => Uint32Array.from(list));
-}
-
 const smoothstep = (t: number) => (t >= 1 ? 1 : t <= 0 ? 0 : t * t * (3 - 2 * t));
 
 function regionOf(mesh: RefineMesh, topology: RefineTopology, triangles: Uint32Array): Region {
@@ -940,19 +961,30 @@ function medianEdge(mesh: RefineMesh, triangles: Uint32Array) {
   return lengths.length ? lengths[lengths.length >> 1] : 0;
 }
 
-/** Smoothstep of the distance along the surface from the border, reaching 1 at `blend`. */
+/** Smoothstep of the distance along the surface from the border. A larger possible move
+ * needs a wider transition, capped by the depth of a picked patch so even a narrow
+ * groove retains an interior for fitting. A manual blend always wins. */
 function blendWeights(
   mesh: RefineMesh,
   topology: RefineTopology,
   region: Region,
-  blend: number,
-): Float32Array {
+  input: RegionInput,
+  edge: number,
+) {
   const sources = Int32Array.from(region.border, (b) => (b ? 0 : -1));
   const { distance } = surfaceDistance(mesh, topology, region, sources, Infinity);
-  return Float32Array.from(distance, (d) => {
+  let width = input.blend ?? 4 * edge;
+  if (input.blend == null && input.reach) {
+    let depth = 0;
+    for (const d of distance) depth = Math.max(d, depth);
+    const rings = input.reach === 'aggressive' ? 12 : input.reach === 'wide' ? 7 : 4;
+    width = Math.min(rings * edge, 0.7 * depth);
+  }
+  const blend = Float32Array.from(distance, (d) => {
     if (d === 0) return 0;
-    return blend > 0 ? smoothstep(d / blend) : 1;
+    return width > 0 ? smoothstep(d / width) : 1;
   });
+  return { blend, width };
 }
 
 /**

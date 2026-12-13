@@ -1,5 +1,6 @@
 import type { CleanInput, CleanResult } from './refine-clean';
 import type { DetectOptions, RefineProposal } from './refine-detect';
+import type { SurfaceRequest } from './refine-surface';
 import {
   type RefineModel,
   type RefineModelInput,
@@ -37,6 +38,23 @@ export function detectRefineJob(
     options: { ...options, triangles },
   };
   return run(request, signal, report, unpackProposals);
+}
+
+/** Local surface fitting can reach a whole dense part. Keep it off the pointer thread. */
+export function pickSurfaceJob(
+  model: RefineModel,
+  input: SurfaceRequest,
+  signal: AbortSignal,
+  report: (fraction: number) => void,
+): Promise<RefineProposal[]> {
+  if (signal.aborted) return Promise.reject(cancelled());
+  const pick = typeof input.pick === 'number' ? input.pick : input.pick.slice();
+  return run(
+    { type: 'surface', model: packRefineModel(model), input: { ...input, pick } },
+    signal,
+    report,
+    unpackProposals,
+  );
 }
 
 /** Cleans copies of the model's arrays and returns the vertices that moved, with their positions. */

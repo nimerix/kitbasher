@@ -3,6 +3,7 @@ import { type CleanInput, type CleanResult, cleanSurface } from './refine-clean'
 import { type DetectOptions, type RefineProposal, detectFeatures } from './refine-detect';
 import { solveEdge } from './refine-edge';
 import { estimateNoise, noiseRings } from './refine-fit';
+import { pickSurfaces, type SurfaceRequest } from './refine-surface';
 import {
   type RefineMesh,
   type RefineTopology,
@@ -116,6 +117,7 @@ export function keepSolvable(
 
 export type RefineRequest =
   | { type: 'build'; input: RefineModelInput }
+  | { type: 'surface'; model: RefineModel; input: SurfaceRequest }
   | { type: 'detect'; model: RefineModel; options: DetectOptions }
   | { type: 'clean'; model: RefineModel; input: CleanInput };
 
@@ -208,6 +210,11 @@ export function runRefineRequest(
 ): RefineModel | RefineProposal[] | CleanResult {
   if (request.type === 'build') return buildRefineModel(request.input);
   const model = unpackRefineModel(request.model);
+  if (request.type === 'surface')
+    return pickSurfaces(model, request.input, (fraction) => {
+      if (signal?.aborted) throw cancelled();
+      report(fraction);
+    }).map((input) => ({ type: 'region', input }));
   if (request.type === 'clean')
     return cleanSurface(
       model.mesh,

@@ -14,6 +14,7 @@ import {
   type RefineMesh,
   type RefineTopology,
   medianEdgeLength,
+  triangleArea,
   weldedCorner,
 } from './refine-mesh';
 import {
@@ -27,6 +28,7 @@ import {
   stations,
 } from './refine-polyline';
 import type { RegionInput } from './refine-region';
+import { expandSurfaces, type SurfaceReach } from './refine-surface';
 import type { Vec3 } from './types';
 
 export type RefineProposal =
@@ -38,10 +40,17 @@ export interface DetectOptions {
   triangles: Uint32Array | null;
   /** 0 to 1. Higher proposes softer edges. */
   sensitivity: number;
+  /** Extra allowance for joining and refitting surface proposals. Edge detection is unchanged. */
+  surfaceFit?: SurfaceReach;
   /** mm. Shorter edges, and surfaces smaller than its square, are not proposed. */
   minLength: number;
 }
-export const detectDefaults = { kind: 'both' as const, sensitivity: 0.5, minLength: 1.5 };
+export const detectDefaults = {
+  kind: 'both' as const,
+  sensitivity: 0.5,
+  minLength: 1.5,
+  surfaceFit: 'standard' as const,
+};
 
 /** Curvature is read over this many median edge lengths: the curvature scale. */
 const curvatureEdges = 4;
@@ -240,7 +249,24 @@ export function detectFeatures(
   };
   markEdgeVertices(context, 0.45, 0.5);
   const { proposals: edges, proposed } = proposeEdges(context, 0.5, 0.6);
-  const regions = options.kind === 'edge' ? [] : proposeRegions(context, proposed, 0.6, 1);
+  const reach = options.surfaceFit ?? 'standard';
+  const initial =
+    options.kind === 'edge'
+      ? []
+      : proposeRegions(context, proposed, 0.6, reach === 'standard' ? 1 : 0.8);
+  const surfaces =
+    reach === 'standard' || !initial.length
+      ? initial
+      : expandSurfaces(
+          context,
+          normals,
+          triangleInScope,
+          initial,
+          reach,
+          options.minLength ** 2,
+          (fraction) => progress.at(0.8 + 0.2 * fraction),
+        );
+  const regions = surfaces.map((input): RefineProposal => ({ type: 'region', input }));
   progress.at(1);
   return options.kind === 'region' ? regions : [...edges, ...regions];
 }
@@ -301,20 +327,6 @@ function paintedTopology(
     neighbourStart,
     neighbours: Uint32Array.from(neighbours),
   };
-}
-
-function triangleArea(mesh: RefineMesh, t: number) {
-  const p = mesh.position;
-  const a = weldedCorner(mesh, t, 0) * 3,
-    b = weldedCorner(mesh, t, 1) * 3,
-    c = weldedCorner(mesh, t, 2) * 3;
-  const ux = p[b] - p[a],
-    uy = p[b + 1] - p[a + 1],
-    uz = p[b + 2] - p[a + 2];
-  const vx = p[c] - p[a],
-    vy = p[c + 1] - p[a + 1],
-    vz = p[c + 2] - p[a + 2];
-  return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
 }
 
 function areaOf(mesh: RefineMesh, triangleInScope: Uint8Array | null) {
@@ -1634,7 +1646,7 @@ function proposeRegions(
   proposed: Uint8Array,
   from: number,
   to: number,
-): RefineProposal[] {
+): RegionInput[] {
   const { mesh, topology, scope, inScope, k1, kMin, noise, progress, triangleInScope } = context;
   const { minLength } = context.options;
   const { normals } = context;
@@ -1650,7 +1662,7 @@ function proposeRegions(
   const tolerance = 3 * noise;
   const seedRadius = Math.max(minLength / 2, 4 * context.step);
   let members = new Uint32Array(1024);
-  const proposals: RefineProposal[] = [];
+  const proposals: RegionInput[] = [];
   const found: { kind: ShapeKind; triangles: number[] }[] = [];
   let id = 0;
   for (const seed of order) {
@@ -1782,16 +1794,13 @@ function proposeRegions(
   const kept = fillHoles(context, found, proposed);
   for (const { kind, triangles } of kept)
     proposals.push({
-      type: 'region',
-      input: {
-        triangles: Uint32Array.from(triangles.sort((a, b) => a - b)),
-        treatment: kind === 'plane' ? 'flatten' : 'shape',
-        shape: kind === 'plane' ? 'auto' : kind,
-        strength: 1,
-        keepDetail: true,
-        detail: null,
-        blend: null,
-      },
+      triangles: Uint32Array.from(triangles.sort((a, b) => a - b)),
+      treatment: kind === 'plane' ? 'flatten' : 'shape',
+      shape: kind === 'plane' ? 'auto' : kind,
+      strength: 1,
+      keepDetail: true,
+      detail: null,
+      blend: null,
     });
   progress.at(to);
   return proposals;
