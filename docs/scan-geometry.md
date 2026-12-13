@@ -54,7 +54,9 @@ on connected triangles across the full part, even for a painted repair.
   Recover both boundaries of a [rim](../src/core/reconstruct/rims.ts), a
   [socket and ledge](../src/core/reconstruct/seats.ts) or a
   [flared wall](../src/core/reconstruct/flares.ts) together. The two ends
-  of a flare can be tilted relative to each other.
+  of a flare can be tilted relative to each other. On an open rim, fade
+  the fit past the ends of the measured arcs so it stops before extending
+  across nearby details.
 - Check whether a [tubular surface](../src/core/reconstruct/tubes.ts) and
   its [collar](../src/core/reconstruct/collars.ts) share an axis. Keep a
   gradual taper when there is no distinct shoulder. On a bend, trace
@@ -89,8 +91,14 @@ on connected triangles across the full part, even for a painted repair.
   without enough support. A narrow repair cannot bring two offset halves
   into alignment if both are fixed outside the stroke.
 - [Check crease continuity](../src/core/reconstruct/guides.ts) across
-  connected samples. [Smooth between the fitted edges](../src/core/reconstruct/fair.ts) and
-  retain supported relief and repeating ribs according to **Fine detail**.
+  connected samples. A curved cable can look like a crest along its entire
+  length. Check how the surface bends both along and across that crest
+  before sharpening it.
+- [Smooth the path of a sharp edge](../src/core/reconstruct/crease-spline.ts)
+  where it meets a fitted tip. Check the direction over several samples
+  to distinguish a notch from a corner. [Smooth between the fitted
+  edges](../src/core/reconstruct/fair.ts) and retain supported relief and
+  repeating ribs according to **Fine detail**.
   [Relax sharp turns at joins](../src/core/reconstruct/joins.ts) where
   neither a measured crease nor a fitted feature supports the turn.
   [Limit displacement](../src/core/reconstruct/guard.ts) after blending the
@@ -123,6 +131,12 @@ scan, compare identical sections of the raw and exported meshes. Fit a circle
 to each section perpendicular to the feature's axis and measure variation
 in the radii. This measures roundness. Only a known reference can establish
 dimensional accuracy.
+
+For an exclusion, compare the positions of all three corners of each
+painted triangle with the input. [Exclusion tests](../tests/unit/refine-exclude.test.ts)
+check the transition at two feather widths against the whole-part fit.
+They also check that a stroke on one surface leaves the fit on a nearby
+sheet unchanged.
 
 ## Original feasibility study
 
