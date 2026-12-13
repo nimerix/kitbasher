@@ -105,7 +105,7 @@ export function reconstruct(
   finishSlots(result, profiles, slots);
   finishRims(result, profiles, rims, reserved);
   finishDomes?.(result);
-  finishFlares(result, flares);
+  finishFlares(result, flares, profiles);
   finishSeats(result, seats, profiles);
   report(0.82);
   const guarded = safePositions(scan, result.mesh.position, profiles.pin, free, strength, (f) =>

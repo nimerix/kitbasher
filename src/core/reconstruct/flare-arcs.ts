@@ -58,6 +58,7 @@ function refit(
   pool: Support[],
   goal: Float64Array,
   seed?: Profiles['arcs'][number],
+  evidence?: { samples: WallSample[]; field: Field },
 ) {
   const { step: h } = scan;
   const circle = (group: Support[]) => fitCircle(group.flatMap((q) => at(goal, 3 * q.v)));
@@ -91,7 +92,27 @@ function refit(
     } else other = Math.max(other, gap);
   }
   const span = turn - largest;
-  if (other > 0.72 || span < (seed ? 2.4 : 1.22)) return;
+  if (span < (seed ? 2.4 : 1.22)) return;
+  // A shallow shoulder can lose its ridge trace for part of a turn.
+  // Cross a longer gap only if the original scan still bends outward
+  // near the predicted edge in every sector. Exclude the open side.
+  if (other > 0.72) {
+    if (!evidence || other > span * 0.52) return;
+    for (let j = 0; j < angles.length; j++) {
+      const end = angles[j + 1] ?? angles[0] + turn,
+        gap = end - angles[j];
+      if (end === start || gap <= 0.72) continue;
+      const sectors = new Uint8Array(Math.ceil(gap / 0.14));
+      for (const { x, y, v, r, z, nz } of evidence.samples) {
+        const t = (Math.atan2(y, x) - angles[j] + 2 * turn) % turn;
+        if (t >= gap || nz < 0.6 || evidence.field.k1[v] * h < 0.056) continue;
+        const point = atBearing(x, y);
+        if (Math.hypot(point.r - r, point.z - z) <= 2.4 * h)
+          sectors[Math.floor((t / gap) * sectors.length)] = 1;
+      }
+      if (sectors.includes(0)) return;
+    }
+  }
   // A complete trace already has ordered edges. Walking from the first to
   // the last sample of a loop would cut straight across its closing edge.
   const loop = seed?.loop && largest < 0.4 ? seed.path : undefined;
@@ -229,7 +250,7 @@ export function flareArcs(scan: Scan, seat: Seat, field: Field, profiles: Profil
   );
   const result = [inner];
   if (outer.length > 32) {
-    const second = refit(scan, axes, outer, goal);
+    const second = refit(scan, axes, outer, goal, undefined, { samples, field });
     if (second && second.fit.radius > inner.fit.radius + 3 * h) result.push(second);
   }
   return { arcs: result, samples, ring };
