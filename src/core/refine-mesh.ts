@@ -151,6 +151,20 @@ export function weldedCorner(mesh: RefineMesh, triangle: number, corner: 0 | 1 |
   return mesh.weldOf[mesh.corners[triangle * 3 + corner]];
 }
 
+export function triangleArea(mesh: RefineMesh, t: number) {
+  const p = mesh.position;
+  const a = weldedCorner(mesh, t, 0) * 3,
+    b = weldedCorner(mesh, t, 1) * 3,
+    c = weldedCorner(mesh, t, 2) * 3;
+  const ux = p[b] - p[a],
+    uy = p[b + 1] - p[a + 1],
+    uz = p[b + 2] - p[a + 2];
+  const vx = p[c] - p[a],
+    vy = p[c + 1] - p[a + 1],
+    vz = p[c + 2] - p[a + 2];
+  return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+}
+
 function trianglesAround(mesh: RefineMesh) {
   const { weldedCount, triangleCount, weldOf, corners } = mesh;
   const start = new Uint32Array(weldedCount + 1);
@@ -731,4 +745,47 @@ export function writeRefinedGeometry(
     result.setAttribute('color', color);
   }
   return finish();
+}
+
+/** The region's triangles split into edge-connected patches, ordered by smallest triangle. */
+export function patchesOf(mesh: RefineMesh, topology: RefineTopology, triangles: Uint32Array) {
+  const slot = new Int32Array(mesh.triangleCount).fill(-1);
+  const sorted = Uint32Array.from(triangles).sort();
+  let count = 0;
+  for (const t of sorted) if (slot[t] < 0) sorted[(slot[t] = count++)] = t;
+  const parent = Int32Array.from({ length: count }, (_, n) => n);
+  const root = (n: number): number => {
+    while (parent[n] !== n) n = parent[n] = parent[parent[n]];
+    return n;
+  };
+  const { triangleStart, trianglesOf } = topology;
+  const { corners, weldOf } = mesh;
+  for (let n = 0; n < count; n++) {
+    const t = sorted[n];
+    for (let k = 0; k < 3; k++) {
+      const a = weldOf[corners[t * 3 + k]],
+        b = weldOf[corners[t * 3 + ((k + 1) % 3)]];
+      for (let j = triangleStart[a]; j < triangleStart[a + 1]; j++) {
+        const u = trianglesOf[j];
+        const m = slot[u];
+        if (m < 0 || u === t) continue;
+        const shares =
+          weldOf[corners[u * 3]] === b ||
+          weldOf[corners[u * 3 + 1]] === b ||
+          weldOf[corners[u * 3 + 2]] === b;
+        if (!shares) continue;
+        const x = root(n),
+          y = root(m);
+        if (x !== y) parent[Math.max(x, y)] = Math.min(x, y);
+      }
+    }
+  }
+  const groups = new Map<number, number[]>();
+  for (let n = 0; n < count; n++) {
+    const r = root(n);
+    const list = groups.get(r);
+    if (list) list.push(sorted[n]);
+    else groups.set(r, [sorted[n]]);
+  }
+  return [...groups.values()].map((list) => Uint32Array.from(list));
 }

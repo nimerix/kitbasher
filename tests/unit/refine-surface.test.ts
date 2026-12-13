@@ -1,0 +1,184 @@
+import { describe, expect, it } from 'vitest';
+import { Matrix4 } from 'three';
+import { detectDefaults, detectFeatures } from '../../src/core/refine-detect';
+import { pickSurfaceJob } from '../../src/core/refine-job';
+import { cloneRefineMesh, foldedTriangles } from '../../src/core/refine-mesh';
+import { applyRegion, solveRegion } from '../../src/core/refine-region';
+import {
+  middleFace,
+  pickSurfaces,
+  SurfacePicker,
+  type SurfaceRequest,
+} from '../../src/core/refine-surface';
+import { modelOf } from '../helpers/refine';
+import { trianglesWhere } from '../helpers/refine-detect';
+import { heightField, softCylinder } from '../helpers/soft-edges';
+
+const clean = { step: 0.08, ripple: 0, noise: 0, indexed: true };
+const ridge = (x: number) => 0.085 * Math.exp(-((x / 0.092) ** 2));
+const plate = () => modelOf(heightField(2, (x) => ridge(x), clean));
+
+describe('surface picking', () => {
+  it('grows around a round wall but does not creep onto its end caps', () => {
+    const model = modelOf(softCylinder(1.4, 1.25, 0.18, { step: 0.08 }));
+    const center = trianglesWhere(model.mesh, (x, y) => x > 1.32 && Math.abs(y) < 0.2);
+    const seed = middleFace(model.mesh, center);
+    const match = new SurfacePicker(model).pick(seed, 'auto', 'standard')!;
+    expect(match.kind).toBe('cylinder');
+    expect(match.triangles).toContain(seed);
+    expect(match.area).toBeGreaterThan(17);
+    const caps = new Set(trianglesWhere(model.mesh, (_, y) => Math.abs(y) > 1.21));
+    expect(match.triangles.some((t) => caps.has(t))).toBe(false);
+    expect(match.triangles.every((t, i) => !i || t > match.triangles[i - 1])).toBe(true);
+  });
+
+  it.each([-1, 1])(
+    'picks a rounded feature of either orientation on a mirrored part (%i)',
+    (side) => {
+      const r = 0.9;
+      const shape = heightField(
+        1.4,
+        (x, z) => side * Math.sqrt(Math.max(0, r * r - x * x - z * z)),
+        { ...clean, indexed: false, ripple: 0.008, noise: 0.003 },
+      );
+      const model = modelOf(shape, new Matrix4().makeScale(-1, 1, 1));
+      const seed = middleFace(
+        model.mesh,
+        trianglesWhere(model.mesh, (x, _, z) => Math.hypot(x, z) < 0.22),
+      );
+      const match = new SurfacePicker(model).pick(seed, 'sphere', 'wide')!;
+      const onFeature = new Set(match.triangles);
+      const interior = trianglesWhere(
+        model.mesh,
+        (x, _, z) => Math.hypot(x, z) < r - 2 * clean.step,
+      );
+      const beyond = trianglesWhere(model.mesh, (x, _, z) => Math.hypot(x, z) > r);
+      expect(interior.length).toBeGreaterThan(300);
+      expect(interior.every((t) => onFeature.has(t))).toBe(true);
+      expect(beyond.some((t) => onFeature.has(t))).toBe(false);
+      expect(match.triangles).toContain(seed);
+    },
+  );
+
+  it('uses a shared edge, not a touching corner or a nearby disconnected skin', () => {
+    const model = modelOf(heightField(2, () => 0, clean));
+    const scope = new Uint8Array(model.mesh.triangleCount);
+    const selected = trianglesWhere(
+      model.mesh,
+      (x, _, z) => x < -0.5 || x > 0.5 || Math.abs(z) < 0.25,
+    );
+    for (const t of selected) scope[t] = 1;
+    const strip = trianglesWhere(model.mesh, (x) => Math.abs(x) < 0.4);
+    for (const t of strip) scope[t] = 0;
+    const seed = middleFace(
+      model.mesh,
+      trianglesWhere(model.mesh, (x) => x < -1),
+    );
+    const picker = new SurfacePicker(model, undefined, scope);
+    const hit = picker.pick(seed, 'plane', 'aggressive')!;
+    expect(hit.area).toBeGreaterThan(5);
+    const other = new Set(trianglesWhere(model.mesh, (x) => x > 0));
+    expect(hit.triangles.every((t) => scope[t] && !other.has(t))).toBe(true);
+    for (const bad of [-1, 0.5, Infinity, model.mesh.triangleCount, strip[0]])
+      expect(picker.pick(bad, 'auto', 'wide')).toBeNull();
+  });
+
+  it('fits through a painted ridge and preserves an identical ridge elsewhere', () => {
+    const model = modelOf(heightField(2, (x) => ridge(x) + ridge(x - 1.4), clean));
+    const { mesh, topology, noise } = model;
+    const pick = trianglesWhere(mesh, (x, _, z) => Math.abs(x) < 0.27 && Math.abs(z) < 1.6);
+    const [region] = pickSurfaces(model, { pick, kind: 'plane', reach: 'standard' });
+    expect(region.seams?.length).toBeGreaterThan(100);
+    expect(region.keepDetail).toBe(true);
+    const solve = solveRegion(mesh, topology, region, noise)!;
+    const out = cloneRefineMesh(mesh, false);
+    const moved = applyRegion(out, solve);
+    let peak = 0,
+      remaining = 0,
+      far = 0;
+    for (let v = 0; v < mesh.weldedCount; v++) {
+      const j = 3 * v,
+        x = mesh.position[j],
+        y = mesh.position[j + 1],
+        z = mesh.position[j + 2];
+      if (Math.abs(z) < 1.1 && Math.abs(x) < 0.1) {
+        peak = Math.max(peak, y);
+        remaining = Math.max(remaining, Math.abs(out.position[j + 1]));
+      }
+      if (x > 1.1) far = Math.max(far, Math.abs(y - out.position[j + 1]));
+    }
+    expect(peak).toBeGreaterThan(0.07);
+    expect(remaining).toBeLessThan(0.01);
+    expect(far).toBe(0);
+    expect(foldedTriangles(out, topology, mesh.position, moved)).toHaveLength(0);
+  });
+
+  it('limits a correction to the stroke and its falloff, or extends it across the fit', () => {
+    const model = modelOf(
+      heightField(2, (x, z) => 0.007 * Math.cos(5 * x) * Math.sin(3 * z), clean),
+    );
+    const { mesh, topology, noise } = model;
+    const pick = trianglesWhere(mesh, (x, _, z) => Math.hypot(x, z) < 0.25);
+    const [input] = pickSurfaces(model, { pick, kind: 'plane', reach: 'wide' });
+    const change = (nearSeams: boolean) => {
+      const solve = solveRegion(mesh, topology, { ...input, nearSeams, blend: 0.4 }, noise)!;
+      const out = cloneRefineMesh(mesh, false);
+      const moved = applyRegion(out, solve);
+      expect(moved.length).toBeGreaterThan(40);
+      return Math.max(
+        ...moved.map((v) =>
+          Math.round(100 * Math.hypot(mesh.position[3 * v], mesh.position[3 * v + 2])),
+        ),
+      );
+    };
+    expect(input.nearSeams).toBe(true);
+    expect(change(true)).toBeLessThan(70);
+    expect(change(false)).toBeGreaterThan(140);
+  });
+
+  it('increases automatic reach without changing the default or leaving the painted scope', () => {
+    const model = plate(),
+      { mesh, topology, noise } = model;
+    const triangles = trianglesWhere(mesh, (_x, _y, z) => z < 1);
+    const scope = new Set(triangles);
+    const options = { ...detectDefaults, kind: 'region' as const, triangles, minLength: 0.65 };
+    const standard = detectFeatures(mesh, topology, noise, options);
+    expect(detectFeatures(mesh, topology, noise, { ...options, surfaceFit: undefined })).toEqual(
+      standard,
+    );
+    const strong = detectFeatures(mesh, topology, noise, { ...options, surfaceFit: 'aggressive' });
+    const largest = (items: typeof strong) =>
+      Math.max(0, ...items.map((r) => (r.type === 'region' ? r.input.triangles.length : 0)));
+    expect(largest(strong)).toBeGreaterThan(largest(standard) * 1.5);
+    const seen = new Set<number>();
+    for (const r of strong) {
+      if (r.type !== 'region') throw new Error('unexpected edge');
+      for (const t of r.input.triangles) {
+        if (!scope.has(t) || seen.has(t)) throw new Error('outside scope or duplicate face');
+        seen.add(t);
+      }
+    }
+  });
+
+  it('keeps the source and brush buffers live across transfers and cancellation', async () => {
+    const model = plate(),
+      saved = model.mesh.position.slice();
+    const pick = trianglesWhere(model.mesh, (x) => Math.abs(x) < 0.25);
+    const request: SurfaceRequest = { pick, kind: 'plane', reach: 'aggressive' };
+    const controller = new AbortController(),
+      progress: number[] = [];
+    const result = await pickSurfaceJob(model, request, controller.signal, (f) => progress.push(f));
+    expect(result).toHaveLength(1);
+    expect(result[0]).toMatchObject({
+      type: 'region',
+      input: { treatment: 'flatten', nearSeams: true },
+    });
+    expect(progress.at(-1)).toBe(1);
+    expect(pick.length).toBeGreaterThan(0);
+    expect(model.mesh.position).toEqual(saved);
+    controller.abort();
+    await expect(pickSurfaceJob(model, request, controller.signal, () => {})).rejects.toMatchObject(
+      { name: 'AbortError' },
+    );
+  });
+});

@@ -100,6 +100,7 @@ import {
   cloneRefineMesh,
   foldedTriangles,
   moveVertex,
+  triangleArea,
   trimRefineMesh,
   writeRefinedGeometry,
 } from './refine-mesh';
@@ -4589,7 +4590,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const refine = readyRefine();
     if (!refine || refine.detect.running || refine.clean.running) return;
     const model = refine.model!;
-    const { where, kind, sensitivity, minLength } = refine.detect;
+    const { where, kind, sensitivity, minLength, surfaceFit } = refine.detect;
     const controller = new AbortController();
     refineJobs.add(controller);
     refineDetect = controller;
@@ -4610,6 +4611,7 @@ export const useEditor = create<EditorState>((set, get) => ({
           kind,
           sensitivity,
           minLength,
+          surfaceFit,
         },
         controller.signal,
         (progress) => updateTask(taskId, { progress }),
@@ -6329,7 +6331,14 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
   },
   brush: { kind: 'smooth', strength: 0.5 },
   // detectDefaults, written out so the store does not load detection before a session needs it.
-  detect: { where: 'part', kind: 'both', sensitivity: 0.5, minLength: 1.5, running: false },
+  detect: {
+    where: 'part',
+    kind: 'both',
+    sensitivity: 0.5,
+    minLength: 1.5,
+    surfaceFit: 'standard',
+    running: false,
+  },
   clean: { where: 'part', ...cleanDefaults, running: false },
   folds: noFolds,
   skipped: noFolds,
@@ -7293,17 +7302,6 @@ function drawnSamples(input: EdgeInput): Vec3[] {
     samples.push([0, 1, 2].map((j) => a[j] + t * (b[j] - a[j])) as Vec3);
   }
   return samples;
-}
-
-/** Area of triangle `t` of `mesh`. */
-function triangleArea(mesh: RefineMesh, t: number) {
-  const { position, weldOf, corners } = mesh;
-  const [a, b, c] = [0, 1, 2].map((k) => weldOf[corners[t * 3 + k]] * 3);
-  const u = [0, 1, 2].map((k) => position[b + k] - position[a + k]),
-    w = [0, 1, 2].map((k) => position[c + k] - position[a + k]);
-  return (
-    Math.hypot(u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]) / 2
-  );
 }
 
 /** Distance from `p` to the polyline of `curve`, its closing span included when closed. */
