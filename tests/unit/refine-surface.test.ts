@@ -1,7 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { Matrix4 } from 'three';
 import { detectDefaults, detectFeatures } from '../../src/core/refine-detect';
-import { pickSurfaceJob } from '../../src/core/refine-job';
+import { pickSurfaceJob, releaseIdlePicker } from '../../src/core/refine-job';
 import { cloneRefineMesh, foldedTriangles } from '../../src/core/refine-mesh';
 import { applyRegion, solveRegion } from '../../src/core/refine-region';
 import {
@@ -219,5 +219,52 @@ describe('surface picking', () => {
     await expect(pickSurfaceJob(model, request, controller.signal, () => {})).rejects.toMatchObject(
       { name: 'AbortError' },
     );
+  });
+
+  it('reuses a successful worker with fresh data and releases it on cancellation or idle', async () => {
+    const model = plate();
+    const workers: PickerWorker[] = [];
+    class PickerWorker {
+      onmessage: ((event: { data: unknown }) => void) | null = null;
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() {
+        workers.push(this);
+      }
+      reply() {
+        this.onmessage!({ data: { result: [] } });
+      }
+    }
+    const pick = (controller = new AbortController()) =>
+      pickSurfaceJob(model, { pick: 1, kind: 'auto', reach: 'wide' }, controller.signal, () => {});
+    vi.useFakeTimers();
+    vi.stubGlobal('Worker', PickerWorker);
+    try {
+      const first = pick();
+      const [worker] = workers;
+      worker.reply();
+      await first;
+      expect(worker.onmessage).toBeNull();
+      const controller = new AbortController();
+      const next = pick(controller);
+      expect(workers).toHaveLength(1);
+      const [a, b] = worker.postMessage.mock.calls;
+      expect(b[0].model.mesh.position).not.toBe(a[0].model.mesh.position);
+      expect(b[0].model.mesh.position).not.toBe(model.mesh.position);
+      vi.advanceTimersByTime(60_000);
+      expect(worker.terminate).not.toHaveBeenCalled();
+      controller.abort();
+      await expect(next).rejects.toMatchObject({ name: 'AbortError' });
+      expect(worker.terminate).toHaveBeenCalledOnce();
+      const last = pick();
+      workers[1].reply();
+      await last;
+      vi.advanceTimersByTime(15_000);
+      expect(workers[1].terminate).toHaveBeenCalledOnce();
+    } finally {
+      releaseIdlePicker();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
   });
 });

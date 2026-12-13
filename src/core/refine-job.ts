@@ -15,6 +15,29 @@ import {
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
 
+// Repeat picks can spend as long starting the worker as growing the surface. Reuse
+// just the code for a short time. Each request still gets a fresh model snapshot.
+let idlePicker: { worker: Worker; timer: ReturnType<typeof setTimeout> } | undefined;
+
+function takePicker() {
+  if (!idlePicker) return;
+  const { worker, timer } = idlePicker;
+  idlePicker = undefined;
+  clearTimeout(timer);
+  return worker;
+}
+
+export function releaseIdlePicker() {
+  takePicker()?.terminate();
+}
+if (typeof window !== 'undefined') window.addEventListener('pagehide', releaseIdlePicker);
+
+function keepPicker(worker: Worker) {
+  releaseIdlePicker();
+  worker.onmessage = worker.onerror = worker.onmessageerror = null;
+  idlePicker = { worker, timer: setTimeout(releaseIdlePicker, 15_000) };
+}
+
 /** Builds in a worker when available, in-thread otherwise. Transfers the input arrays. */
 export function buildRefineModelJob(
   input: RefineModelInput,
@@ -102,19 +125,23 @@ function run<T>(
       if (settled) return;
       settled = true;
       signal.removeEventListener('abort', cancel);
-      worker?.terminate();
-      if (error) reject(error);
-      else
-        try {
-          resolve(unpack(result));
-        } catch (unreadable) {
-          reject(unreadable);
-        }
+      try {
+        if (error) throw error;
+        const value = unpack(result);
+        if (worker && request.type === 'surface') keepPicker(worker);
+        else worker?.terminate();
+        resolve(value);
+      } catch (failure) {
+        worker?.terminate();
+        reject(failure);
+      }
     };
     const cancel = () => finish(cancelled());
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      worker = new Worker(new URL('./refine.worker.ts', import.meta.url), { type: 'module' });
+      worker =
+        (request.type === 'surface' ? takePicker() : undefined) ??
+        new Worker(new URL('./refine.worker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.type === 'progress') {
           if (settled) return;

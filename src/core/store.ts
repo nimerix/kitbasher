@@ -7006,6 +7006,7 @@ function discardRefineStroke() {
 
 /** Lets go of everything the store keeps for a session outside it, when the session ends. */
 function releaseRefineState() {
+  refineCode?.job.releaseIdlePicker();
   refineStroke = null;
   refineDrag = null;
   refineDetect = null;
