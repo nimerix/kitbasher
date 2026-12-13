@@ -6,11 +6,11 @@ import { cleanSurface } from '../../src/core/refine-clean';
 import { weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
 import { modelOf } from '../helpers/refine';
 
-function foldedPatch(extra?: PlaneGeometry) {
+function foldedPatch(extra?: PlaneGeometry, secondX = 0.2) {
   const geometry = new PlaneGeometry(12, 12, 12, 12);
   const position = geometry.getAttribute('position');
   position.setXYZ(84, 1.8, 0.1, 0.4);
-  position.setXYZ(85, 0.2, 0.1, 0.45);
+  position.setXYZ(85, secondX, 0.1, 0.45);
   return modelOf(extra ? mergeGeometries([geometry, extra]) : geometry);
 }
 
@@ -68,6 +68,19 @@ describe('local scan folds', () => {
     const { mesh, topology, step, noise } = foldedPatch(sheet);
     expect(crossings(mesh).length).toBeGreaterThan(5);
     expect(cleanSurface(mesh, topology, noise, step, settings).moved).toHaveLength(0);
+  });
+  it('finishes a deeper fold within the same total displacement limit', () => {
+    const { mesh, topology, step, noise } = foldedPatch(undefined, -0.5);
+    const result = cleanSurface(mesh, topology, noise, step, settings);
+    const position = mesh.position.slice();
+    expect(result.repaired).toBeGreaterThan(0);
+    result.moved.forEach((v, i) => {
+      const j = v * 3;
+      position.set(result.position.subarray(i * 3, i * 3 + 3), j);
+      const delta = [0, 1, 2].map((k) => position[j + k] - mesh.position[j + k]);
+      expect(Math.hypot(...delta)).toBeLessThanOrEqual(1.5 * step);
+    });
+    expect(crossings({ ...mesh, position })).toHaveLength(0);
   });
   it('respects the paint boundary and protected creases', () => {
     const { mesh, topology, step, noise } = foldedPatch();

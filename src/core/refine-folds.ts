@@ -115,8 +115,8 @@ export function repairScanFolds(
       });
   }
 
-  // Try a single damped neighbour average on just the crossed vertices. An entire
-  // connected patch must pass validation before any of its changes can stick.
+  // Relax just the crossed vertices. An entire connected patch must pass
+  // validation before any of its changes can stick.
   let repaired = 0;
   const seen = new Set<number>();
   for (const start of pairs.keys()) {
@@ -142,33 +142,40 @@ export function repairScanFolds(
     if ([...move].some((v) => mesh.crease[v] || around(v).length !== adjacent(v).length)) continue;
     const original = new Map<number, Vector3>();
     const changes = new Map<number, Vector3>();
-    for (const v of move) {
-      const here = new Vector3().fromArray(p, 3 * v);
-      original.set(v, here);
-      const mean = new Vector3(),
-        point = new Vector3();
-      for (const u of adjacent(v)) mean.add(point.fromArray(p, 3 * u));
-      mean.multiplyScalar(1 / adjacent(v).length);
-      changes.set(v, here.clone().lerp(mean, 0.6));
-    }
-    if ([...changes].some(([v, next]) => next.distanceTo(original.get(v)!) > maxMove)) continue;
+    for (const v of move) original.set(v, new Vector3().fromArray(p, 3 * v));
     let before = 0;
     for (const t of affected) before += read(t).getArea();
-    for (const [v, next] of changes) next.toArray(p, 3 * v);
-    let after = 0;
-    let valid = true;
-    for (const t of affected) {
-      const { a, b, c } = read(t);
-      const area = face.getArea();
-      const sum = a.distanceToSquared(b) + b.distanceToSquared(c) + c.distanceToSquared(a);
-      // Reject collapsed and sliver triangles as well as any remaining or new crossing.
-      if (4 * Math.sqrt(3) * area <= 0.035 * sum || collisions(t)) {
-        valid = false;
+    // A deep fold can still overlap after one step. Continue only until the
+    // first valid result, bounding total travel from the original positions
+    // so the spatial query still encloses every moved triangle.
+    const point = new Vector3();
+    let valid = false;
+    for (let pass = 0; pass < 6; pass++) {
+      for (const v of move) {
+        const mean = new Vector3();
+        for (const u of adjacent(v)) mean.add(point.fromArray(p, 3 * u));
+        mean.multiplyScalar(1 / adjacent(v).length);
+        changes.set(v, new Vector3().fromArray(p, 3 * v).lerp(mean, pass ? 0.4 : 0.6));
+      }
+      if ([...changes].some(([v, next]) => next.distanceTo(original.get(v)!) > maxMove)) break;
+      for (const [v, next] of changes) next.toArray(p, 3 * v);
+      let after = 0;
+      for (const t of affected) {
+        const { a, b, c } = read(t);
+        const area = face.getArea();
+        const sum = a.distanceToSquared(b) + b.distanceToSquared(c) + c.distanceToSquared(a);
+        if (4 * Math.sqrt(3) * area <= 0.035 * sum || collisions(t)) {
+          after = Infinity;
+          break;
+        }
+        after += area;
+      }
+      if (after < before) {
+        valid = true;
         break;
       }
-      after += area;
     }
-    if (!valid || after >= before) {
+    if (!valid) {
       for (const [v, old] of original) old.toArray(p, 3 * v);
       continue;
     }
