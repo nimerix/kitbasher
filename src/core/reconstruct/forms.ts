@@ -1,5 +1,9 @@
 import { fitShape, shapeDistance, shapeNormal, type Shape } from '../refine-fit';
+import { principalAxes } from '../refine-polyline';
+import { height, solveFit } from './quadratic';
 import {
+  along,
+  at,
   clamp,
   dist2,
   dot,
@@ -42,6 +46,41 @@ function estimate(
   }
   const shape = fitShape(points, normals, kind, noise)?.shape;
   return shape?.kind === kind ? shape : null;
+}
+
+/** A shallow doubly curved panel can be very close to a sphere or a
+ * cylinder while bending differently along its two axes. Reject the
+ * primitive if most of the mismatch follows a broad, systematic bend. */
+function systematicBend(p: Float64Array, vertices: number[], shape: Round, h: number) {
+  const points: number[] = [];
+  const n = Math.min(vertices.length, 420);
+  for (let j = 0; j < n; j++)
+    points.push(...at(p, 3 * vertices[Math.floor((j * vertices.length) / n)]));
+  const {
+    mean,
+    vectors: [a, b],
+  } = principalAxes(points);
+  const rows = [],
+    z = [];
+  for (let j = 0; j < points.length; j += 3) {
+    const x = along(points, j, mean, 0, a, 0) / h,
+      y = along(points, j, mean, 0, b, 0) / h;
+    rows.push([1, x, y, x * x, x * y, y * y]);
+    z.push(shapeDistance(shape, ...at(points, j)) / h);
+  }
+  const c = solveFit(
+    rows,
+    z,
+    z.map(() => 1),
+  );
+  if (!c) return false;
+  let trend = 0,
+    error = 0;
+  for (let i = 0; i < n; i++) {
+    trend += height(c, rows[i][1], rows[i][2]) ** 2;
+    error += z[i] * z[i];
+  }
+  return trend > n * 0.23 ** 2 && trend > 0.68 * error;
 }
 
 /** Start well inside a smooth region. Grow through modest scan steps, refitting from
@@ -151,6 +190,7 @@ function findForms(scan: Scan, { ns, k1 }: Field, report: (f: number) => void) {
       const alignment = norm(x, y, z) / total,
         support = total / vertices.length;
       if (total < 120 || support < 0.46 || alignment > 0.98) continue;
+      if (alignment > 0.9 && systematicBend(p, vertices, shape, h)) continue;
       for (const v of strong) covered[v] = 1;
       candidates.push({
         shape,
