@@ -3968,8 +3968,11 @@ export const useEditor = create<EditorState>((set, get) => ({
       selected.delete(f.id);
       return false;
     });
-    if (features.length !== refine.features.length)
+    if (features.length !== refine.features.length) {
+      const fragments = seamFragments.get(refine.model!)?.get(refine.selected);
+      if (fragments) features.push(...fragments);
       commitRefine({ features, selected: [...selected], seams: [...seams].sort((a, b) => a - b) });
+    }
   },
   fitRefineSurface: (triangle) => fitSurface(triangle),
   cancelRefineSurface: () => refineSurface?.abort(),
@@ -6777,6 +6780,11 @@ let refineDetect: AbortController | null = null;
 let refineSurface: AbortController | null = null;
 export const surfaceFitTitle = 'Fitting scan surfaces';
 
+// Edit marks returns the coloured patches that the preview covered. A new
+// detection replaces the selection, and an accepted edit replaces the model.
+// Neither should bring back an old map, and neither is kept alive by this cache.
+const seamFragments = new WeakMap<RefineModel, WeakMap<string[], RefineFeature[]>>();
+
 /** Fit on a snapshot. The colour mask and the corresponding preview enter history together. */
 async function fitSurface(triangle?: number) {
   const state = useEditor.getState(),
@@ -6877,6 +6885,7 @@ async function fitSurface(triangle?: number) {
   });
   // Supersede the machine-generated fragments under a fit. Never silently delete an
   // edited proposal, accepted work or another hand-painted region.
+  const displaced: RefineFeature[] = [];
   const kept = current.features.filter((f) => {
     if (f.state !== 'pending' || f.feature.type !== 'region' || f.edited) return true;
     const old = f.feature.input;
@@ -6900,12 +6909,25 @@ async function fitSurface(triangle?: number) {
       }
       return true;
     }
-    return insideShare(old.triangles, covered, model.mesh) <= repeatedRegionShare;
+    if (insideShare(old.triangles, covered, model.mesh) <= repeatedRegionShare) return true;
+    if (f.origin === 'detected') displaced.push(f);
+    return false;
   });
   const remaining = matched.size ? seams.filter((t) => !matched.has(t)) : seams;
+  const selected = picked.map((f) => f.id);
+  if (triangle === undefined) {
+    const maps = seamFragments.get(model) ?? new WeakMap<string[], RefineFeature[]>();
+    const previous = maps.get(current.selected);
+    // A second stroke can replace the first fit with a combined one.
+    if (previous && !kept.some((f) => current.selected.includes(f.id))) displaced.push(...previous);
+    if (displaced.length) {
+      maps.set(selected, displaced);
+      seamFragments.set(model, maps);
+    }
+  }
   commitRefine({
     features: [...kept, ...picked],
-    selected: picked.map((f) => f.id),
+    selected,
     seams: remaining,
     drawing: false,
   });

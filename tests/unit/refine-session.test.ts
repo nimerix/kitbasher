@@ -945,6 +945,31 @@ describe('picking and editing scan surfaces', () => {
     expect(toast()).toContain('remove all the seam marks');
   });
 
+  it('restores the covered surface colors when editing marks, until the next detection', async () => {
+    await start();
+    editor().setRefineSurface({ tool: 'seams', kind: 'plane' });
+    editor().setRefineDetect({ kind: 'region', minLength: 0.5 });
+    await editor().detectRefine('surface-map');
+    const originals = session().features.filter((f) => f.feature.type === 'region');
+    expect(originals.length).toBeGreaterThan(1);
+    editor().setRefineBrushRadius(0.32);
+    paint(ridge);
+    await editor().fitRefineSurface();
+    const hidden = originals.filter((f) => !session().features.includes(f));
+    expect(hidden.length).toBeGreaterThan(1);
+    paint([[0, 0.085, 1.6]]);
+    await editor().fitRefineSurface();
+    editor().setRefineRegion({ strength: 0.8 });
+    editor().editRefineSeams();
+    expect(new Set(session().features)).toEqual(new Set(originals));
+    editor().undoRefine();
+    expect(session().features.some((f) => hidden.includes(f))).toBe(false);
+    await editor().detectRefine('surface-map');
+    editor().editRefineSeams();
+    expect(session().seams.length).toBeGreaterThan(0);
+    expect(session().features.some((f) => hidden.includes(f))).toBe(false);
+  });
+
   it('maps the surface from Region without consuming paint, marks, or detected edges', async () => {
     setup([boxPart()], ['box']);
     await ready();
