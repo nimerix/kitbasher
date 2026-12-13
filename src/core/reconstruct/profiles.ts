@@ -443,6 +443,17 @@ export function fitProfiles(
       continue;
     const closed = segment[0] === segment.at(-1);
     const path = shortcuts(scan, closed ? segment.slice(0, -1) : segment, closed);
+    // A small dome can produce a short ridge through its crown merely
+    // because one sampled direction bends slightly more than the other.
+    // Intersecting flanks there would turn the dome into a blade.
+    if (!closed && path.length < 22) {
+      const rounded = path.filter((v) => {
+        const a = field.k1[v],
+          b = field.k2[v];
+        return a * b > 0 && Math.abs(b) > 0.5 * Math.abs(a) && Math.abs(b) * scan.step > 0.075;
+      });
+      if (rounded.length > 0.3 * path.length) continue;
+    }
     if (path.length >= 6) fitPath(scan, path, closed, marks, profiles);
   }
   return profiles;

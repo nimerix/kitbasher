@@ -3,6 +3,7 @@ import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import { fair, keepDetail } from './fair';
 import { fitForms, restoreForms } from './forms';
 import { safePositions } from './guard';
+import { fitJunctions } from './junctions';
 import { fitProfiles } from './profiles';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
@@ -68,18 +69,17 @@ export function reconstruct(
   report(0.61);
   const rims = settings.bridge ? fitRims(fitted, field, profiles) : [];
   const seats = fitSeats(scan, original, forms, profiles);
-  report(0.64);
-  const result = fair(fitted, profiles, (f) => report(0.64 + 0.14 * f));
+  const sockets = seats.map((s) => s.rings[s.rings.length - 1].inside);
+  report(0.63);
+  const finishPanels = fitJunctions(fitted, field, forms, profiles, [
+    ...rims.flatMap((rim) => [...rim.boundary, ...rim.face.keys()]),
+    ...sockets.flatMap((inside) => [...inside]),
+  ]);
+  report(0.66);
+  const result = fair(fitted, profiles, (f) => report(0.66 + 0.12 * f));
   restoreForms(result, forms);
-  keepDetail(
-    scan,
-    result,
-    field,
-    profiles,
-    forms,
-    seats.map((s) => s.rings[s.rings.length - 1].inside),
-    clamp(settings.detail),
-  );
+  keepDetail(scan, result, field, profiles, forms, sockets, clamp(settings.detail));
+  finishPanels?.(result);
   finishRims(result, profiles, rims);
   finishSeats(result, seats, profiles);
   report(0.82);
