@@ -5,6 +5,64 @@ its outline or **Seams** to mark a ridge that divides the surface. **Detect** of
 Standard, Wider and Aggressive fits. The [surface picker](../src/core/refine-surface.ts)
 uses the scan's measured noise when ranking candidates at every setting.
 
+## Reconstructing a scanned part
+
+In **Refine → Clean → Reconstruct**, start with **Whole part** and choose
+**Reconstruct surface**. Look straight down the axis of a socket to check its
+outline, then orbit low enough to see the ledge and side walls. Use **Hold for
+original** to compare from the same camera. **Fit colors** shows recognized
+shapes in the current result. Other areas may still have been smoothed.
+
+To fit a seam more strongly than the rest, switch to **Painted area**, paint
+across the seam and set **Fit strength** higher than **Outside paint**. Leave
+the latter at zero for a strictly local change. Reverse the strengths to
+protect a painted detail. **Update reconstruction** uses the same input mesh
+with the latest paint while that input is available in the session. **Apply**
+commits the current geometry. The overlay is temporary.
+
+### How the fit works
+
+The [reconstruction worker routine](../src/core/reconstruct/index.ts) uses
+the part's median edge length to set sampling distances. It gathers evidence
+on connected triangles across the full part, even for a painted repair.
+
+- [Fit spheres and cylinders](../src/core/reconstruct/forms.ts) and check
+  position, orientation and systematic changes in curvature. A short patch
+  of a compound curve can look circular in one section.
+- Trace [ridges](../src/core/reconstruct/ridges.ts), intersect the flanks of
+  softened edges and [fit profiles](../src/core/reconstruct/profiles.ts).
+  Recover both boundaries of a [rim](../src/core/reconstruct/rims.ts), a
+  [socket and ledge](../src/core/reconstruct/seats.ts) or a
+  [flared wall](../src/core/reconstruct/flares.ts) together. The two ends
+  of a flare can be tilted relative to each other.
+- With **Bridge seams**, follow interrupted profiles where a measured bend
+  continues. For an [offset seam](../src/core/reconstruct/seams.ts), compare
+  the slopes and heights on both sides before removing the step. A deliberate
+  groove can have a similar outline. Check the result with bridging off if
+  a groove disappears.
+- [Smooth between the fitted edges](../src/core/reconstruct/fair.ts) and
+  retain supported relief and repeating ribs according to **Fine detail**.
+  [Limit displacement](../src/core/reconstruct/guard.ts) after blending the
+  selected strengths. Reduce movement near thin or crossed triangles.
+
+The fit changes vertex coordinates while keeping triangle identities. It does
+not fill holes, remove detached shells or determine dimensions that the scan
+lost. **Repair folds** separately allows a local correction where a triangle
+already folds back over its neighbors. Check mating clearances before printing.
+
+### Checking the result
+
+[Reconstruction tests](../tests/unit/refine-reconstruct.test.ts) compare the
+actual vertices and triangle normals with known shapes. They include a
+[tilted socket](../tests/helpers/soft-socket.ts) with a fillet and a scan
+step, a broken arc, relief, saddle surfaces and a rounded rib. For a real
+scan, compare identical sections of the raw and exported meshes. Fit a circle
+to each section perpendicular to the feature's axis and measure variation
+in the radii. This measures roundness. Only a known reference can establish
+dimensional accuracy.
+
+## Original feasibility study
+
 The results below are from the original feasibility study against Kitbasher `a7c9791`.
 The probes used Kitbasher's geometry code and the meshoptimizer binding already in the repo.
 [ScanRuler 0.15.0][scan] supplied ideas. No ScanRuler code or scan files are included.

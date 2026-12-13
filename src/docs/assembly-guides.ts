@@ -521,7 +521,7 @@ export const assemblyGuides: DocArticle[] = [
     id: 'refine',
     title: 'Refine edges and surfaces on a scan',
     description:
-      'Pick a surface, brush out scan seams, rebuild softened edges or clean up the whole part.',
+      'Recover smooth curves and defined rims, brush out scan seams or clean up the whole part.',
     group: 'Build & assemble',
     icon: 'zap',
     intro:
@@ -537,7 +537,7 @@ export const assemblyGuides: DocArticle[] = [
         steps: [
           'Select one visible, unlocked part and press E, or choose Refine (the sparkles button) in the toolbar.',
           'Wait while the panel shows Preparing the surface…',
-          'Choose Clean. Keep the default settings for rounded details or choose Hard surface for panels and rims. Leave Size on Automatic and choose Clean surface. Zoom in on a rim and the face beside it. Hold for original shows the surface at the start of this session. Release to inspect the result at the same angle.',
+          'Choose Clean. For a wavy curve or softened rim, choose Reconstruct and then Reconstruct surface. For lighter cleanup, choose Filters and then Clean surface. Zoom in on a rim and the face beside it. Hold for original shows the surface at the start of this session. Release to inspect the result at the same angle.',
           'If a recess needs a crisper edge, use Edge with Fit to scan, or trace it with the Crease brush. To reduce ripples on a curved panel, paint just that panel in Region and use Smooth with Keep detail. Use Flatten only on a face that should be planar.',
           'Use Detect to find more edges or surfaces in a painted area. Preview and accept the proposals you want. Check thin rims and gaps from several angles, then choose Apply before exporting.',
         ],
@@ -770,13 +770,53 @@ export const assemblyGuides: DocArticle[] = [
         },
       },
       {
+        id: 'reconstruct',
+        title: 'Reconstruct curves and rims',
+        paragraphs: [
+          'Use Reconstruct when a circular socket looks uneven, a raised edge wanders or a scan seam interrupts a curve. Start with the full-resolution mesh. The fit uses the surrounding surface to estimate the missing shape.',
+        ],
+        image: referenceImages.reconstruct,
+        steps: [
+          'Select the part and press E. Choose Clean → Reconstruct, leave Whole part selected and choose Reconstruct surface. You can cancel while it runs.',
+          'Turn on Fit colors to see the shapes it found. The key lists the colors on this preview. Uncolored areas can still be smoothed. Turn the colors off to judge the edges in the light.',
+          'Orbit to look across the rim, then look straight into the opening. Use Hold for original to check both views against the start of the session.',
+          'For a local repair, choose Painted area and brush across the seam and a little of the surface on both sides. Hold Alt to erase. Set Fit strength for the painted area. Keep Outside paint at zero to leave the rest untouched, or raise it for a lighter pass elsewhere.',
+          'Choose Update reconstruction to repeat the fit from the same input with your new settings and paint. Undo steps back through the fit and brush strokes. Apply keeps the surface on the part. The colors stay out of the export.',
+        ],
+        table: {
+          headers: ['Setting', 'When to adjust it'],
+          rows: [
+            [
+              'Fit strength',
+              'At 100% the fit can move all the way to the estimated surface. Lower it to keep more of the scan. Set it to zero with Outside paint above zero to protect a painted detail.',
+            ],
+            [
+              'Fine detail',
+              'Keep this high for shallow engraving, ribs and rounded relief. Lower it if the scan texture still shows through.',
+            ],
+            [
+              'Bridge seams',
+              'Continue matching profiles through interruptions and fit transitions between rims. Turn it off if a break is intentional.',
+            ],
+            [
+              'Repair folds',
+              'Try this for tiny folded triangles or local crossings. Inspect thin walls afterward. It leaves separate pieces and open gaps alone.',
+            ],
+          ],
+        },
+        note: {
+          title: 'Check the fit',
+          text: 'A scan can lose the original dimensions. Measure mating features before printing. If one seam still divides a surface, choose Region → Seams to mark it directly.',
+        },
+      },
+      {
         id: 'clean',
         title: 'Clean and sharpen a scan',
         paragraphs: [
           'Clean reduces noise on broad faces and tightens rounded transitions by fitting the surface on both sides. Start on the full-resolution scan so small grooves and raised details still have enough triangles to work with.',
         ],
         steps: [
-          'In Clean mode, choose Whole part or Painted area under Area. For Painted area, paint where to clean.',
+          'In Clean mode, choose Filters. Choose Whole part or Painted area under Area. For Painted area, paint where to clean.',
           'For curved or textured parts, start with Smooth at 50% and Sharpen at 70%. For panels and recessed rims, choose Hard surface. It sets Smooth to 60%, Sharpen to 90% and Polish to 100%, turns on Repair folds and leaves Depth and Square at zero. Both use Automatic size, based on the spacing of the scan.',
           'Choose Clean surface. Progress shows in the panel, and the Cancel button below it stops the clean.',
           'Hold for original compares against the start of this session. Check the width of recessed lines, the smoothness of broad faces and the outline of the part. You can hold Space or Enter with the button focused.',

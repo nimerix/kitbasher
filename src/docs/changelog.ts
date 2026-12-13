@@ -20,6 +20,22 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-13',
+    title: 'Reconstruct curves and rims on scans',
+    changes: [
+      {
+        kind: 'new',
+        text: 'Choose Refine → Clean → Reconstruct for uneven curves, rounded rims and sockets. Preview the fitted geometry and use Hold for original to check the shape before applying it.',
+        guide: 'refine',
+      },
+      {
+        kind: 'new',
+        text: 'Turn on Fit colors to see the recovered surfaces. Brush over a seam and set separate fit strengths inside and outside the paint.',
+        guide: 'refine',
+      },
+    ],
+  },
+  {
     date: '2026-12-12',
     title: 'Pick surfaces and brush out scan seams',
     changes: [

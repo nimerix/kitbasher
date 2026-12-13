@@ -359,6 +359,59 @@ try {
     await page.mouse.move(28, 32);
     await expect(page.getByRole('button', { name: 'Fit across seams' })).toBeEnabled();
   });
+  await capture('reconstruct', async (page) => {
+    // The same tilted socket, scan step and rounded lip as the geometry test.
+    await page.evaluate(async () => {
+      // Vite can version the live store URL after a worker edit.
+      const editor = performance
+        .getEntriesByType('resource')
+        .find(({ name }) => new URL(name).pathname === '/src/core/store.ts');
+      const { useEditor } = await import(editor.name);
+      const { presetLighting } = await import('/src/core/lighting.ts');
+      const { bowl } = await import('/tests/helpers/soft-socket.ts');
+      const part = useEditor.getState().scene.parts.find((p) => p.id === 'torso');
+      useEditor.getState().setScene({
+        name: 'Curved surfaces',
+        joints: [],
+        parts: [
+          {
+            ...part,
+            id: 'socket',
+            name: 'Scanned socket',
+            geometry: bowl(0.075),
+            source: 'Scanned socket',
+            position: [0, 0, 0],
+            quaternion: [0, 0, 0, 1],
+            scale: [1, 1, 1],
+            color: '#9ba6b7',
+          },
+        ],
+      });
+      useEditor.getState().select('socket');
+      useEditor.getState().setLighting(presetLighting('headlight'), false);
+      useEditor.getState().setView({ grid: false });
+    });
+    await page.locator('.part-select[title="Scanned socket"]').waitFor();
+    await page.keyboard.press('e');
+    await page.getByRole('radio', { name: 'Clean', exact: true }).click();
+    await page.getByRole('radio', { name: 'Reconstruct', exact: true }).click();
+    await page.getByRole('button', { name: 'Reconstruct surface' }).click();
+    await page.getByRole('switch', { name: 'Fit colors' }).click();
+    await page.evaluate(async () => {
+      const url = performance
+        .getEntriesByType('resource')
+        .map((e) => e.name)
+        .find((u) => u.includes('/@react-three_fiber.js'));
+      const { camera, controls, invalidate } = (await import(url))._roots
+        .get(document.querySelector('canvas'))
+        .store.getState();
+      camera.position.set(-2.5, 9.4, 6.8);
+      controls.target.set(0, 0.38, 0);
+      controls.update();
+      invalidate();
+    });
+    await page.mouse.move(28, 32);
+  });
   await capture('exploded-view', async (page) => {
     await page.getByRole('slider', { name: 'Exploded view amount' }).fill('65');
   });

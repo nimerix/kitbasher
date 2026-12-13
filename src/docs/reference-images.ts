@@ -161,6 +161,14 @@ export const referenceImages = {
     caption:
       'Brush along the seam and slightly onto each side, then choose Fit across seams. Leave the studs outside the stroke.',
   },
+  reconstruct: {
+    src: './images/reference/reconstruct.webp',
+    width: 1440,
+    height: 1000,
+    alt: 'A tilted socket in Refine with the bowl and its ledge colored blue and the flared wall colored cyan. Fit colors is on in the Reconstruct panel.',
+    caption:
+      'The blue socket and cyan wall meet along the same circular edge. Turn off Fit colors to check that edge without the overlay.',
+  },
   mobilePanels: {
     src: './images/reference/mobile-panels.webp',
     width: 390,
