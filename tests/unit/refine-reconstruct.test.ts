@@ -674,6 +674,49 @@ describe('Reconstruct', () => {
     }
   });
 
+  it('recovers the corners of a bent strip with one steeply angled side', () => {
+    const pose = new Matrix4().makeRotationX(0.69).multiply(new Matrix4().makeRotationZ(-0.88));
+    for (const step of [0.051, 0.061, 0.071]) {
+      const geometry = softBox([0.48, 0.35, 1.24], 0.15, {
+        indexed: true,
+        ripple: 0.004,
+        noise: 0.0015,
+        step,
+        seed: 2,
+      });
+      const points = geometry.getAttribute('position');
+      for (let i = 0; i < points.count; i++) {
+        const x = points.getX(i),
+          y = points.getY(i),
+          z = 1.24 - points.getZ(i);
+        const u = (0.48 + x) / 0.96;
+        points.setXYZ(
+          i,
+          x + z * (0.14 * u - 0.72 * (1 - u)),
+          y + 0.175 * z * z - 0.053 * z + 0.067 * x * x,
+          -z,
+        );
+      }
+      geometry.computeVertexNormals();
+      const model = modelOf(geometry, pose);
+      const { after } = solve(model);
+      for (const x of [-0.48, 0.48])
+        for (const y of [-0.35, 0.35]) {
+          const target = new Vector3(x, y + 0.067 * x * x, 0).applyMatrix4(pose).toArray();
+          const error = ({ position, weldedCount }: RefineMesh) => {
+            let best = Infinity;
+            for (let v = 0; v < weldedCount; v++)
+              best = Math.min(best, dist(position, 3 * v, target, 0));
+            return best;
+          };
+          expect(error(model.mesh)).toBeGreaterThan(0.08);
+          expect(error(after)).toBeLessThan(0.035);
+        }
+      expect(closedMesh(after)).toBe(true);
+      checkNormals(model.mesh, after);
+    }
+  });
+
   it('reconstructs all corners of a plate while keeping its rounded relief', () => {
     const { geometry, rivets } = rivetedPlate();
     const model = modelOf(geometry);
