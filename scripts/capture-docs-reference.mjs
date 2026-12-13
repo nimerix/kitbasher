@@ -293,6 +293,72 @@ try {
       .toEqual({ state: 'pending', selected: true, solved: true });
     await expect(page.getByText('1 accepted · 1 proposed')).toBeVisible();
   });
+  await capture('refine-seams', async (page) => {
+    // Raise a narrow seam between the two rows of studs on the synthetic scan.
+    await page.evaluate(async () => {
+      const { useEditor } = await import('/src/core/store.ts');
+      const { rivetedPlate } = await import('/tests/helpers/soft-edges.ts');
+      const { geometry } = rivetedPlate({ indexed: true, ripple: 0.02, noise: 0.004 });
+      const p = geometry.getAttribute('position');
+      for (let i = 0; i < p.count; i++)
+        if (p.getY(i) > 0.24) p.setY(i, p.getY(i) + 0.18 * Math.exp(-((p.getZ(i) / 0.1) ** 2)));
+      geometry.computeVertexNormals();
+      const part = useEditor.getState().scene.parts.find((p) => p.id === 'torso');
+      useEditor.getState().setScene({
+        name: 'Surface repair',
+        joints: [],
+        parts: [
+          {
+            ...part,
+            id: 'plate',
+            name: 'Scanned plate',
+            geometry,
+            source: 'Scanned plate',
+            position: [0, 0, 0],
+            quaternion: [0, 0, 0, 1],
+            scale: [1, 1, 1],
+            color: '#9ba6b7',
+          },
+        ],
+      });
+      useEditor.getState().select('plate');
+      useEditor.getState().setView({ grid: false });
+    });
+    await page.keyboard.press('e');
+    await page.getByRole('radio', { name: 'Detect', exact: true }).click();
+    await page.getByRole('radio', { name: 'Surfaces', exact: true }).click();
+    const minimum = page.getByRole('spinbutton', { name: 'Minimum length' });
+    await minimum.fill('0.7');
+    await minimum.press('Enter');
+    await page.getByRole('button', { name: 'Find surfaces' }).click();
+    await page.getByRole('button', { name: 'Edit seams' }).click();
+    const spots = await page.evaluate(async () => {
+      const url = performance
+        .getEntriesByType('resource')
+        .map((e) => e.name)
+        .find((u) => u.includes('/@react-three_fiber.js'));
+      const canvas = document.querySelector('canvas');
+      const { camera, controls, invalidate } = (await import(url))._roots
+        .get(canvas)
+        .store.getState();
+      camera.position.set(3, 9, 10);
+      controls.target.set(0, 0, 0);
+      controls.update();
+      invalidate();
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const box = canvas.getBoundingClientRect();
+      return [-2.55, 2.55].map((x) => {
+        const point = camera.position.clone().set(x, 0.68, 0).project(camera);
+        return [box.x + ((point.x + 1) * box.width) / 2, box.y + ((1 - point.y) * box.height) / 2];
+      });
+    });
+    await page.mouse.move(...spots[0]);
+    await page.mouse.down();
+    await page.mouse.move(...spots[1], { steps: 48 });
+    await page.mouse.up();
+    await page.mouse.move(28, 32);
+    await expect(page.getByRole('button', { name: 'Fit across seams' })).toBeEnabled();
+  });
   await capture('exploded-view', async (page) => {
     await page.getByRole('slider', { name: 'Exploded view amount' }).fill('65');
   });

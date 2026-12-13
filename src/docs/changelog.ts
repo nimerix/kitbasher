@@ -20,6 +20,27 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-12',
+    title: 'Pick surfaces and brush out scan seams',
+    changes: [
+      {
+        kind: 'new',
+        text: 'In Refine → Region, choose Pick and click a feature to preview its shape. Switch to Manual to add or subtract painted areas.',
+        guide: 'refine',
+      },
+      {
+        kind: 'new',
+        text: 'Choose Seams to brush over a ridge or groove that splits a surface. Preview the repair near your strokes or across the fitted region.',
+        guide: 'refine',
+      },
+      {
+        kind: 'improved',
+        text: 'Detect colors surface proposals and offers Standard, Wider and Aggressive fits. Turn off Surface colors to check the result.',
+        guide: 'refine',
+      },
+    ],
+  },
+  {
     date: '2026-12-11',
     title: 'Sharper scan edges and adjustable cleanup',
     changes: [

@@ -153,6 +153,14 @@ export const referenceImages = {
     caption:
       'The accepted edge is solid and the selected pending guide is dashed between its handles. Accept keeps a guide in this session; Apply saves the accepted edges to the part.',
   },
+  refineSeams: {
+    src: './images/reference/refine-seams.webp',
+    width: 1440,
+    height: 1000,
+    alt: 'Refine in Seams mode with an amber brush stroke running between two rows of studs on a scanned plate. The two sides of the seam have different surface colors.',
+    caption:
+      'Brush along the seam and slightly onto each side, then choose Fit across seams. Leave the studs outside the stroke.',
+  },
   mobilePanels: {
     src: './images/reference/mobile-panels.webp',
     width: 390,
