@@ -4,6 +4,7 @@ import type { Vec3 } from '../types';
 import { shortcuts, type Profiles } from './profiles';
 import { walker } from './ridges';
 import { capEnds, fillRim } from './rim-ends';
+import { fitWall } from './rim-wall';
 import { along, at, cross, dist, dist2, dot, ease, type Field, type Scan } from './scan';
 
 export interface Rim {
@@ -11,6 +12,7 @@ export interface Rim {
   axis: Vec3;
   boundary: Set<number>;
   face: Map<number, number>;
+  walls: Array<(scan: Scan, reserved: Set<number>) => void>;
 }
 
 function radiusAt(p: Float64Array, i: number, centre: Vec3, axis: Vec3) {
@@ -388,8 +390,8 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
       }
       projectCurve(p, h, profiles, boundary, fit, a);
       projectCurve(p, h, profiles, boundary, second, b);
-      const face = new Map<number, number>(),
-        rim = { centre, axis, boundary, face };
+      const face = new Map<number, number>();
+      const rim: Rim = { centre, axis, boundary, face, walls: [] };
       const closed = capEnds(
         scan,
         profiles,
@@ -420,6 +422,10 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
         if (depth[w] > 1 && gap < -0.7 * h) pin[w] = 0;
       }
       if (closed) fillRim(scan, rim, pin);
+      const firstWall = fitWall(scan, field, profiles, rim, a, fit, sign, -side);
+      const secondWall = fitWall(scan, field, profiles, rim, b, second, sign, side);
+      if (firstWall) rim.walls.push(firstWall);
+      if (secondWall) rim.walls.push(secondWall);
       rims.push(rim);
     }
   return rims;
@@ -428,10 +434,15 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
 /** Settle the strip in its plane. Continue a short way down both walls so
  * that vertices adjacent to the moved lip have room to redistribute. */
 export function finishRims(
-  { topology: { neighbourStart: start, neighbours: nb }, mesh: { position: p } }: Scan,
+  result: Scan,
   { pin, goal }: Profiles,
   rims: Rim[],
+  reserved: Set<number>,
 ) {
+  const {
+    topology: { neighbourStart: start, neighbours: nb },
+    mesh: { position: p },
+  } = result;
   for (const { face, axis, centre, boundary } of rims) {
     const front = [...boundary],
       distance = new Map(front.map((v) => [v, 0]));
@@ -472,4 +483,5 @@ export function finishRims(
         p[k + 2] += w * (z / d - p[k + 2]) - 0.21 * planar * error * axis[2];
       }
   }
+  for (const rim of rims) for (const finish of rim.walls) finish(result, reserved);
 }
