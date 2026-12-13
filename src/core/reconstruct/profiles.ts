@@ -221,6 +221,39 @@ export interface Profiles {
   arcs: { fit: Circle; path: number[]; loop: boolean }[];
 }
 
+const minTrace = 6;
+
+/** A fitted patch may replace only part of an earlier crest. A few
+ * disconnected targets left in the middle of a wall would pull it into
+ * a point. Keep short runs attached to a confirmed edge or corner. */
+export function releaseFragments(
+  { topology: { neighbours, neighbourStart: start } }: Scan,
+  { pin }: Profiles,
+  reserved: Set<number>,
+) {
+  const seen = new Uint8Array(pin.length);
+  const run: number[] = [];
+  for (let v = 0; v < pin.length; v++) {
+    if (!pin[v] || seen[v] || reserved.has(v)) continue;
+    seen[v] = 1;
+    run.length = 0;
+    run.push(v);
+    let attached = false;
+    for (const w of run) {
+      for (let j = start[w]; j < start[w + 1]; j++) {
+        const u = neighbours[j];
+        if (seen[u] || !pin[u]) continue;
+        if (reserved.has(u)) attached = true;
+        else {
+          seen[u] = 1;
+          run.push(u);
+        }
+      }
+    }
+    if (!attached && run.length < minTrace) for (const w of run) pin[w] = 0;
+  }
+}
+
 /** A triangle with all three points on one guide can collapse. Cut out two-edge
  * detours before fitting anything, including at the join in a closed loop. */
 export function shortcuts(
@@ -441,7 +474,7 @@ export function fitProfiles(
   for (const segment of joined) {
     scan.check();
     if (
-      segment.length < 6 ||
+      segment.length < minTrace ||
       segment.reduce((s, v) => s + marks.strength[v], 0) < 0.22 * segment.length
     )
       continue;
@@ -458,7 +491,7 @@ export function fitProfiles(
       });
       if (rounded.length > 0.3 * path.length) continue;
     }
-    if (path.length >= 6) fitPath(scan, path, closed, marks, profiles);
+    if (path.length >= minTrace) fitPath(scan, path, closed, marks, profiles);
   }
   return profiles;
 }

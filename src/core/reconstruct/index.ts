@@ -4,13 +4,13 @@ import { fitCollars } from './collars';
 import { fitDomes } from './domes';
 import { fair, keepDetail, settleNormals } from './fair';
 import { fitFlares, finishFlares } from './flares';
-import { fitForms, restoreForms } from './forms';
+import { fitForms, restoreForms, yieldToEdges } from './forms';
 import { fittingFrame } from './frame';
 import { freeform } from './freeform';
 import { safePositions } from './guard';
 import { fitJunctions } from './junctions';
 import { fitPosts } from './posts';
-import { fitProfiles } from './profiles';
+import { fitProfiles, releaseFragments } from './profiles';
 import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
@@ -178,12 +178,17 @@ export function reconstruct(
   const finishPosts = fitPosts(scan, original, profiles, reserved);
   report(0.65);
   const collars = fitCollars(scan, original, profiles, reserved);
+  releaseFragments(scan, profiles, reserved);
   const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   const restoreBends = freeform(scan, original, profiles, forms, reserved);
   const finishSteps = settings.bridge
     ? bridgeSteps(scan, original, paths, profiles, forms.weight, reserved)
     : undefined;
   report(0.68);
+  yieldToEdges(forms, profiles, [
+    ...seats.flatMap((seat) => seat.rings.map((ring) => ring.chain)),
+    ...flares.map((flare) => flare.path),
+  ]);
   const result = fair(fitted, profiles, (f) => report(0.68 + 0.09 * f));
   restoreForms(result, forms);
   const detail = clamp(settings.detail);

@@ -169,7 +169,9 @@ export function projectCurve(
     if (!weight) continue;
     boundary.add(w);
     for (let l = 0; l < 3; l++) goal[i + l] += (projection[l] - goal[i + l]) * weight;
-    pin[w] = Math.max(pin[w], weight);
+    // A tentative ridge under the endpoint must fade with the recovered
+    // arc. Leaving a stronger attachment there makes a notch in the wall.
+    pin[w] = ends === 'blend' ? weight : Math.max(pin[w], weight);
   }
 }
 
