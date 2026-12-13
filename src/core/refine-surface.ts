@@ -31,6 +31,8 @@ const cosine = (degrees: number) => Math.cos((degrees * Math.PI) / 180);
 const minSupport = 18;
 const samples = 768;
 const autoKinds: ShapeKind[] = ['plane', 'cylinder', 'sphere'];
+const onStroke = 2;
+const besideStroke = 1;
 
 /** The triangle closest to the centre of the selection, always on a member face. */
 export function middleFace(mesh: RefineMesh, triangles: ArrayLike<number>) {
@@ -88,7 +90,7 @@ export class SurfacePicker {
     seed: number,
     kind: SurfaceKind,
     reach: SurfaceReach,
-    brush?: { marked: Set<number>; stroke: Uint32Array },
+    brush?: { marked: Uint8Array; stroke: Uint32Array },
   ): SurfaceMatch | null {
     if (
       !Number.isInteger(seed) ||
@@ -168,10 +170,10 @@ export class SurfacePicker {
     vertices: number[],
     kind: ShapeKind,
     noise: number,
-    marked?: Set<number>,
+    marked?: Uint8Array,
   ): Shape | null {
     // Trust the flanks of a painted ridge. A wide brush can cover the whole seed patch.
-    const outside = marked && vertices.filter((v) => !marked.has(v));
+    const outside = marked && vertices.filter((v) => marked[v] !== onStroke);
     const support =
       outside && outside.length >= Math.max(minSupport, vertices.length / 4) ? outside : vertices;
     const n = Math.min(samples, support.length);
@@ -205,7 +207,7 @@ export class SurfacePicker {
     shape: Shape,
     tolerance: number,
     cosineLimit: number,
-    marked?: Set<number>,
+    marked?: Uint8Array,
     keep?: Set<number>,
   ): Patch {
     const {
@@ -215,18 +217,20 @@ export class SurfacePicker {
       noise,
     } = this.model;
     const stamp = ++this.stamp;
-    // Inside a stroke allow the seam's relief in addition to the chosen fit tolerance.
-    // The surrounding scan must still pass the ordinary distance and facing tests.
+    // Give the brush a narrow transition on aggressive fits. Only actual paint
+    // relaxes the facing test or exempts a vertex from fitting the base.
     const seamLimit = Math.max(tolerance + 6 * noise, 2 * step);
     const fits = (v: number) => {
       if (Math.abs(this.fits[v]) !== stamp) {
         const j = v * 3,
-          seam = marked?.has(v);
+          mark = marked?.[v];
+        const limit =
+          mark === onStroke ? seamLimit : mark === besideStroke ? tolerance + 3 * noise : tolerance;
         const d = Math.abs(shapeDistance(shape, p[j], p[j + 1], p[j + 2]));
         this.fits[v] =
           (!keep || keep.has(v)) &&
-          d <= (seam ? seamLimit : tolerance) &&
-          this.dot(shape, v) >= (seam ? cosine(62) : cosineLimit)
+          d <= limit &&
+          this.dot(shape, v) >= (mark === onStroke ? cosine(62) : cosineLimit)
             ? stamp
             : -stamp;
       }
@@ -274,7 +278,7 @@ export class SurfacePicker {
     initial: Shape,
     allowance: number,
     reach: SurfaceReach,
-    marked?: Set<number>,
+    marked?: Uint8Array,
   ): SurfaceMatch | null {
     const { mesh, topology } = this.model;
     const limit = cosine(reach === 'standard' ? 22 : reach === 'wide' ? 26 : 30);
@@ -299,7 +303,7 @@ export class SurfacePicker {
     const keep = new Set(patch.vertices);
     const { neighbourStart, neighbours } = topology;
     for (const [i, v] of patch.vertices.entries()) {
-      if (dots[i] >= minDot || marked?.has(v)) continue;
+      if (dots[i] >= minDot || marked?.[v] === onStroke) continue;
       for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
         if (this.seen[neighbours[j]] !== this.stamp) {
           keep.delete(v);
@@ -371,10 +375,29 @@ export function pickSurfaces(
     if (match) result.push(surfaceRegion(match, reach));
   } else {
     const { mesh, topology } = model;
-    const marked = new Set<number>();
+    const marked = new Uint8Array(mesh.weldedCount);
     const painted = new Set(pick);
+    const queue: number[] = [];
     for (const t of pick)
-      for (let i = 3 * t; i < 3 * t + 3; i++) marked.add(mesh.weldOf[mesh.corners[i]]);
+      for (let i = 3 * t; i < 3 * t + 3; i++) {
+        const v = mesh.weldOf[mesh.corners[i]];
+        if (!marked[v] && reach === 'aggressive') queue.push(v);
+        marked[v] = onStroke;
+      }
+    // Allow two rings to carry the transition off a ridge. Otherwise a row of
+    // long, narrow triangles can put the fixed border right through the stroke.
+    for (let start = 0, ring = 0; ring < 2 && start < queue.length; ring++) {
+      const end = queue.length;
+      while (start < end) {
+        const v = queue[start++];
+        for (let j = topology.neighbourStart[v]; j < topology.neighbourStart[v + 1]; j++) {
+          const w = topology.neighbours[j];
+          if (marked[w]) continue;
+          marked[w] = besideStroke;
+          queue.push(w);
+        }
+      }
+    }
     const patches = patchesOf(mesh, topology, pick);
     const used = new Uint8Array(mesh.triangleCount);
     for (const [i, patch] of patches.entries()) {

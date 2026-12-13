@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Matrix4 } from 'three';
+import { Matrix4, PlaneGeometry, Triangle, Vector3 } from 'three';
 import { detectDefaults, detectFeatures } from '../../src/core/refine-detect';
 import { pickSurfaceJob, releaseIdlePicker } from '../../src/core/refine-job';
 import { cloneRefineMesh, foldedTriangles } from '../../src/core/refine-mesh';
@@ -150,6 +150,50 @@ describe('surface picking', () => {
     expect(remaining).toBeLessThan(0.01);
     expect(far).toBe(0);
     expect(foldedTriangles(out, topology, mesh.position, moved)).toHaveLength(0);
+  });
+
+  it('keeps a thin scan triangle from kinking as a raised seam returns to a cylinder', () => {
+    const geometry = new PlaneGeometry(4, 4, 32, 32).rotateX(-Math.PI / 2);
+    const p = geometry.getAttribute('position');
+    const radius = 2.5;
+    for (let v = 0; v < p.count; v++) {
+      const x = p.getX(v);
+      p.setY(v, Math.sqrt(radius ** 2 - x * x) + 0.054 * Math.exp((-x * x) / 0.02));
+    }
+    // Push the central corner almost onto the diagonal of its grid cell.
+    // The two faces start coplanar. Projecting each vertex independently
+    // turns the narrow triangle by over 30 degrees without flipping it.
+    const center = 16 * 33 + 16;
+    const point = (i: number) => new Vector3().fromBufferAttribute(p, i);
+    const tip = point(center).lerp(point(center + 1).lerp(point(center + 33), 0.5), 0.99);
+    p.setXYZ(center, tip.x, tip.y, tip.z);
+    const model = modelOf(geometry);
+    const { mesh, topology, noise } = model;
+    const pick = trianglesWhere(mesh, (x, _, z) => Math.abs(x) < 0.36 && Math.abs(z) < 1.2);
+    const [region] = pickSurfaces(model, { pick, kind: 'cylinder', reach: 'aggressive' });
+    const v = mesh.weldOf[center];
+    for (const nearSeams of [true, false]) {
+      const change = (strength: number) => {
+        const solve = solveRegion(
+          mesh,
+          topology,
+          { ...region, nearSeams, strength, blend: 0.32 },
+          noise,
+        )!;
+        const out = cloneRefineMesh(mesh, false);
+        const moved = applyRegion(out, solve);
+        expect(foldedTriangles(out, topology, mesh.position, moved)).toHaveLength(0);
+        return out.position;
+      };
+      const full = change(1);
+      const at = (i: number) => new Vector3().fromArray(full, 3 * mesh.weldOf[center + i]);
+      const a = new Triangle(at(0), at(33), at(1)).getNormal(new Vector3());
+      const b = new Triangle(at(33), at(34), at(1)).getNormal(new Vector3());
+      expect((a.angleTo(b) * 180) / Math.PI).toBeLessThan(10);
+      expect(Math.abs(Math.hypot(full[v * 3], full[v * 3 + 1]) - radius)).toBeLessThan(0.005);
+      const half = change(0.5);
+      expect(half[v * 3 + 1]).toBeCloseTo((full[v * 3 + 1] + mesh.position[v * 3 + 1]) / 2, 6);
+    }
   });
 
   it('limits a correction to the stroke and its falloff, or extends it across the fit', () => {
