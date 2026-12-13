@@ -179,6 +179,33 @@ describe('Reconstruct', () => {
     checkNormals(model.mesh, after);
   });
 
+  it('finds the same features after placing, resizing or reflecting a part', () => {
+    const geometry = bowl(0.075);
+    const reference = solve(modelOf(geometry));
+    // Stretch the stored geometry along two axes, then undo that stretch
+    // in the placement. The physical part is still round.
+    const scale = 1.68;
+    const placement = new Matrix4()
+      .makeRotationX(0.837)
+      .multiply(new Matrix4().makeRotationZ(-1.292))
+      .scale(new Vector3(-scale / 2, 2 * scale, scale))
+      .setPosition(73.1, -55.7, 36);
+    const placed = modelOf(geometry.clone().scale(2, 0.5, 1), placement);
+    const { after, result } = solve(placed);
+    expect(result.fits).toBeDefined();
+    expect(result.fits).toEqual(reference.result.fits);
+    expect(result.creases).toEqual(reference.result.creases);
+    const back = new Matrix4().makeScale(0.5, 2, 1).multiply(placement.invert());
+    const p = new Vector3();
+    let worst = 0;
+    for (let i = 0; i < after.position.length; i += 3) {
+      p.fromArray(after.position, i).applyMatrix4(back);
+      worst = Math.max(worst, dist(p.toArray(), 0, reference.after.position, i));
+    }
+    expect(worst).toBeLessThan(1e-7);
+    checkNormals(placed.mesh, after);
+  });
+
   it('continues a broken shoulder trace only where the underlying wall still turns', () => {
     const { mesh, topology, step } = modelOf(bowl(0.02, true));
     const scan = scanOf(mesh, topology, step, () => {});

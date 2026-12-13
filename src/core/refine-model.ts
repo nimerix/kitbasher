@@ -156,12 +156,21 @@ const arrayFields: [keyof RefineMesh, new (length: number) => ArrayBufferView][]
   ['crease', Uint8Array],
 ];
 
+function validMesh(mesh: RefineMesh) {
+  return (
+    arrayFields.every(([key, Class]) => mesh?.[key] instanceof Class) &&
+    (mesh.color === null || mesh.color instanceof Float32Array) &&
+    Array.isArray(mesh.placement) &&
+    mesh.placement.length === 16 &&
+    mesh.placement.every(Number.isFinite)
+  );
+}
+
 /** The model a message carried, checked to hold the array classes the Refine modules need. */
 export function unpackRefineModel(value: unknown): RefineModel {
   const model = value as RefineModel;
   const valid =
-    arrayFields.every(([key, Class]) => model?.mesh?.[key] instanceof Class) &&
-    (model.mesh.color === null || model.mesh.color instanceof Float32Array) &&
+    validMesh(model?.mesh) &&
     Object.values(model.topology ?? {}).every((array) => array instanceof Uint32Array) &&
     Object.keys(model.topology ?? {}).length === 4;
   if (!valid) throw new Error('The Refine model came back unreadable.');
@@ -199,11 +208,7 @@ export function unpackClean(value: unknown): CleanResult {
     (topology &&
       (Object.keys(topology).length !== 4 ||
         !Object.values(topology).every((array) => array instanceof Uint32Array))) ||
-    (mesh !== null &&
-      (!arrayFields.every(([key, Class]) => mesh?.[key] instanceof Class) ||
-        !(mesh.color === null || mesh.color instanceof Float32Array) ||
-        result.moved.length > 0 ||
-        result.triangles.length > 0))
+    (mesh !== null && (!validMesh(mesh) || result.moved.length > 0 || result.triangles.length > 0))
   )
     throw new Error('The cleaned surface came back unreadable.');
   return result;

@@ -2,7 +2,7 @@ import { VertexNormals, vertexCurvature } from '../refine-curvature';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import type { Vec3 } from '../types';
 
-/** Measurements are in world space. All connectivity and constraints use welded vertex IDs. */
+/** Measurements use a single orthogonal frame. Connectivity and constraints use welded vertex IDs. */
 export interface Scan {
   mesh: RefineMesh;
   topology: RefineTopology;
