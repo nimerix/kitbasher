@@ -20,6 +20,13 @@ protect a painted detail. **Update reconstruction** uses the same input mesh
 with the latest paint while that input is available in the session. **Apply**
 commits the current geometry. The overlay is temporary.
 
+If a seam still looks like a ridge or groove, paint a narrow strip over it
+and enable **Rebuild under paint**. Include some clean surface on either
+side. Avoid crossing a rim or engraving you want to keep. With **Outside
+paint** at zero, only this strip is rebuilt. Raise it to fit the rest of
+the part using the repaired surface. After a fit, **Show paint** reveals
+the stroke again. Editing the stroke also brings it back.
+
 ### How the fit works
 
 The [reconstruction worker routine](../src/core/reconstruct/index.ts) uses
@@ -56,6 +63,11 @@ on connected triangles across the full part, even for a painted repair.
   the slopes and heights on both sides before removing the step. A deliberate
   groove can have a similar outline. Check the result with bridging off if
   a groove disappears.
+- For an explicit [painted repair](../src/core/reconstruct/stroke.ts), fit
+  overlapping quadratic surfaces to positions and normals outside the
+  stroke. Use the slopes along the fixed border to join them. Skip areas
+  without enough support. A narrow repair cannot bring two offset halves
+  into alignment if both are fixed outside the stroke.
 - [Smooth between the fitted edges](../src/core/reconstruct/fair.ts) and
   retain supported relief and repeating ribs according to **Fine detail**.
   [Limit displacement](../src/core/reconstruct/guard.ts) after blending the

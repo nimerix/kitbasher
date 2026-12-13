@@ -8,6 +8,8 @@ export interface ReconstructionSettings {
   detail: number;
   /** Continue matching profiles through breaks and across planar rims. */
   bridge: boolean;
+  /** Replace a painted seam using only samples beyond the stroke. */
+  heal: boolean;
 }
 
 export const reconstructionDefaults: ReconstructionSettings = {
@@ -15,6 +17,7 @@ export const reconstructionDefaults: ReconstructionSettings = {
   outside: 0,
   detail: 1,
   bridge: true,
+  heal: false,
 };
 
 /** One-based indices in Refine's surface palette. Zero leaves the scan visible.

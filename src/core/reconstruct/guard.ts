@@ -270,6 +270,7 @@ export function safePositions(
   strength: number | Float32Array,
   report: (fraction: number) => void,
   repairFolds = false,
+  boundary: 'feather' | 'fitted' = 'feather',
 ) {
   const {
     mesh: { position: source, weldedCount: n, triangleCount, clearance },
@@ -288,10 +289,15 @@ export function safePositions(
     area[i / 3] = normal(source, index, i, before);
     if (!area[i / 3]) free[index[i]] = free[index[i + 1]] = free[index[i + 2]] = 0;
   }
-  holdFacets(scan, before, free);
-  for (let v = 0; v < n; v++) if (!free[v]) fixed.push(v);
-  const margin = rings(scan, fixed, 5),
-    mobility = new Float32Array(n);
+  // A deliberately replaced stroke already joins the fixed border at its
+  // measured slope. A second fade leaves a ridge on narrow strokes.
+  let margin: Uint8Array | undefined;
+  if (boundary === 'feather') {
+    holdFacets(scan, before, free);
+    for (let v = 0; v < n; v++) if (!free[v]) fixed.push(v);
+    margin = rings(scan, fixed, 5);
+  }
+  const mobility = new Float32Array(n);
   const cap = 4.1 * h;
   const target = { ...scan.mesh, position: proposal },
     normalAt = new Float32Array(3);
@@ -300,7 +306,8 @@ export function safePositions(
     const i = v * 3,
       d = dist(proposal, i, source, i);
     if (!Number.isFinite(d)) continue;
-    mobility[v] = (typeof strength === 'number' ? strength : strength[v]) * ease(margin[v] / 5);
+    mobility[v] =
+      (typeof strength === 'number' ? strength : strength[v]) * (margin ? ease(margin[v] / 5) : 1);
     // The spacing pass may slide a sample a long way along a smooth
     // surface. If that uses up the movement budget, shorten the slide
     // first. Scaling the normal correction as well leaves a small dent.

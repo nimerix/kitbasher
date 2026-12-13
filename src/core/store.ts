@@ -535,7 +535,12 @@ export interface RefineSession {
     where: 'part' | 'painted';
     running: boolean;
   };
-  clean: CleanSettings & { where: 'part' | 'painted'; running: boolean; showFits: boolean };
+  clean: CleanSettings & {
+    where: 'part' | 'painted';
+    running: boolean;
+    showFits: boolean;
+    showPaint: boolean;
+  };
   /** Triangles of the working surface that the last accept folded over. */
   folds: Uint32Array;
   /** Triangles of the working surface that the last accept's cuts left straddling an edge. */
@@ -4814,7 +4819,13 @@ export const useEditor = create<EditorState>((set, get) => ({
   cleanRefine: async (action = 'add') => {
     const refine = readyRefine();
     if (!refine || refine.clean.running || refine.detect.running || refine.surface.running) return;
-    const { where, running: _running, showFits: _showFits, ...settings } = refine.clean;
+    const {
+      where,
+      running: _running,
+      showFits: _showFits,
+      showPaint: _paint,
+      ...settings
+    } = refine.clean;
     if (where === 'painted' && !refine.triangles.length) return;
     const previous = action === 'update' ? refine.undo.at(-1) : null;
     if (action === 'update' && !canUpdateClean(refine)) return;
@@ -4882,10 +4893,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     completeTask(taskId);
     if (!result.moved.length && !result.mesh) {
+      const repair = settings.reconstruction;
       get().notify(
         !settings.reconstruction && settings.square > 0 && !result.squared
           ? noSquareNotice
-          : 'These settings leave the surface as it is.',
+          : where === 'painted' && repair?.heal && repair.strength > 0 && !repair.outside
+            ? 'No repair found. Paint a narrow strip with clean surface on both sides.'
+            : 'These settings leave the surface as it is.',
         'info',
       );
       return;
@@ -6507,7 +6521,7 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
     surfaceFit: 'standard',
     running: false,
   },
-  clean: { where: 'part', ...cleanDefaults, running: false, showFits: false },
+  clean: { where: 'part', ...cleanDefaults, running: false, showFits: false, showPaint: false },
   folds: noFolds,
   skipped: noFolds,
   drawing: false,
@@ -6795,6 +6809,16 @@ const cleanRecords = new WeakMap<
 /** The labels belong to this exact preview, including after undo. */
 export const reconstructionFits = (model: RefineModel) => cleanRecords.get(model)?.fits;
 export const reconstructionSpecks = (model: RefineModel) => cleanRecords.get(model)?.specks;
+
+/** Let the user inspect the repaired surface without a tint. New or
+ * edited strokes must always be visible until they have been fitted. */
+export function fittedPaint(refine: RefineSession) {
+  if (refine.mode !== 'clean' || !refine.clean.reconstruction || !refine.model) return false;
+  const record = cleanRecords.get(refine.model);
+  return (
+    !!record?.reconstruction && record.where === 'painted' && record.triangles === refine.triangles
+  );
+}
 
 /** Reconstruction preserves triangle identities. The current paint can
  * therefore be replayed on the input even after painting on the preview.

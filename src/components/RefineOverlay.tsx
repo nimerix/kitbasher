@@ -25,6 +25,7 @@ import type { RefineModel } from '../core/refine-model';
 import type { RegionSolve } from '../core/refine-region';
 import {
   chosenRefinePoint,
+  fittedPaint,
   reconstructionFits,
   refineSolved,
   useEditor,
@@ -352,7 +353,10 @@ function Tints({ refine, part, fits }: { refine: RefineSession; part: Part; fits
   const colored = refine.mode === 'region' || refine.mode === 'detect';
   const manual = refine.mode !== 'region' || refine.surface.tool === 'manual';
   const paint =
-    fits || !manual || (refine.mode === 'clean' && refine.clean.where === 'part')
+    fits ||
+    !manual ||
+    (refine.mode === 'clean' &&
+      (refine.clean.where === 'part' || (!refine.clean.showPaint && fittedPaint(refine))))
       ? null
       : refine.triangles;
   const seams = refine.mode === 'region' && refine.surface.tool === 'seams' ? refine.seams : null;

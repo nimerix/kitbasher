@@ -13,6 +13,7 @@ import type { SurfaceKind, SurfaceReach } from '../core/refine-surface';
 import {
   canUpdateClean,
   cleanTitle,
+  fittedPaint,
   guidePlacements,
   reconstructionFits,
   reconstructionSpecks,
@@ -718,14 +719,27 @@ const shapes: { id: RegionShape; label: string }[] = [
 /** Paint and Erase, the brush radius, and how much is painted. Session undo takes paint back. */
 function PaintControls() {
   const painted = useEditor((s) => s.refine?.triangles.length ?? 0);
+  const show = useEditor((s) =>
+    s.refine && fittedPaint(s.refine) ? s.refine.clean.showPaint : undefined,
+  );
   return (
     <>
       <BrushSettings />
-      <p className="anchor-help" role="status">
-        {painted
-          ? `${painted.toLocaleString()} ${painted === 1 ? 'triangle' : 'triangles'} painted.`
-          : 'Nothing painted yet.'}
-      </p>
+      {show !== undefined ? (
+        <SwitchRow
+          title={`Show paint · ${painted.toLocaleString()} ${painted === 1 ? 'triangle' : 'triangles'}`}
+          label="Show paint"
+          checked={show}
+          mixed={false}
+          onChange={(showPaint) => editor().setRefineClean({ showPaint })}
+        />
+      ) : (
+        <p className="anchor-help" role="status">
+          {painted
+            ? `${painted.toLocaleString()} ${painted === 1 ? 'triangle' : 'triangles'} painted.`
+            : 'Nothing painted yet.'}
+        </p>
+      )}
     </>
   );
 }
@@ -1310,6 +1324,11 @@ function DetectControls({ view, targets, owned }: ModeProps) {
 function CleanControls({ view, owned }: ModeProps) {
   const { clean } = view;
   const { reconstruction } = clean;
+  const localRepair =
+    clean.where === 'painted' &&
+    reconstruction?.heal &&
+    reconstruction.strength > 0 &&
+    !reconstruction.outside;
   const [lastFit, rememberFit] = useState(reconstructionDefaults);
   const title = cleanTitle(clean);
   const model = view.model!;
@@ -1345,9 +1364,11 @@ function CleanControls({ view, owned }: ModeProps) {
           }}
         />
         <p className="anchor-help">
-          {reconstruction
-            ? 'Fit curves, rims and sockets. Lower Fit strength to keep more of the scan.'
-            : 'Try Hard surface for panels or Reconstruct to recover smooth curves from a scan.'}
+          {localRepair
+            ? 'Replace the seam using the surface around your stroke.'
+            : reconstruction
+              ? 'Fit curves, rims and sockets. Lower Fit strength to keep more of the scan.'
+              : 'Try Hard surface for panels or Reconstruct to recover smooth curves from a scan.'}
         </p>
         {fits ? (
           <SwitchRow
@@ -1398,22 +1419,41 @@ function CleanControls({ view, owned }: ModeProps) {
                   Fit strength applies inside the paint. Keep Outside paint at zero to leave the
                   rest untouched.
                 </p>
+                {reconstruction.strength > 0 ? (
+                  <>
+                    <SwitchRow
+                      title="Rebuild under paint"
+                      label="Rebuild under paint"
+                      checked={reconstruction.heal}
+                      mixed={false}
+                      onChange={(heal) => set({ reconstruction: { ...reconstruction, heal } })}
+                    />
+                    <p className="anchor-help">
+                      Paint a narrow strip covering both sides of a seam. Rebuilding can erase
+                      detail inside the stroke.
+                    </p>
+                  </>
+                ) : null}
               </>
             ) : null}
-            <SliderSetting
-              label="Fine detail"
-              value={reconstruction.detail}
-              owned={owned}
-              onSet={(detail) => set({ reconstruction: { ...reconstruction, detail } })}
-            />
-            <SwitchRow
-              title="Bridge seams"
-              label="Bridge seams"
-              checked={reconstruction.bridge}
-              mixed={false}
-              onChange={(bridge) => set({ reconstruction: { ...reconstruction, bridge } })}
-            />
-            <p className="anchor-help">Continue matching curves across scan seams.</p>
+            {!localRepair ? (
+              <>
+                <SliderSetting
+                  label="Fine detail"
+                  value={reconstruction.detail}
+                  owned={owned}
+                  onSet={(detail) => set({ reconstruction: { ...reconstruction, detail } })}
+                />
+                <SwitchRow
+                  title="Bridge seams"
+                  label="Bridge seams"
+                  checked={reconstruction.bridge}
+                  mixed={false}
+                  onChange={(bridge) => set({ reconstruction: { ...reconstruction, bridge } })}
+                />
+                <p className="anchor-help">Continue matching curves across scan seams.</p>
+              </>
+            ) : null}
           </>
         ) : (
           <>

@@ -781,6 +781,7 @@ export const assemblyGuides: DocArticle[] = [
           'Turn on Fit colors to see the shapes it found. The key lists the colors on this preview. Uncolored areas can still be smoothed. Turn the colors off to judge the edges in the light.',
           'Orbit to look across the rim, then look straight into the opening. Use Hold for original to check both views against the start of the session.',
           'For a local repair, choose Painted area and brush across the seam and a little of the surface on both sides. Hold Alt to erase. Set Fit strength for the painted area. Keep Outside paint at zero to leave the rest untouched, or raise it for a lighter pass elsewhere.',
+          'If the fit keeps a seam as detail, turn on Rebuild under paint. Use a narrow stroke and avoid crossing a rim you want to keep. The paint hides after fitting so you can inspect the repair. Show paint brings it back.',
           'Choose Update reconstruction to repeat the fit from the same input with your new settings and paint. Undo steps back through the fit and brush strokes. Apply keeps the surface on the part. The colors stay out of the export.',
         ],
         table: {
@@ -797,6 +798,10 @@ export const assemblyGuides: DocArticle[] = [
             [
               'Bridge seams',
               'Continue matching profiles through interruptions and fit transitions between rims. Turn it off if a break is intentional.',
+            ],
+            [
+              'Rebuild under paint',
+              'Replace a ridge or groove using the surrounding surface. This can remove real detail. Raise Outside paint to fit the rest of the part after rebuilding the strip.',
             ],
             [
               'Repair folds',

@@ -1113,6 +1113,82 @@ describe('Reconstruct', () => {
     );
   });
 
+  it.each([
+    { defect: 'raised seam', height: 0.162, width: 0.56, tolerance: 0.004 },
+    { defect: 'recessed seam', height: -0.16, width: 0.56, tolerance: 0.004 },
+    { defect: 'narrow stroke', height: 0.162, width: 0.29, tolerance: 0.008 },
+  ])('rebuilds a $defect from both sides of a curved strip', ({ height, width, tolerance }) => {
+    const surface = (x: number, z: number) => -0.13 * x * x - 0.086 * z * z;
+    const across = (x: number, z: number) => x - 0.23 * Math.sin(2.7 * z);
+    const model = modelOf(
+      heightField(
+        1.66,
+        (x, z) => surface(x, z) + height * Math.exp(-((across(x, z) / 0.128) ** 2)),
+        { step: 0.061, ripple: 0.002, noise: 0.001 },
+      ),
+    );
+    const { mesh } = model;
+    const p = mesh.position;
+    const fixed = new Set<number>(),
+      paint: number[] = [];
+    for (let t = 0; t < mesh.triangleCount; t++) {
+      const ids = ([0, 1, 2] as const).map((k) => weldedCorner(mesh, t, k));
+      if (
+        ids.every(
+          (v) => Math.abs(across(p[3 * v], p[3 * v + 2])) < width && Math.abs(p[3 * v + 2]) < 1.52,
+        )
+      )
+        paint.push(t);
+      else for (const v of ids) fixed.add(v);
+    }
+    const input = {
+      triangles: Uint32Array.from(paint),
+      reconstruction: { ...reconstructionDefaults, heal: true },
+    };
+    const { after, result } = solve(model, input);
+    const rms = ({ position: q }: RefineMesh) => {
+      let error = 0,
+        count = 0;
+      for (let i = 0; i < mesh.weldedCount * 3; i += 3) {
+        if (Math.abs(across(p[i], p[i + 2])) > 0.125 || Math.abs(p[i + 2]) > 1.14) continue;
+        error += (q[i + 1] - surface(q[i], q[i + 2])) ** 2;
+        count++;
+      }
+      return Math.sqrt(error / count);
+    };
+    expect(rms(mesh)).toBeGreaterThan(0.12);
+    expect(rms(after)).toBeLessThan(tolerance);
+    expect(result.moved.some((v) => fixed.has(v))).toBe(false);
+    expect(new Set(result.fits)).toEqual(new Set([0, fitTint.seam]));
+    expect(result.creases.length).toBe(0);
+    checkNormals(mesh, after);
+    if (height < 0) {
+      // Clean the rest too. The general fit should see the rejoined
+      // surface, not lock onto the two sides of the groove.
+      const mixed = solve(model, {
+        ...input,
+        reconstruction: { ...input.reconstruction, outside: 0.4 },
+      });
+      expect(rms(mixed.after)).toBeLessThan(0.01);
+      expect(mixed.result.moved.some((v) => fixed.has(v))).toBe(true);
+      expect(mixed.result.fits?.includes(fitTint.seam)).toBe(true);
+      checkNormals(mesh, mixed.after);
+    }
+  });
+
+  it('requires unpainted support for a stroke and ignores the brush switch on the whole part', () => {
+    const model = modelOf(rippledSphere(1.2, { step: 0.095 }));
+    const triangles = Uint32Array.from({ length: model.mesh.triangleCount }, (_, i) => i);
+    const reconstruction = { ...reconstructionDefaults, heal: true };
+    const blank = solve(model, { triangles, reconstruction });
+    expect(blank.result.moved.length).toBe(0);
+    expect(blank.result.fits).toBeUndefined();
+    const full = solve(model, { reconstruction });
+    expect(full.result.moved.length).toBeGreaterThan(0);
+    expect(full.after.position).toEqual(solve(model).after.position);
+    expect(full.result.fits?.includes(fitTint.seam)).toBe(false);
+  });
+
   it('only moves painted interiors and keeps open borders and marked creases fixed', () => {
     const model = modelOf(
       heightField(1.5, (x, z) => 0.05 * Math.cos(x * 12) * Math.cos(z * 5), { step: 0.09 }),
