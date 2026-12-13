@@ -1498,6 +1498,45 @@ describe('Reconstruct', () => {
     checkNormals(mesh, { ...mesh, position: actual });
   });
 
+  it('straightens a notch along a sharp ridge without rounding its cross section or moving its anchors', () => {
+    // A 90 degree edge with two planar flanks and uneven sampling along its length.
+    const vertices: number[] = [],
+      faces: number[] = [];
+    for (let row = 0; row <= 20; row++) {
+      for (const x of [-1, 0, 1]) vertices.push(x, -Math.abs(x), row + 0.14 * (row % 2));
+      if (!row) continue;
+      for (const i of [row * 3 - 3, row * 3 - 2]) faces.push(i, i + 3, i + 1, i + 1, i + 3, i + 4);
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new Float32BufferAttribute(vertices, 3));
+    geometry.setIndex(faces);
+    const { mesh, topology, step } = modelOf(geometry);
+    const scan = scanOf(mesh, topology, step, () => {});
+    const v = (row: number) => mesh.weldOf[row * 3 + 1];
+    const pin = new Float32Array(mesh.weldedCount);
+    const mobility = new Float32Array(mesh.weldedCount).fill(1);
+    for (let row = 0; row <= 20; row++) {
+      pin[v(row)] = 1;
+      if (row >= 13) mobility[v(row)] = 0;
+    }
+    const after = mesh.position.slice();
+    after[3 * v(10) + 1] = -0.17;
+    after[3 * v(11) + 1] = 0.055;
+    settleJoins(scan, after, pin, mobility);
+    for (let row = 0; row <= 20; row++) {
+      const i = 3 * v(row);
+      if (!row || row >= 13) expect(dist(after, i, mesh.position, i)).toBe(0);
+      expect(Math.abs(after[i + 1])).toBeLessThan(0.05);
+      if (row === 20) break;
+      const left = new Float32Array(3),
+        right = new Float32Array(3);
+      triangleNormal({ ...mesh, position: after }, 4 * row + 1, left);
+      triangleNormal({ ...mesh, position: after }, 4 * row + 2, right);
+      expect(Math.abs(dot(left, 0, right, 0))).toBeLessThan(0.1);
+    }
+    checkNormals(mesh, { ...mesh, position: after });
+  });
+
   it('admits a lone sliver to fold repair while still holding folds in the surrounding sheet', () => {
     function held(width: number, raised: number, repair: boolean) {
       const geometry = new BufferGeometry();
