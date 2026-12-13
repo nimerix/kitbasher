@@ -125,6 +125,7 @@ import {
 } from './refine-sketch';
 import { patchRefinedGeometry, patchRefinedVertices } from './refine-preview';
 import type { RegionInput, RegionSolve } from './refine-region';
+import type { SurfaceKind, SurfaceReach } from './refine-surface';
 import type { NavigationMode } from './navigation';
 import { createSample } from './sample';
 import { useXR } from './xr-session';
@@ -443,6 +444,7 @@ export interface RefineStep {
   features: RefineFeature[];
   selected: string[];
   triangles: number[];
+  seams: number[];
   /** Whether the selected guide's last spline segment still took points. */
   drawing: boolean;
   planes: SketchPlane[];
@@ -492,6 +494,17 @@ export interface RefineSession {
   chosenPoint: RefinePointSelection | null;
   /** Painted triangles of the working surface: the region being made, or where Detect looks. */
   triangles: number[];
+  /** Separate from ordinary paint so changing the brush cannot turn a seam into a search boundary. */
+  seams: number[];
+  surface: {
+    tool: 'manual' | 'pick' | 'seams';
+    kind: SurfaceKind;
+    pickFit: SurfaceReach;
+    seamFit: SurfaceReach;
+    seamRadius: number | null;
+    colors: boolean;
+    running: boolean;
+  };
   /** The session's sketch planes, in the order they were made. */
   planes: SketchPlane[];
   /** Clicks the session waits for, or null. Never in a step. */
@@ -516,7 +529,7 @@ export interface RefineSession {
     /** The id of the plane the next guide is drawn on, or null. */
     plane: string | null;
   };
-  region: Omit<RegionInput, 'triangles'>;
+  region: Omit<RegionInput, 'triangles' | 'seams' | 'reach'>;
   brush: { kind: RefineBrush; strength: number };
   detect: Required<Omit<DetectOptions, 'triangles'>> & {
     where: 'part' | 'painted';
@@ -759,6 +772,12 @@ interface EditorState {
     each?: Record<string, Partial<RefineSession['region']>>,
   ) => void;
   setRefineBrush: (options: Partial<RefineSession['brush']>) => void;
+  setRefineSurface: (options: Partial<Omit<RefineSession['surface'], 'running'>>) => void;
+  fitRefineSurface: (triangle?: number) => Promise<void>;
+  cancelRefineSurface: () => void;
+  clearRefineSeams: () => void;
+  editRefineSeams: () => void;
+  adjustRefineRegion: (change: 'add' | 'subtract') => void;
   setRefineDetect: (options: Partial<Omit<RefineSession['detect'], 'running'>>) => void;
   setRefineClean: (options: Partial<Omit<RefineSession['clean'], 'running'>>) => void;
   /** Adds a point to the guide being drawn, starting one if none is selected. `close` is set when the point is the path's first point. */
@@ -826,7 +845,7 @@ interface EditorState {
   cancelRefineDrag: () => void;
   /** The handle drag under way was released: its draft is built on the next frame. */
   endRefineDrag: () => void;
-  detectRefine: () => Promise<void>;
+  detectRefine: (mode?: 'surface-map') => Promise<void>;
   cancelRefineDetect: () => void;
   /** Update recomputes the last clean from the same input and keeps its undo step. */
   cleanRefine: (action?: 'add' | 'update') => Promise<void>;
@@ -3757,6 +3776,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       refine.stage !== 'ready' ||
       !refineEdited(refine) ||
       refine.comparing ||
+      refine.surface.running ||
       refine.clean.running ||
       refine.detect.running
     )
@@ -3784,6 +3804,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       mode,
       edge,
       region,
+      surface: refine.surface,
       brush,
       detect: { ...detect, running: false },
       clean: { ...clean, running: false },
@@ -3805,6 +3826,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { refine } = get();
     const step = refine?.undo.at(-1);
     if (!refine?.model || !step) return;
+    refineSurface?.abort();
     const kept = trimRefineSteps(step.model, refine.undo.slice(0, -1), [
       ...refine.redo,
       refineStep(refine),
@@ -3818,6 +3840,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { refine } = get();
     const step = refine?.redo.at(-1);
     if (!refine?.model || !step) return;
+    refineSurface?.abort();
     const kept = trimRefineSteps(
       step.model,
       [...refine.undo, refineStep(refine)],
@@ -3835,6 +3858,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   setRefineMode: (mode) => {
     const changed = get().refine?.mode !== mode;
     if (changed) {
+      refineSurface?.abort();
       discardRefineStroke();
       cancelRefineDraft();
       clearRefineRest();
@@ -3918,6 +3942,37 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { refine } = get();
     if (refine) set({ refine: { ...refine, brush: { ...refine.brush, ...options } } });
   },
+  setRefineSurface: (options) => {
+    const { refine } = get();
+    if (!refine) return;
+    if (options.tool || options.kind || options.pickFit || options.seamFit) refineSurface?.abort();
+    set({
+      ...(options.tool && options.tool !== refine.surface.tool ? { painting: false } : {}),
+      refine: { ...refine, surface: { ...refine.surface, ...options } },
+    });
+  },
+  clearRefineSeams: () => {
+    const refine = readyRefine();
+    if (refine?.seams.length && !refine.surface.running) commitRefine({ seams: [] });
+  },
+  editRefineSeams: () => {
+    const refine = readyRefine();
+    if (!refine || !markingSeams(refine) || refine.surface.running) return;
+    const seams = new Set(refine.seams);
+    const selected = new Set(refine.selected);
+    const features = refine.features.filter((f) => {
+      if (f.state !== 'pending' || !selected.has(f.id) || f.feature.type !== 'region') return true;
+      const marks = f.feature.input.seams;
+      if (!marks?.length) return true;
+      for (const t of marks) seams.add(t);
+      selected.delete(f.id);
+      return false;
+    });
+    if (features.length !== refine.features.length)
+      commitRefine({ features, selected: [...selected], seams: [...seams].sort((a, b) => a - b) });
+  },
+  fitRefineSurface: (triangle) => fitSurface(triangle),
+  cancelRefineSurface: () => refineSurface?.abort(),
   setRefineDetect: (options) => {
     const { refine } = get();
     if (refine)
@@ -4358,23 +4413,74 @@ export const useEditor = create<EditorState>((set, get) => ({
       center,
       refineBrushRadius(state),
     );
+    const key = markingSeams(refine) ? 'seams' : 'triangles';
+    const before = refine[key];
     let triangles: number[];
     if (erase || state.brushErase) {
       const removed = new Set(under);
-      triangles = refine.triangles.filter((t) => !removed.has(t));
-    } else triangles = [...new Set([...refine.triangles, ...under])].sort((a, b) => a - b);
-    const same =
-      triangles.length === refine.triangles.length &&
-      triangles.every((t, i) => t === refine.triangles[i]);
+      triangles = before.filter((t) => !removed.has(t));
+    } else triangles = [...new Set([...before, ...under])].sort((a, b) => a - b);
+    const same = triangles.length === before.length && triangles.every((t, i) => t === before[i]);
     if (begin) {
       set({ painting: true });
-      commitRefine({ triangles: same ? refine.triangles : triangles });
-    } else if (!same) set({ refine: { ...refine, triangles } });
+      commitRefine({ [key]: same ? before : triangles });
+    } else if (!same) set({ refine: { ...refine, [key]: triangles } });
     return true;
+  },
+  adjustRefineRegion: (change) => {
+    const refine = readyRefine();
+    if (
+      !refine ||
+      refine.mode !== 'region' ||
+      refine.surface.tool !== 'manual' ||
+      !refine.triangles.length ||
+      refine.selected.length !== 1
+    )
+      return;
+    const target = refine.features.find((f) => f.id === refine.selected[0]);
+    if (target?.state !== 'pending' || target.feature.type !== 'region') return;
+    const input = target.feature.input;
+    const mask = new Set(input.triangles);
+    for (const t of refine.triangles) {
+      if (change === 'add') mask.add(t);
+      else mask.delete(t);
+    }
+    if (!mask.size || mask.size === input.triangles.length) {
+      get().notify(
+        mask.size
+          ? 'The paint does not change this region.'
+          : 'A region needs at least one triangle.',
+        'info',
+      );
+      return;
+    }
+    const seams = input.seams?.filter((t) => mask.has(t));
+    if (input.nearSeams && !seams?.length) {
+      get().notify(
+        'This would remove all the seam marks. Edit the marks in Seams instead.',
+        'info',
+      );
+      return;
+    }
+    const updated = {
+      ...input,
+      triangles: Uint32Array.from(mask).sort(),
+      ...(input.seams ? { seams, nearSeams: !!seams?.length && input.nearSeams } : {}),
+    };
+    commitRefine({
+      features: withProposal(refine, target.id, { type: 'region', input: updated }),
+      triangles: [],
+    });
   },
   makeRefineRegion: () => {
     const refine = readyRefine();
-    if (!refine || refine.mode !== 'region' || !refine.triangles.length) return;
+    if (
+      !refine ||
+      refine.mode !== 'region' ||
+      refine.surface.tool !== 'manual' ||
+      !refine.triangles.length
+    )
+      return;
     const feature: RefineFeature = {
       id: uid(),
       state: 'pending',
@@ -4410,7 +4516,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   },
   acceptRefine: (ids) => {
     const refine = readyRefine();
-    if (!refine || refine.draggingHandle || refine.draftStatus) return;
+    if (!refine || refine.draggingHandle || refine.draftStatus || refine.surface.running) return;
     const wanted = new Set(ids ?? drafted(refine).map((f) => f.id));
     const targets = refine.features.filter((f) => f.state === 'pending' && wanted.has(f.id));
     if (targets.length) acceptFeatures(refine, refine.features, targets);
@@ -4586,11 +4692,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     clearRefineRest();
     scheduleRefineDraft();
   },
-  detectRefine: async () => {
+  detectRefine: async (mode) => {
     const refine = readyRefine();
-    if (!refine || refine.detect.running || refine.clean.running) return;
+    if (!refine || refine.detect.running || refine.clean.running || refine.surface.running) return;
     const model = refine.model!;
-    const { where, kind, sensitivity, minLength, surfaceFit } = refine.detect;
+    const { sensitivity, minLength, surfaceFit } = refine.detect;
+    // A color map requested in Region leaves Detect's scope, edges and brush intact.
+    const map = mode === 'surface-map';
+    const kind = map ? 'region' : refine.detect.kind;
+    const where = map ? 'part' : refine.detect.where;
     const controller = new AbortController();
     refineJobs.add(controller);
     refineDetect = controller;
@@ -4600,7 +4710,13 @@ export const useEditor = create<EditorState>((set, get) => ({
       notify: false,
       cancel: () => controller.abort(),
     });
-    set({ refine: { ...refine, detect: { ...refine.detect, running: true } } });
+    set({
+      refine: {
+        ...refine,
+        detect: { ...refine.detect, running: true },
+        surface: map ? { ...refine.surface, colors: true } : refine.surface,
+      },
+    });
     let proposals: RefineProposal[] | null = null;
     let failure: unknown = null;
     try {
@@ -4645,7 +4761,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     // A new run replaces the detected proposals still pending and untouched, and leaves out what
     // is accepted. One the user edited is their work, and stays.
     const kept = current!.features.filter(
-      (f) => f.origin !== 'detected' || f.state !== 'pending' || f.edited,
+      (f) =>
+        f.origin !== 'detected' ||
+        f.state !== 'pending' ||
+        f.edited ||
+        (map && f.feature.type === 'edge'),
     );
     // Nothing new along, or mostly inside, what the run keeps: accepted, edited or hand-made.
     const found: RefineFeature[] = proposals
@@ -4671,6 +4791,8 @@ export const useEditor = create<EditorState>((set, get) => ({
       ids.has(id) ? [id] : heir.has(id) ? [heir.get(id)!] : [],
     );
     set({ refine: { ...current!, detect, features: [...kept, ...found], selected } });
+    if (map && !found.length)
+      get().notify('No surfaces found. Try a local pick or paint a seam.', 'info');
     if (
       selected.some((id, i) => id !== current!.selected[i]) ||
       selected.length !== current!.selected.length
@@ -4680,7 +4802,7 @@ export const useEditor = create<EditorState>((set, get) => ({
   cancelRefineDetect: () => refineDetect?.abort(),
   cleanRefine: async (action = 'add') => {
     const refine = readyRefine();
-    if (!refine || refine.clean.running || refine.detect.running) return;
+    if (!refine || refine.clean.running || refine.detect.running || refine.surface.running) return;
     const { where, running: _running, ...settings } = refine.clean;
     if (where === 'painted' && !refine.triangles.length) return;
     const previous = action === 'update' ? refine.undo.at(-1) : null;
@@ -4759,8 +4881,16 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { folds, skipped } = previous ? cleanRecords.get(refine.model!)! : latest;
     const publish = (next: Pick<RefineStep, 'model' | 'features'> & Partial<RefineSession>) => {
       const triangles = next.triangles ?? source.triangles;
-      cleanRecords.set(next.model, { where, features: next.features, triangles, folds, skipped });
-      commitRefine({ folds, skipped, triangles, ...next }, action === 'update');
+      const seams = next.seams ?? source.seams;
+      cleanRecords.set(next.model, {
+        where,
+        features: next.features,
+        triangles,
+        seams,
+        folds,
+        skipped,
+      });
+      commitRefine({ folds, skipped, triangles, seams, ...next }, action === 'update');
     };
     if (result.mesh) {
       // Square cut the surface: paint, regions and marked folds follow each split triangle into
@@ -4782,7 +4912,7 @@ export const useEditor = create<EditorState>((set, get) => ({
                   ...f,
                   feature: {
                     type: 'region',
-                    input: { ...f.feature.input, triangles: remap(f.feature.input.triangles) },
+                    input: remapRegion(f.feature.input, remap),
                   },
                 }
               : f,
@@ -4790,6 +4920,7 @@ export const useEditor = create<EditorState>((set, get) => ({
           ),
         ),
         triangles: [...remap(Uint32Array.from(source.triangles))],
+        seams: [...remap(Uint32Array.from(source.seams))],
         folds: remap(folds),
         skipped: remap(skipped),
       });
@@ -4817,17 +4948,17 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (notices.length) get().notify(notices.join(' '), 'info');
   },
   cancelRefineClean: () => refineClean?.abort(),
-  setRefineBrushRadius: (radius) =>
-    set((state) =>
-      state.refine && Number.isFinite(radius)
-        ? {
-            warpBrush: new Map(keptWarpBrush(state, state.warpBrush)).set(
-              state.refine.partId,
-              Math.max(0.05, Math.min(100, radius)),
-            ),
-          }
-        : {},
-    ),
+  setRefineBrushRadius: (radius) => {
+    const state = get();
+    const { refine } = state;
+    if (!refine || !Number.isFinite(radius)) return;
+    const size = Math.max(0.05, Math.min(100, radius));
+    if (markingSeams(refine)) {
+      set({ refine: { ...refine, surface: { ...refine.surface, seamRadius: size } } });
+    } else {
+      set({ warpBrush: new Map(keptWarpBrush(state, state.warpBrush)).set(refine.partId, size) });
+    }
+  },
   setOperation: (patch) =>
     set((state) => {
       const op = state.operation;
@@ -6280,10 +6411,11 @@ export const refineEdited = (refine: RefineSession) => refine.model !== refine.s
  * detected proposals are not the user's work.
  */
 export const refineHoldsWork = (
-  refine: Pick<RefineSession, 'model' | 'start' | 'features' | 'triangles'>,
+  refine: Pick<RefineSession, 'model' | 'start' | 'features' | 'triangles' | 'seams'>,
 ) =>
   refine.model !== refine.start ||
   refine.triangles.length > 0 ||
+  refine.seams.length > 0 ||
   refine.features.some((f) => f.state === 'pending' && (f.origin === 'hand' || !!f.edited));
 
 /** The geometry drawn in place of the part while a session on it has one. */
@@ -6309,6 +6441,16 @@ const newRefineSession = (part: Part, epoch: number): RefineSession => ({
   selected: [],
   chosenPoint: null,
   triangles: [],
+  seams: [],
+  surface: {
+    tool: 'manual',
+    kind: 'auto',
+    pickFit: 'standard',
+    seamFit: 'aggressive',
+    seamRadius: null,
+    colors: true,
+    running: false,
+  },
   planes: [],
   picking: null,
   edge: {
@@ -6545,6 +6687,7 @@ const refineStep = ({
   features,
   selected,
   triangles,
+  seams,
   drawing,
   planes,
 }: RefineSession): RefineStep => ({
@@ -6552,6 +6695,7 @@ const refineStep = ({
   features,
   selected,
   triangles,
+  seams,
   drawing,
   planes,
 });
@@ -6612,7 +6756,7 @@ export function commitRefine(next: Partial<RefineSession>, replaceLast = false) 
 // outside the history budget. Paint and proposals can change without replacing the model.
 const cleanRecords = new WeakMap<
   RefineModel,
-  Pick<RefineSession, 'features' | 'triangles' | 'folds' | 'skipped'> &
+  Pick<RefineSession, 'features' | 'triangles' | 'seams' | 'folds' | 'skipped'> &
     Pick<RefineSession['clean'], 'where'>
 >();
 export function canUpdateClean(refine: RefineSession) {
@@ -6623,12 +6767,151 @@ export function canUpdateClean(refine: RefineSession) {
     step.model !== refine.model &&
     record?.where === refine.clean.where &&
     record.features === refine.features &&
+    record.seams === refine.seams &&
     record.triangles === refine.triangles
   );
 }
 
 /** The detection running in the session, which Cancel aborts. */
 let refineDetect: AbortController | null = null;
+let refineSurface: AbortController | null = null;
+export const surfaceFitTitle = 'Fitting scan surfaces';
+
+/** Fit on a snapshot. The colour mask and the corresponding preview enter history together. */
+async function fitSurface(triangle?: number) {
+  const state = useEditor.getState(),
+    refine = readyRefine();
+  if (
+    !refine ||
+    state.tool !== 'refine' ||
+    refine.mode !== 'region' ||
+    refine.comparing ||
+    refine.clean.running ||
+    refine.detect.running ||
+    state.painting ||
+    state.navigationMode ||
+    state.temporaryOrbit ||
+    state.pivotPicking
+  )
+    return;
+  const { surface, seams } = refine;
+  const model = refine.model!;
+  if (
+    triangle === undefined
+      ? surface.tool !== 'seams' || !seams.length
+      : surface.tool !== 'pick' ||
+        !Number.isInteger(triangle) ||
+        triangle < 0 ||
+        triangle >= model.mesh.triangleCount
+  )
+    return;
+  // A second pick supersedes the first, even if its worker has already posted a reply.
+  refineSurface?.abort();
+  const controller = refineBuild();
+  refineSurface = controller;
+  const task = startTask({
+    title: surfaceFitTitle,
+    progress: 0,
+    notify: false,
+    cancel: () => controller.abort(),
+  });
+  useEditor.setState({ refine: { ...refine, surface: { ...surface, running: true } } });
+  let proposals: RefineProposal[] = [];
+  try {
+    proposals = await refineCode!.job.pickSurfaceJob(
+      model,
+      {
+        pick: triangle ?? Uint32Array.from(seams),
+        kind: surface.kind,
+        reach: triangle === undefined ? surface.seamFit : surface.pickFit,
+      },
+      controller.signal,
+      (progress) => updateTask(task, { progress }),
+    );
+  } catch (error) {
+    if (controller.signal.aborted) cancelTask(task);
+    else failTask(task, error instanceof Error ? error.message : String(error));
+    return;
+  } finally {
+    refineJobs.delete(controller);
+    if (refineSurface === controller) {
+      refineSurface = null;
+      const current = useEditor.getState().refine;
+      if (current?.id === refine.id)
+        useEditor.setState({
+          refine: { ...current, surface: { ...current.surface, running: false } },
+        });
+    }
+  }
+  const current = readyRefine();
+  if (
+    controller.signal.aborted ||
+    current?.id !== refine.id ||
+    current.mode !== 'region' ||
+    current.model !== model ||
+    current.seams !== seams ||
+    current.undo !== refine.undo ||
+    current.selected !== refine.selected
+  ) {
+    cancelTask(task);
+    return;
+  }
+  completeTask(task);
+  if (!proposals.length) {
+    state.notify(
+      triangle === undefined
+        ? 'No surface fit the marks. Brush both sides of a seam or choose a shape.'
+        : 'No surface fit here. Pick farther inside the feature or try a wider fit.',
+      'info',
+    );
+    return;
+  }
+  const covered = new Set<number>(),
+    matched = new Set<number>();
+  const picked: RefineFeature[] = proposals.map((feature) => {
+    if (feature.type === 'region') {
+      for (const t of feature.input.triangles) covered.add(t);
+      for (const t of feature.input.seams ?? []) matched.add(t);
+    }
+    return { id: uid(), state: 'pending', origin: 'hand', feature };
+  });
+  // Supersede the machine-generated fragments under a fit. Never silently delete an
+  // edited proposal, accepted work or another hand-painted region.
+  const kept = current.features.filter((f) => {
+    if (f.state !== 'pending' || f.feature.type !== 'region' || f.edited) return true;
+    const old = f.feature.input;
+    if (f.origin === 'hand' && !old.reach) return true;
+    if (old.seams?.length) {
+      // A second stroke on the same surface keeps the first. Only replace a previous
+      // seam fit if one new fit accounts for all its marks, with no edits to lose.
+      const marks = old.seams;
+      if (triangle !== undefined || !marks.every((t) => covered.has(t))) return true;
+      for (const next of picked) {
+        if (next.feature.type !== 'region') continue;
+        const input = next.feature.input;
+        if (!input.seams || insideShare(marks, input.triangles, model.mesh) < 1) continue;
+        const combined = new Set(input.seams);
+        for (const t of marks) combined.add(t);
+        next.feature = {
+          type: 'region',
+          input: { ...input, seams: Uint32Array.from(combined).sort() },
+        };
+        return false;
+      }
+      return true;
+    }
+    return insideShare(old.triangles, covered, model.mesh) <= repeatedRegionShare;
+  });
+  const remaining = matched.size ? seams.filter((t) => !matched.has(t)) : seams;
+  commitRefine({
+    features: [...kept, ...picked],
+    selected: picked.map((f) => f.id),
+    seams: remaining,
+    drawing: false,
+  });
+  if (triangle === undefined && remaining.length)
+    state.notify('Unmatched seam marks are still painted.', 'info');
+}
 /** The clean running in the session, which Cancel aborts. */
 let refineClean: AbortController | null = null;
 /** The activity title of a clean, which the panel finds its progress by. */
@@ -6726,6 +7009,7 @@ function releaseRefineState() {
   refineStroke = null;
   refineDrag = null;
   refineDetect = null;
+  refineSurface = null;
   refineClean = null;
   builtDraft = null;
   cancelRefineDraft();
@@ -6739,6 +7023,7 @@ export const heldRefineState = () =>
     refineStroke && 'stroke',
     refineDrag && 'drag',
     refineDetect && 'detection',
+    refineSurface && 'surface fit',
     refineClean && 'clean',
     draftFrame && 'frame',
     draftRest && 'rest',
@@ -7030,6 +7315,17 @@ function refreshSketchTriangles(feature: RefineFeature, mesh: RefineMesh): Refin
     : feature;
 }
 
+function remapRegion(
+  input: RegionInput,
+  remap: (triangles: Uint32Array) => Uint32Array,
+): RegionInput {
+  return {
+    ...input,
+    triangles: remap(input.triangles),
+    ...(input.seams ? { seams: remap(input.seams) } : {}),
+  };
+}
+
 /**
  * Bakes `targets`, pending features of `features`, into the working surface in list order as one
  * step. A feature that does not solve stays as it was and is reported. Changes nothing when none
@@ -7043,6 +7339,7 @@ function acceptFeatures(
   const { cut, edge, region } = refineCode!;
   let model = refine.model!;
   let triangles: Uint32Array = Uint32Array.from(refine.triangles);
+  let seams: Uint32Array = Uint32Array.from(refine.seams);
   let folds = noFolds,
     skipped = noFolds;
   const byId = new Map(features.map((f) => [f.id, f]));
@@ -7105,6 +7402,7 @@ function acceptFeatures(
       if (children?.size) {
         const remap = (t: Uint32Array) => cut.remapTriangles(t, children);
         triangles = remap(triangles);
+        seams = remap(seams);
         folds = remap(folds);
         skipped = remap(skipped);
         // Accepted regions follow too, so a later Detect can tell what they already cover.
@@ -7114,7 +7412,7 @@ function acceptFeatures(
               ...f,
               feature: {
                 type: 'region',
-                input: { ...f.feature.input, triangles: remap(f.feature.input.triangles) },
+                input: remapRegion(f.feature.input, remap),
               },
             });
       }
@@ -7164,6 +7462,7 @@ function acceptFeatures(
     selected: refine.selected.filter((id) => unchanged.has(id)),
     draft: null,
     triangles: [...triangles],
+    seams: [...seams],
     folds,
     skipped,
     drawing: false,
@@ -7250,8 +7549,12 @@ function mostlyNear(samples: Vec3[], curve: Pick<EdgeCurve, 'points' | 'closed'>
 }
 
 /** The share of the area of `triangles` that lies in `other`. */
-function insideShare(triangles: Uint32Array, other: Uint32Array, mesh: RefineMesh) {
-  const covered = new Set(other);
+function insideShare(
+  triangles: Uint32Array,
+  other: Uint32Array | ReadonlySet<number>,
+  mesh: RefineMesh,
+) {
+  const covered = other instanceof Uint32Array ? new Set(other) : other;
   let total = 0,
     inside = 0;
   for (const t of triangles) {
@@ -7562,9 +7865,17 @@ function readyRefine() {
   return refine?.stage === 'ready' && refine.model && refineCode ? refine : null;
 }
 
-/** The brush radius on the session's part: what was set on it, or Warp's fitted start. */
+const markingSeams = (refine: RefineSession) =>
+  refine.mode === 'region' && refine.surface.tool === 'seams';
+
+/** Start the seam brush a few triangles wide, independently of the larger Warp and paint brush. */
 export function refineBrushRadius(state: Pick<EditorState, 'scene' | 'refine' | 'warpBrush'>) {
   const { refine, warpBrush } = state;
+  if (refine?.model && markingSeams(refine))
+    return (
+      refine.surface.seamRadius ??
+      Math.max(0.05, Math.min(100, Number((5 * refine.model.step).toPrecision(1))))
+    );
   const set = refine && warpBrush.get(refine.partId);
   if (typeof set === 'number') return set;
   const part = refine && state.scene.parts.find((part) => part.id === refine.partId);
@@ -7575,7 +7886,9 @@ export function refineBrushRadius(state: Pick<EditorState, 'scene' | 'refine' | 
 export const paintingRefine = (state: Pick<EditorState, 'tool' | 'refine'>) =>
   state.tool === 'refine' &&
   !state.refine?.comparing &&
-  (state.refine?.mode === 'region' ||
+  ((state.refine?.mode === 'region' &&
+    state.refine.surface.tool !== 'pick' &&
+    !state.refine.surface.running) ||
     (state.refine?.mode === 'detect' && state.refine.detect.where === 'painted') ||
     (state.refine?.mode === 'clean' && state.refine.clean.where === 'painted'));
 

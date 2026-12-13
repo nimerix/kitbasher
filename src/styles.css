@@ -4906,9 +4906,17 @@ optgroup {
   color: var(--muted);
 }
 /* Ends takes the whole row, with its title above, so a resolved "Auto (Fade)" fits each select. */
-.refine-choice:has(> .refine-ends) {
+.refine-choice:has(> .refine-ends),
+.refine-choice.refine-fit {
   grid-template-columns: minmax(0, 1fr);
   gap: 5px;
+}
+.refine-fit-summary {
+  margin: 12px 0 6px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
 }
 .refine-ends {
   display: grid;

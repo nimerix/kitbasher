@@ -73,7 +73,13 @@ import {
   toast,
   trianglesArea,
 } from '../helpers/refine-session';
-import { rippledSphere, rivetedPlate, softBox, softCylinder } from '../helpers/soft-edges';
+import {
+  heightField,
+  rippledSphere,
+  rivetedPlate,
+  softBox,
+  softCylinder,
+} from '../helpers/soft-edges';
 
 const job = vi.hoisted(() => ({ failure: null as Error | null }));
 vi.mock('../../src/core/refine-job', async (importOriginal) => {
@@ -425,6 +431,7 @@ describe('refine session steps', () => {
       features: [],
       selected: [],
       triangles: [],
+      seams: [],
       drawing: false,
       planes: [],
     });
@@ -834,6 +841,199 @@ describe('refine guides', () => {
     expect(session().draft).toBeNull();
     expect(differingAttributes(preview, fresh())).toEqual([]);
     expect(session().preview).toBe(preview);
+  });
+});
+
+describe('picking and editing scan surfaces', () => {
+  const currentRegion = () => {
+    const proposal = session().features.find((f) => f.id === session().selected[0])!.feature;
+    if (proposal.type !== 'region') throw new Error('Expected a region');
+    return proposal.input;
+  };
+  const start = async () => {
+    const geometry = heightField(2, (x) => 0.085 * Math.exp(-((x / 0.092) ** 2)), {
+      step: 0.08,
+      ripple: 0,
+      noise: 0,
+      indexed: true,
+    });
+    setup([boxPart({ geometry })], ['box']);
+    await ready();
+    editor().setRefineMode('region');
+    return session().model!;
+  };
+  const ridge = Array.from({ length: 7 }, (_, i): [number, number, number] => [
+    0,
+    0.085,
+    (i - 3) * 0.4,
+  ]);
+
+  it('fits a seam independently of ordinary paint, previews, accepts and undoes it', async () => {
+    const model = await start();
+    editor().setRefineBrushRadius(0.8);
+    paint([[1, 0, 1]]);
+    const originalPaint = session().triangles;
+    editor().setRefineSurface({ tool: 'seams', kind: 'plane' });
+    expect(refineBrushRadius(editor())).toBeLessThan(0.8);
+    editor().setRefineBrushRadius(0.31);
+    paint(ridge);
+    const marks = session().seams;
+    expect(marks.length).toBeGreaterThan(100);
+    expect(session().triangles).toBe(originalPaint);
+    paint([ridge[3]], true);
+    expect(session().seams.length).toBeLessThan(marks.length);
+    editor().undoRefine();
+    expect(session().seams).toBe(marks);
+    editor().clearRefineSeams();
+    expect(session().seams).toEqual([]);
+    editor().undoRefine();
+    editor().setRefineMode('detect');
+    expect(refineBrushRadius(editor())).toBe(0.8);
+    editor().setRefineMode('region');
+    expect(refineBrushRadius(editor())).toBe(0.31);
+    await editor().fitRefineSurface();
+    expect(session().seams).toEqual([]);
+    expect(session().triangles).toBe(originalPaint);
+    expect(session().features).toHaveLength(1);
+    expect(currentRegion()).toMatchObject({
+      treatment: 'flatten',
+      nearSeams: true,
+      reach: 'aggressive',
+    });
+    expect([...currentRegion().seams!]).toEqual(marks);
+    expect(session().model).toBe(model);
+    expect(session().draft).not.toBeNull();
+    const v = nearestVertex(model, [0, 0.085, 0]);
+    expect(model.mesh.position[3 * v + 1]).toBeGreaterThan(0.07);
+    editor().acceptRefine();
+    expect(session().model!.mesh.position[3 * v + 1]).toBeLessThan(0.01);
+    editor().undoRefine();
+    expect(session().model).toBe(model);
+    editor().undoRefine();
+    expect(session().seams).toBe(marks);
+    expect(session().features).toHaveLength(0);
+    editor().redoRefine();
+    expect(currentRegion().nearSeams).toBe(true);
+    expect(session().seams).toEqual([]);
+  });
+
+  it('reopens marks for editing and combines successive strokes on the same surface', async () => {
+    await start();
+    editor().setRefineSurface({ tool: 'seams', kind: 'plane' });
+    editor().setRefineBrushRadius(0.32);
+    paint(ridge.slice(0, 3));
+    const first = session().seams;
+    await editor().fitRefineSurface();
+    paint(ridge.slice(4));
+    const last = session().seams;
+    await editor().fitRefineSurface();
+    expect(session().features).toHaveLength(1);
+    const combined = [...first, ...last].sort((a, b) => a - b);
+    expect([...currentRegion().seams!]).toEqual(combined);
+    editor().editRefineSeams();
+    expect(session().seams).toEqual(combined);
+    expect(session().features).toEqual([]);
+    expect(session().draft).toBeNull();
+    editor().undoRefine();
+    expect(session().seams).toEqual([]);
+    expect([...currentRegion().seams!]).toEqual(combined);
+    editor().setRefineSurface({ tool: 'manual' });
+    editor().setRefineBrushRadius(0.5);
+    paint(ridge);
+    editor().adjustRefineRegion('subtract');
+    expect(currentRegion().nearSeams).toBe(true);
+    expect(toast()).toContain('remove all the seam marks');
+  });
+
+  it('maps the surface from Region without consuming paint, marks, or detected edges', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineDetect({ kind: 'edge', minLength: 0.75 });
+    await editor().detectRefine();
+    const edges = session().features;
+    expect(edges.length).toBeGreaterThan(0);
+    editor().setRefineMode('region');
+    paint([[0, 1.5, 0]]);
+    editor().setRefineSurface({ tool: 'seams', colors: false });
+    paint([[0.5, 1.5, 0]]);
+    editor().setRefineDetect({ where: 'painted' });
+    const { triangles, seams, detect } = session();
+    await editor().detectRefine('surface-map');
+    expect(session().mode).toBe('region');
+    expect(session().triangles).toBe(triangles);
+    expect(session().seams).toBe(seams);
+    expect(session().surface.colors).toBe(true);
+    expect(session().detect).toEqual(detect);
+    expect(session().features.some((f) => f.feature.type === 'region')).toBe(true);
+    expect(session().features.filter((f) => f.feature.type === 'edge')).toEqual(edges);
+  });
+
+  it('changes a picked outline with ordinary paint, preserving edits across detection', async () => {
+    await start();
+    const seed = surfacePoint([-1, 0, 0]).triangle;
+    editor().setRefineSurface({ tool: 'pick', kind: 'plane' });
+    expect(paintingRefine(editor())).toBe(false);
+    await editor().fitRefineSurface(seed);
+    const outline = currentRegion().triangles;
+    expect(outline).toContain(seed);
+    expect(session().triangles).toEqual([]);
+    editor().setRefineSurface({ tool: 'manual' });
+    editor().setRefineBrushRadius(0.3);
+    paint([[-1, 0, 0]]);
+    const cut = session().triangles;
+    editor().adjustRefineRegion('subtract');
+    const shorter = currentRegion().triangles;
+    expect(shorter.length).toBe(outline.length - cut.length);
+    expect(shorter).not.toContain(seed);
+    expect(session().triangles).toEqual([]);
+    editor().undoRefine();
+    expect(currentRegion().triangles).toBe(outline);
+    expect(session().triangles).toBe(cut);
+    editor().redoRefine();
+    paint([[-1, 0, 0]]);
+    editor().adjustRefineRegion('add');
+    expect(currentRegion().triangles).toEqual(outline);
+    const edited = session().features[0];
+    expect(edited.edited).toBe(true);
+    editor().setRefineMode('detect');
+    editor().setRefineDetect({ kind: 'region', surfaceFit: 'wide' });
+    await editor().detectRefine();
+    expect(session().features).toContain(edited);
+  });
+
+  it('cancels in-flight fits on a new pick, tool change, undo or session exit', async () => {
+    await start();
+    editor().setRefineSurface({ tool: 'pick', kind: 'plane' });
+    const left = surfacePoint([-1, 0, 0]).triangle;
+    const right = surfacePoint([1, 0, 0]).triangle;
+    const first = editor().fitRefineSurface(left);
+    expect(session().surface.running).toBe(true);
+    const last = editor().fitRefineSurface(right);
+    await Promise.all([first, last]);
+    expect(session().surface.running).toBe(false);
+    expect(session().features).toHaveLength(1);
+    expect(currentRegion().triangles).toContain(right);
+    expect(currentRegion().triangles).not.toContain(left);
+    const switched = editor().fitRefineSurface(left);
+    editor().setRefineSurface({ tool: 'seams' });
+    await switched;
+    expect(session().features).toHaveLength(1);
+    paint(ridge);
+    const marks = session().seams;
+    const cancelled = editor().fitRefineSurface();
+    editor().cancelRefineSurface();
+    await cancelled;
+    expect(session().seams).toBe(marks);
+    const undone = editor().fitRefineSurface();
+    editor().undoRefine();
+    await undone;
+    expect(session().seams.length).toBeLessThan(marks.length);
+    expect(session().features).toHaveLength(1);
+    const closing = editor().fitRefineSurface();
+    editor().cancelRefine();
+    await closing;
+    expect(editor().refine).toBeNull();
+    expect(heldRefineState()).toEqual([]);
   });
 });
 
@@ -1546,6 +1746,7 @@ describe('refine lifecycle edges', () => {
       features: [],
       selected: [],
       triangles: [],
+      seams: [],
       drawing: false,
       planes: [],
     });

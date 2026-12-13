@@ -24,7 +24,7 @@ import {
   useAlongPreset,
 } from './helpers/refine';
 import { serializeGeometry } from '../../src/core/geometry';
-import { slottedPlate } from '../helpers/soft-edges';
+import { heightField, slottedPlate } from '../helpers/soft-edges';
 import type { RegionSolve } from '../../src/core/refine-region';
 import type { RefineMode } from '../../src/core/store';
 import type { BufferGeometry } from 'three';
@@ -343,6 +343,123 @@ const modelPoints = (page: Page, vertices: number[]) =>
     },
     vertices,
   );
+
+test('picks the curved wall of a scan and edits its outline with the manual brush', async ({
+  page,
+}) => {
+  await openRefine(page, { scene: cylinderFixture });
+  const choose = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  await choose('Region');
+  await choose('Pick');
+  await choose('Wider');
+  await clickSurface(page, [0, 0, 3]);
+  await expect(page.getByText(/triangles selected/)).toBeVisible();
+  const selected = () =>
+    inStore(page, (s) => {
+      const r = s.refine!;
+      const f = r.features.find((f) => r.selected.includes(f.id))?.feature;
+      return f?.type === 'region'
+        ? { length: f.input.triangles.length, shape: f.input.shape, reach: f.input.reach }
+        : null;
+    });
+  const picked = await selected();
+  expect(picked).toMatchObject({ shape: 'cylinder', reach: 'wide' });
+  expect(picked!.length).toBeGreaterThan(500);
+  expect(await inStore(page, (s) => s.refine!.triangles.length)).toBe(0);
+  await expect.poll(() => previewOffModel(page)).toBeGreaterThan(0.005);
+  await choose('Manual');
+  await brushRadius(page, 0.45);
+  await clickSurface(page, [0, 0, 3]);
+  await page.getByRole('button', { name: 'Subtract paint' }).click();
+  expect((await selected())!.length).toBeLessThan(picked!.length);
+  await undo(page);
+  await expect.poll(selected).toEqual(picked);
+  await choose('Pick');
+  await page.getByRole('button', { name: 'Dismiss', exact: true }).click();
+  await expect.poll(() => previewOffModel(page)).toBeLessThan(1e-5);
+  await expect(page.getByRole('button', { name: 'Apply', exact: true })).toBeDisabled();
+});
+
+test('detects colored surfaces, paints a seam and applies only the reviewed correction', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const geometry = heightField(2.4, (x) => 0.085 * Math.exp(-((x / 0.092) ** 2)), {
+    step: 0.08,
+    ripple: 0.002,
+    noise: 0.001,
+    indexed: true,
+  });
+  const scene = {
+    ...fixture,
+    parts: [{ ...fixture.parts[0], geometry: serializeGeometry(geometry) }],
+  };
+  await openRefine(page, { scene, view: '7' });
+  const source = await partMesh(page);
+  const choose = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await choose('Detect');
+  await choose('Surfaces');
+  await expect(page.getByRole('radio', { name: 'Standard' })).toBeChecked();
+  await choose('Aggressive');
+  await button('Find surfaces').click();
+  await expect(button('Edit seams')).toBeEnabled();
+  expect(await inStore(page, (s) => s.refine!.detect.surfaceFit)).toBe('aggressive');
+  await button('Edit seams').click();
+  await expect(page.getByRole('radio', { name: 'Seams' })).toBeChecked();
+  const colors = page.getByRole('switch', { name: 'Surface colors' });
+  await expect(colors).toBeChecked();
+  await page.getByLabel('Look for', { exact: true }).selectOption('plane');
+  await brushRadius(page, 0.31);
+  await drag(page, [
+    [0, 0.085, -1.2],
+    [0, 0.085, 1.2],
+  ]);
+  const marks = () => inStore(page, (s) => s.refine!.seams.length);
+  const marked = await marks();
+  expect(marked).toBeGreaterThan(150);
+  expect(await inStore(page, (s) => s.refine!.triangles.length)).toBe(0);
+  await button('Clear marks').click();
+  expect(await marks()).toBe(0);
+  await undo(page);
+  await expect.poll(marks).toBe(marked);
+  await button('Fit across seams').click();
+  const local = page.getByRole('switch', { name: 'Only near strokes' });
+  await expect(local).toBeChecked();
+  await expect.poll(() => previewOffModel(page)).toBeGreaterThan(0.055);
+  expect(await marks()).toBe(0);
+  await button('Edit marks').click();
+  await expect.poll(marks).toBe(marked);
+  await expect.poll(() => previewOffModel(page)).toBeLessThan(1e-5);
+  await button('Fit across seams').click();
+  await expect(local).toBeChecked();
+  await local.click();
+  await expect(local).not.toBeChecked();
+  await local.click();
+  await colors.click();
+  await expect(colors).not.toBeChecked();
+  expect(await partMesh(page)).toEqual(source);
+  await expect(button('Apply')).toBeDisabled();
+  await button('Accept').click();
+  const ridgeHeight = () =>
+    inStore(page, (s) => {
+      const { position, weldedCount } = s.refine!.model!.mesh;
+      let peak = 0;
+      for (let i = 0; i < weldedCount; i++)
+        if (Math.abs(position[3 * i]) < 0.1 && Math.abs(position[3 * i + 2]) < 0.9)
+          peak = Math.max(peak, position[3 * i + 1]);
+      return peak;
+    });
+  expect(await ridgeHeight()).toBeLessThan(0.01);
+  await undo(page);
+  await expect.poll(ridgeHeight).toBeGreaterThan(0.07);
+  await redo(page);
+  await expect.poll(ridgeHeight).toBeLessThan(0.01);
+  await button('Apply').click();
+  await expect.poll(() => partMesh(page)).not.toEqual(source);
+  await undo(page);
+  await expect.poll(() => partMesh(page)).toEqual(source);
+});
 
 test('paints a region and runs each treatment', async ({ page }) => {
   await openRefine(page);

@@ -91,6 +91,7 @@ export interface GestureBinding {
   mode: RefineMode;
   /** The brush a stroke started with; null for a handle drag or a proposal press. */
   kind: RefineBrush | null;
+  surface?: RefineSession['surface']['tool'];
 }
 
 /** The binding of a gesture starting now, or null without a ready session. */
@@ -105,6 +106,7 @@ export function gestureBinding(
     partId: refine.partId,
     mode: refine.mode,
     kind: stroke ? refine.brush.kind : null,
+    ...(refine.mode === 'region' ? { surface: refine.surface.tool } : {}),
   };
 }
 
@@ -120,6 +122,7 @@ export function bindingBroken(
     refine.id !== binding.session ||
     refine.partId !== binding.partId ||
     refine.mode !== binding.mode ||
+    (binding.surface !== undefined && refine.surface.tool !== binding.surface) ||
     (binding.kind !== null && refine.brush.kind !== binding.kind)
   );
 }

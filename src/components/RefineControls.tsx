@@ -5,6 +5,7 @@ import { isTaskActive, useActivity } from '../core/activity';
 import { cleanDefaults, hardSurfaceDefaults } from '../core/refine-clean-settings';
 import type { EdgeInput, EdgePosition, EdgeSolve } from '../core/refine-edge';
 import type { RegionInput, RegionSolve, RegionShape, Treatment } from '../core/refine-region';
+import type { SurfaceKind, SurfaceReach } from '../core/refine-surface';
 import {
   canUpdateClean,
   cleanTitle,
@@ -15,6 +16,7 @@ import {
   refineEdited,
   refinePointRemovable,
   refineSolved,
+  surfaceFitTitle,
   useEditor,
   type RefineFeature,
   type RefineSession,
@@ -62,6 +64,7 @@ const panelView = (refine: RefineSession | null) =>
     picking: refine.picking,
     edge: refine.edge,
     region: refine.region,
+    surface: refine.surface,
     brush: refine.brush,
     detect: refine.detect,
     clean: refine.clean,
@@ -720,14 +723,223 @@ function PaintControls() {
   );
 }
 
-function RegionControls({ view, targets, owned }: ModeProps) {
+function SurfaceColors({ view }: Pick<ModeProps, 'view'>) {
+  return (
+    <SwitchRow
+      title="Surface colors"
+      label="Surface colors"
+      checked={view.surface.colors}
+      mixed={false}
+      onChange={(colors) => editor().setRefineSurface({ colors })}
+    />
+  );
+}
+
+function SurfaceFit({
+  value,
+  onChange,
+}: {
+  value: SurfaceReach;
+  onChange: (value: SurfaceReach) => void;
+}) {
+  return (
+    <div className="refine-choice refine-fit">
+      <span>Surface fit</span>
+      <RadioGroup
+        label="Surface fit"
+        className="display-segmented"
+        value={value}
+        options={[
+          { id: 'standard', label: 'Standard', title: 'Follow the measured scan noise' },
+          { id: 'wide', label: 'Wider', title: 'Allow more variation across a surface' },
+          {
+            id: 'aggressive',
+            label: 'Aggressive',
+            title: 'Bridge larger seams. Check nearby details before accepting.',
+          },
+        ]}
+        onChange={onChange}
+      />
+    </div>
+  );
+}
+
+function SeamBrush({ busy, reviewing }: { busy: boolean; reviewing: boolean }) {
+  const marked = useEditor((s) => !!s.refine?.seams.length);
+  return (
+    <>
+      <p className="anchor-help">Brush along the seam, covering both sides. Hold Alt to erase.</p>
+      <BrushSettings />
+      {reviewing ? (
+        <button
+          className="button secondary full-width refine-spaced"
+          onClick={() => editor().editRefineSeams()}
+        >
+          Edit marks
+        </button>
+      ) : null}
+      {!reviewing || marked ? (
+        <div className="warp-gap-row">
+          <button
+            className="button secondary"
+            disabled={!marked}
+            onClick={() => editor().clearRefineSeams()}
+          >
+            Clear marks
+          </button>
+          <button
+            className="button primary"
+            disabled={!marked || busy}
+            onClick={() => void editor().fitRefineSurface()}
+          >
+            Fit across seams
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+const detectTitle = 'Finding edges and surfaces';
+
+function FitProgress({ detecting = false }: { detecting?: boolean }) {
+  const title = detecting ? detectTitle : surfaceFitTitle;
+  const progress = useActivity(
+    (s) => s.tasks.find((task) => task.title === title && isTaskActive(task))?.progress,
+  );
+  return (
+    <>
+      <div className="job-inline-progress" role="status">
+        <p>
+          {title}
+          {progress != null ? ` · ${Math.round(progress * 100)}%` : ''}
+        </p>
+        <progress
+          aria-label={detecting ? 'Detection progress' : 'Surface fit progress'}
+          max={1}
+          value={progress ?? undefined}
+        />
+      </div>
+      <button
+        className="button secondary full-width refine-spaced"
+        onClick={() => (detecting ? editor().cancelRefineDetect() : editor().cancelRefineSurface())}
+      >
+        {detecting ? 'Cancel' : 'Cancel fit'}
+      </button>
+    </>
+  );
+}
+
+function RegionSelection({ view, targets }: Pick<ModeProps, 'view' | 'targets'>) {
   const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
+  const { tool, running, kind, pickFit, seamFit } = view.surface;
+  const marking = tool === 'seams';
+  const mapped = view.features.some((f) => f.state === 'pending' && f.feature.type === 'region');
+  const reviewing = targets.some(
+    (f) => f.feature.type === 'region' && f.feature.input.seams?.length,
+  );
+  return (
+    <>
+      <Choice
+        label="Selection"
+        value={tool}
+        options={[
+          { id: 'manual', label: 'Manual' },
+          { id: 'pick', label: 'Pick' },
+          { id: 'seams', label: 'Seams' },
+        ]}
+        onChange={(tool) => editor().setRefineSurface({ tool })}
+      />
+      {view.detect.running ? (
+        <FitProgress detecting />
+      ) : mapped ? (
+        <SurfaceColors view={view} />
+      ) : tool !== 'manual' && !running ? (
+        <button
+          className="button secondary full-width"
+          disabled={view.clean.running}
+          onClick={() => void editor().detectRefine('surface-map')}
+        >
+          Find surfaces on part
+        </button>
+      ) : null}
+      {tool === 'manual' ? (
+        <>
+          <PaintControls />
+          {targets.length === 1 ? (
+            <div className="warp-gap-row">
+              <button
+                className="button secondary"
+                disabled={!painted}
+                onClick={() => editor().adjustRefineRegion('add')}
+              >
+                Add paint
+              </button>
+              <button
+                className="button secondary"
+                disabled={!painted}
+                onClick={() => editor().adjustRefineRegion('subtract')}
+              >
+                Subtract paint
+              </button>
+            </div>
+          ) : null}
+          <button
+            className="button secondary full-width refine-spaced"
+            disabled={!painted}
+            onClick={() => editor().makeRefineRegion()}
+          >
+            Make region
+          </button>
+        </>
+      ) : running ? (
+        <FitProgress />
+      ) : (
+        <>
+          <label className="brush-radius">
+            <span>Look for</span>
+            <select
+              aria-label="Look for"
+              value={kind}
+              onChange={(event) =>
+                editor().setRefineSurface({ kind: event.target.value as SurfaceKind })
+              }
+            >
+              <option value="auto">Auto</option>
+              <option value="plane">Plane</option>
+              <option value="cylinder">Cylinder</option>
+              <option value="sphere">Sphere</option>
+              <option value="cone">Cone</option>
+            </select>
+          </label>
+          <SurfaceFit
+            value={marking ? seamFit : pickFit}
+            onChange={(fit) =>
+              editor().setRefineSurface(marking ? { seamFit: fit } : { pickFit: fit })
+            }
+          />
+          {marking ? (
+            <SeamBrush busy={view.detect.running || view.clean.running} reviewing={reviewing} />
+          ) : (
+            <p className="anchor-help">Click inside a feature to preview its fitted surface.</p>
+          )}
+        </>
+      )}
+    </>
+  );
+}
+
+function RegionControls({ view, targets, owned }: ModeProps) {
   const inputs = targets.map((f) => f.feature.input as RegionInput);
+  const manual = view.surface.tool === 'manual';
+  const selection = <RegionSelection view={view} targets={targets} />;
+  if (view.surface.running || (!manual && !targets.length)) return selection;
   const defaults = view.region;
   const treatment = settingOf(inputs, (i) => i.treatment, defaults.treatment);
   const shape = settingOf(inputs, (i) => i.shape, defaults.shape);
   const strength = settingOf(inputs, (i) => i.strength, defaults.strength);
   const keepDetail = settingOf(inputs, (i) => i.keepDetail, defaults.keepDetail);
+  const nearSeams = settingOf(inputs, (i) => !!i.nearSeams, true);
   const values = (pick: (input: Omit<RegionInput, 'triangles'>) => number | null) =>
     inputs.length ? inputs.map(pick) : [pick(defaults)];
   const solve =
@@ -762,14 +974,27 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   const fitted = !shape.mixed && shape.value === 'auto' ? fittedLabel(solve?.fitted ?? null) : null;
   return (
     <>
-      <PaintControls />
-      <button
-        className="button secondary full-width refine-spaced"
-        disabled={!painted}
-        onClick={() => editor().makeRefineRegion()}
-      >
-        Make region
-      </button>
+      {selection}
+      {!manual ? (
+        <>
+          <p className="refine-fit-summary" role="status">
+            {inputs.length === 1
+              ? `${inputs[0].triangles.length.toLocaleString()} triangles selected`
+              : `${inputs.length} surfaces selected`}
+          </p>
+          <PreviewOffHint />
+        </>
+      ) : null}
+      {inputs.length && inputs.every((input) => input.seams?.length) ? (
+        <SwitchRow
+          title="Only near strokes"
+          label="Only near strokes"
+          checked={nearSeams.value}
+          mixed={nearSeams.mixed}
+          onChange={(nearSeams) => set({ nearSeams })}
+        />
+      ) : null}
+      {!manual ? <FeatureActions targets={targets} /> : null}
       <Choice<Treatment>
         label="Treatment"
         value={treatment.mixed ? null : treatment.value}
@@ -883,7 +1108,7 @@ function RegionControls({ view, targets, owned }: ModeProps) {
           <p className="anchor-help">The longest ripple Smooth removes.</p>
         </>
       ) : null}
-      <FeatureActions targets={targets} />
+      {manual ? <FeatureActions targets={targets} /> : null}
     </>
   );
 }
@@ -918,15 +1143,10 @@ function BrushControls({ view, targets, owned }: ModeProps) {
   );
 }
 
-const detectTitle = 'Finding edges and surfaces';
-
 function DetectControls({ view, targets, owned }: ModeProps) {
   const waiting = useEditor((s) => !!(s.refine?.draftStatus || s.refine?.draggingHandle));
   const { detect, features } = view;
   const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
-  const task = useActivity((s) =>
-    s.tasks.find((task) => task.title === detectTitle && isTaskActive(task)),
-  );
   const pending = useMemo(() => features.filter((f) => f.state === 'pending'), [features]);
   const ids = targets.map((f) => f.id);
   const index = ids.length === 1 ? pending.findIndex((f) => f.id === ids[0]) : -1;
@@ -962,6 +1182,17 @@ function DetectControls({ view, targets, owned }: ModeProps) {
           onChange={(where) => editor().setRefineDetect({ where })}
         />
         {detect.where === 'painted' ? <PaintControls /> : null}
+        {detect.kind !== 'edge' ? (
+          <>
+            <SurfaceFit
+              value={detect.surfaceFit}
+              onChange={(surfaceFit) => editor().setRefineDetect({ surfaceFit })}
+            />
+            <p className="anchor-help">
+              Wider fits can join surfaces across seams. Check nearby details before accepting.
+            </p>
+          </>
+        ) : null}
         <SliderSetting
           label="Sensitivity"
           value={detect.sensitivity}
@@ -987,25 +1218,13 @@ function DetectControls({ view, targets, owned }: ModeProps) {
         </label>
       </fieldset>
       {detect.running ? (
-        <>
-          <div className="job-inline-progress" role="status">
-            <p>
-              {detectTitle}
-              {task?.progress != null ? ` · ${Math.round(task.progress * 100)}%` : ''}
-            </p>
-            <progress aria-label="Detection progress" max={1} value={task?.progress ?? undefined} />
-          </div>
-          <button
-            className="button secondary full-width refine-spaced"
-            onClick={() => editor().cancelRefineDetect()}
-          >
-            Cancel
-          </button>
-        </>
+        <FitProgress detecting />
       ) : (
         <button
           className="button primary full-width refine-spaced"
-          disabled={view.clean.running || (detect.where === 'painted' && !painted)}
+          disabled={
+            view.clean.running || view.surface.running || (detect.where === 'painted' && !painted)
+          }
           onClick={() => void editor().detectRefine()}
         >
           {detect.kind === 'edge'
@@ -1015,6 +1234,21 @@ function DetectControls({ view, targets, owned }: ModeProps) {
               : 'Find edges and surfaces'}
         </button>
       )}
+      {pending.some((f) => f.feature.type === 'region') ? (
+        <>
+          <SurfaceColors view={view} />
+          <button
+            className="button secondary full-width refine-spaced"
+            disabled={detect.running}
+            onClick={() => {
+              editor().setRefineMode('region');
+              editor().setRefineSurface({ tool: 'seams', colors: true });
+            }}
+          >
+            Edit seams
+          </button>
+        </>
+      ) : null}
       {pending.length ? (
         <>
           <div className="refine-review">
@@ -1082,7 +1316,8 @@ function CleanControls({ view, owned }: ModeProps) {
     !clean.depth &&
     !clean.square &&
     !clean.repairFolds;
-  const disabled = view.detect.running || idle || (clean.where === 'painted' && !painted);
+  const disabled =
+    view.detect.running || view.surface.running || idle || (clean.where === 'painted' && !painted);
   const autoSize = manualStart(autoRule('size', model), cleanSizeRange);
   return (
     <>
@@ -1406,6 +1641,7 @@ export function RefineControls() {
             part.locked ||
             view.comparing ||
             view.clean.running ||
+            view.surface.running ||
             view.detect.running
           }
           title={

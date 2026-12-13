@@ -15,7 +15,11 @@ import { refineLeaveHint } from './refine-panel';
 import { IconButton } from './ui';
 
 /** The status hint for each Refine mode, naming the brush size keys as bound. */
-function refineHints(mode: RefineMode | 'building', smaller: string, larger: string) {
+function refineHints(
+  mode: RefineMode | 'building' | 'pick' | 'seams',
+  smaller: string,
+  larger: string,
+) {
   switch (mode) {
     case 'building':
       return 'Preparing the surface…';
@@ -23,6 +27,10 @@ function refineHints(mode: RefineMode | 'building', smaller: string, larger: str
       return 'Use Clean for the whole scan or place an edge guide. Enter accepts, Esc dismisses.';
     case 'region':
       return 'Paint the area to treat. Alt erases.';
+    case 'pick':
+      return 'Click inside a surface to fit it. Use Manual to adjust the selection.';
+    case 'seams':
+      return 'Brush over a seam, then choose Fit across seams. Alt erases.';
     case 'brush':
       return `Drag across the surface.${smaller && larger ? ` ${smaller} and ${larger} change the brush size.` : ''}`;
     case 'detect':
@@ -46,7 +54,9 @@ function useStatusHint(orbitHint: string) {
       s.tool === 'refine' && s.refine
         ? s.refine.stage === 'building'
           ? 'building'
-          : s.refine.mode
+          : s.refine.mode === 'region' && s.refine.surface.tool !== 'manual'
+            ? s.refine.surface.tool
+            : s.refine.mode
         : undefined,
     ),
     // Escape keeps the tool while leaving would lose work, so the hint says how to leave.

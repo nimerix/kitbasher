@@ -43,6 +43,10 @@ export function refineKey(
   action: 'cancel' | 'delete' | 'apply',
 ) {
   const refine = state.refine?.stage === 'ready' ? state.refine : null;
+  if (refine?.surface.running) {
+    if (action === 'cancel') state.cancelRefineSurface();
+    return true;
+  }
   const point = refine && chosenRefinePoint(refine);
   if (action === 'cancel') {
     if (refine?.picking) {

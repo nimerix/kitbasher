@@ -314,6 +314,8 @@ const PartMesh = memo(function PartMesh({
       }
       if (refine.mode === 'edge')
         state.addRefinePoint({ triangle: event.faceIndex, position: event.point.toArray() });
+      else if (refine.mode === 'region' && refine.surface.tool === 'pick')
+        void state.fitRefineSurface(event.faceIndex);
       else if (refine.mode === 'detect') {
         // Proposals near the pointer are taken before this; here a click picks a region under it.
         const region = refineRegionAt(refine, event.faceIndex);
