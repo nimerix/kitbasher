@@ -16,7 +16,13 @@ import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
 import { closedMesh, modelOf } from '../helpers/refine';
-import { heightField, rippledSphere, softBox, softCylinder } from '../helpers/soft-edges';
+import {
+  heightField,
+  rippledSphere,
+  rivetedPlate,
+  softBox,
+  softCylinder,
+} from '../helpers/soft-edges';
 
 const options: CleanInput = {
   ...cleanDefaults,
@@ -209,6 +215,60 @@ describe('Reconstruct', () => {
     const { result } = solve(model);
     expect(result.moved.length).toBe(0);
     expect(result.held).toBe(0);
+  });
+
+  it('meets the cylinder wall at both flat ends around the entire circumference', () => {
+    const model = modelOf(softCylinder(1.35, 0.9, 0.13));
+    const { after } = solve(model);
+    const error = ({ position: p, weldedCount }: RefineMesh) => {
+      const bins = new Float64Array(64).fill(Infinity);
+      for (let v = 0; v < weldedCount; v++) {
+        const x = p[v * 3],
+          y = p[v * 3 + 1],
+          z = p[v * 3 + 2];
+        const sector =
+          (Math.floor((Math.atan2(x, z) / (2 * Math.PI) + 1) * 32) % 32) + (y > 0 ? 32 : 0);
+        bins[sector] = Math.min(
+          bins[sector],
+          Math.hypot(Math.hypot(x, z) - 1.35, Math.abs(y) - 0.9),
+        );
+      }
+      return Math.max(...bins);
+    };
+    expect(error(model.mesh)).toBeGreaterThan(0.05);
+    expect(error(after)).toBeLessThan(0.008);
+    checkNormals(model.mesh, after);
+  });
+
+  it('reconstructs all corners of a plate while keeping its rounded relief', () => {
+    const { geometry, rivets } = rivetedPlate();
+    const model = modelOf(geometry);
+    const { after } = solve(model);
+    const { after: smoothed } = solve(model, {
+      reconstruction: { ...reconstructionDefaults, detail: 0 },
+    });
+    for (const x of [3, -3])
+      for (const y of [0.5, -0.5])
+        for (const z of [2, -2]) {
+          let error = Infinity;
+          for (let v = 0; v < after.weldedCount; v++)
+            error = Math.min(error, dist([x, y, z], 0, after.position, v * 3));
+          expect(error).toBeLessThan(0.006);
+        }
+    for (const rivet of rivets) {
+      const height = ({ position: p, weldedCount }: RefineMesh) => {
+        let peak = 0;
+        for (let v = 0; v < weldedCount; v++) {
+          if (Math.hypot(p[v * 3] - rivet.x, p[v * 3 + 2] - rivet.z) < rivet.radius)
+            peak = Math.max(peak, p[v * 3 + 1] - 0.5);
+        }
+        return peak;
+      };
+      expect(Math.abs(height(after) - rivet.height)).toBeLessThan(0.015);
+      expect(height(smoothed)).toBeLessThan(height(after) * 0.75);
+    }
+    expect(closedMesh(after)).toBe(true);
+    checkNormals(model.mesh, after);
   });
 
   it('keeps the closed mesh, scales the fit, and ignores hidden filter settings', () => {
