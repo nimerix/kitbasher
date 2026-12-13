@@ -8,6 +8,7 @@ import { fitForms, restoreForms, yieldToEdges } from './forms';
 import { fittingFrame } from './frame';
 import { freeform } from './freeform';
 import { safePositions } from './guard';
+import { settleJoins } from './joins';
 import { fitJunctions } from './junctions';
 import { fitPosts } from './posts';
 import { fitProfiles, releaseFragments } from './profiles';
@@ -245,7 +246,7 @@ export function reconstruct(
   sweeps.finish(result, detail);
   finishPanels?.(result);
   ribbing?.finish(result.mesh.position);
-  finishPosts(result);
+  const transition = finishPosts(result);
   collars.finish(result);
   finishRelief(result, relief);
   finishSlots(result, profiles, slots);
@@ -254,6 +255,10 @@ export function reconstruct(
   finishFlares(result, flares, profiles);
   finishSeats(result, seats, profiles);
   report(0.82);
+  const mobility = Float32Array.from(forms.weight, (w) => ease((0.63 - w) / 0.43));
+  for (const v of reserved) mobility[v] = transition.get(v) ?? 0;
+  for (const [v, { gain }] of ribbing?.tubes ?? []) mobility[v] *= ease((0.33 - gain) / 0.33);
+  settleJoins(scan, result.mesh.position, profiles.pin, mobility);
   frame?.toWorld(result.mesh.position);
   const guarded = safePositions(
     world,

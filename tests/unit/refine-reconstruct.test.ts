@@ -19,6 +19,7 @@ import { fitFlares } from '../../src/core/reconstruct/flares';
 import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
 import { safePositions } from '../../src/core/reconstruct/guard';
 import { supportGuides } from '../../src/core/reconstruct/guides';
+import { settleJoins } from '../../src/core/reconstruct/joins';
 import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitPosts } from '../../src/core/reconstruct/posts';
 import { fitProfiles, releaseFragments } from '../../src/core/reconstruct/profiles';
@@ -1405,6 +1406,37 @@ describe('Reconstruct', () => {
     }
     expect(error).toBeLessThan(0.00001);
     expect(moved).toBeCloseTo(4.1 * step, 6);
+  });
+
+  it('relaxes a sharp join between patches without changing a supported crease or a fixed wall', () => {
+    const geometry = new BufferGeometry();
+    geometry.setAttribute(
+      'position',
+      new Float32BufferAttribute([-1, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0], 3),
+    );
+    geometry.setIndex([0, 1, 2, 1, 0, 3]);
+    const { mesh, topology, step } = modelOf(geometry);
+    const scan = scanOf(mesh, topology, step, () => {});
+    const [u, v, a, b] = mesh.weldOf;
+    const proposal = mesh.position.slice();
+    proposal[3 * u + 2] = proposal[3 * v + 2] = 1;
+    const pin = new Float32Array(mesh.weldedCount);
+    const mobility = new Float32Array(mesh.weldedCount).fill(1);
+    mobility[a] = mobility[b] = 0;
+    const actual = proposal.slice();
+    pin[u] = pin[v] = 1;
+    settleJoins(scan, actual, pin, mobility.slice());
+    expect(actual).toEqual(proposal);
+    pin.fill(0);
+    settleJoins(scan, actual, pin, mobility);
+    expect(dist(actual, 3 * a, proposal, 3 * a)).toBe(0);
+    expect(dist(actual, 3 * b, proposal, 3 * b)).toBe(0);
+    const left = new Float32Array(3),
+      right = new Float32Array(3);
+    triangleNormal({ ...mesh, position: actual }, 0, left);
+    triangleNormal({ ...mesh, position: actual }, 1, right);
+    expect(dot(left, 0, right, 0)).toBeGreaterThan(0.94);
+    checkNormals(mesh, { ...mesh, position: actual });
   });
 
   it('only straightens a backwards sliver with fold repair and three agreeing neighbours', () => {
