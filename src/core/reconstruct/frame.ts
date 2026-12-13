@@ -1,4 +1,5 @@
 import { along, at, cross, dot, unit, type Scan } from './scan';
+import type { Vec3 } from '../types';
 
 /**
  * Shape sampling uses the coordinate bits. A change of placement in the
@@ -31,6 +32,9 @@ export function fittingFrame(world: Scan) {
       ...world,
       mesh: { ...mesh, position, flipped: false, clearance: mesh.clearance / step },
       step: 1,
+    },
+    worldOffset([dx, dy, dz]: Vec3): Vec3 {
+      return x.map((a, k) => step * (dx * a + dy * y[k] + dz * z[k])) as Vec3;
     },
     toWorld(proposal: Float64Array) {
       for (let i = 0; i < position.length; i += 3) {

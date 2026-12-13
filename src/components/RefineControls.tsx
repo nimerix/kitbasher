@@ -15,6 +15,7 @@ import {
   cleanTitle,
   fittedPaint,
   guidePlacements,
+  reconstructionAdded,
   reconstructionFits,
   reconstructionSpecks,
   refineDraftLimit,
@@ -1333,6 +1334,7 @@ function CleanControls({ view, owned }: ModeProps) {
   const title = cleanTitle(clean);
   const model = view.model!;
   const fits = reconstruction && reconstructionFits(model);
+  const added = reconstruction && reconstructionAdded(model);
   const legend = useMemo(() => fits && fitKey.filter(({ id }) => fits.includes(id)), [fits]);
   const painted = useEditor((s) => (s.refine?.triangles.length ?? 0) > 0);
   const task = useActivity((s) =>
@@ -1452,6 +1454,26 @@ function CleanControls({ view, owned }: ModeProps) {
                   onChange={(bridge) => set({ reconstruction: { ...reconstruction, bridge } })}
                 />
                 <p className="anchor-help">Continue matching curves across scan seams.</p>
+                {clean.where === 'part' && reconstruction.detail > 0 ? (
+                  <>
+                    <SwitchRow
+                      title="Subdivide ribs"
+                      label="Subdivide ribs"
+                      checked={reconstruction.subdivide}
+                      mixed={false}
+                      onChange={(subdivide) =>
+                        set({ reconstruction: { ...reconstruction, subdivide } })
+                      }
+                    />
+                    {reconstruction.subdivide || added ? (
+                      <p className="anchor-help">
+                        {added
+                          ? `${added.toLocaleString()} extra triangles on fitted ribs in this preview.`
+                          : 'Add triangles where a curved cable has fine, repeated ribs.'}
+                      </p>
+                    ) : null}
+                  </>
+                ) : null}
               </>
             ) : null}
           </>

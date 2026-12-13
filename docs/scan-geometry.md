@@ -53,7 +53,10 @@ on connected triangles across the full part, even for a painted repair.
 - For a [ribbed cable](../src/core/reconstruct/ribbed-tubes.ts), follow the
   repeated pattern around the bend. Fit the cable's [path, radius and rib
   spacing](../src/core/reconstruct/rib-path.ts) together. On a panel or a
-  short run, use the local pattern alone.
+  short run, use the local pattern alone. For a whole part with **Fine
+  detail** above zero, **Subdivide ribs** can [sample the fitted curve
+  between vertices](../src/core/reconstruct/sample-ribs.ts). It splits
+  both faces sharing an edge and checks the result again for folds.
 - Recover a [raised outline and its backing](../src/core/reconstruct/relief.ts)
   from a series of height cuts. Fit the [recess around a plate](../src/core/reconstruct/relief-channel.ts)
   where the scan shows a continuous floor and both walls. Leave an open step
@@ -73,7 +76,10 @@ on connected triangles across the full part, even for a painted repair.
   [Limit displacement](../src/core/reconstruct/guard.ts) after blending the
   selected strengths. Reduce movement near thin or crossed triangles.
 
-The fit changes vertex coordinates while keeping triangle identities.
+By default, the fit moves vertices and keeps the triangles. If **Subdivide
+ribs** adds triangles, the preview shows how many. Painting on a subdivided
+face marks its original triangle so the stroke survives changes in sampling.
+Updating with **Painted area** returns to the original triangle layout.
 **Repair folds** allows a local correction where a triangle already folds
 back over its neighbors. The tool cannot fill holes or determine dimensions
 that the scan lost. Check mating clearances before printing.

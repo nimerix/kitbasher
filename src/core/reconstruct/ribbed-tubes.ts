@@ -1,7 +1,7 @@
 import { VertexNormals } from '../refine-curvature';
 import type { Vec3 } from '../types';
 import { at, clamp, dot, ease, unit, type Scan } from './scan';
-import { fitRibPath, type Signal, project, phase, frequencyAt } from './rib-path';
+import { chordOffset, fitRibPath, type Signal, project, phase, frequencyAt } from './rib-path';
 
 const tau = 2 * Math.PI;
 
@@ -10,6 +10,13 @@ export interface Vote {
   s: number;
   weight: number;
   dir: Vec3;
+}
+
+export interface RibTarget {
+  next: Vec3;
+  gain: number;
+  curve: NonNullable<ReturnType<typeof fitRibPath>>;
+  time: number;
 }
 
 /** Follow a connected series of ribs around a bend. The local wave
@@ -30,7 +37,7 @@ export function ribbedTubes(
   } = scan;
   const field = new VertexNormals(scan.mesh, scan.topology);
   const visited = new Set<number>(),
-    goals = new Map<number, { next: Vec3; gain: number }>();
+    goals = new Map<number, RibTarget>();
   const sorted = [...votes]
     .filter(([, a]) => a.weight > 0.29)
     .sort((a, b) => b[1].weight - a[1].weight);
@@ -95,11 +102,10 @@ export function ribbedTubes(
         for (let l = path.length / 3 - 1; l >= 2; l--)
           curve = curve * t + l * (l - 1) * dot(radial, 0, path, l * 3);
         const dd = ((dt * pitch) / tau) * clamp(0.5 - ((r * curve) / (speed * speed)) * 0.5) * 2;
-        // Chords between samples fall inside the round section and
-        // attenuate the peaks. Compensate at triangle interiors.
-        const dr = (h * h) / (9 * radius) + radius + 1.105 * amp * Math.cos(a + dt) - r;
+        const rise = amp * Math.cos(a + dt);
+        const dr = radius + rise + chordOffset(h, radius, rise) - r;
         const next = radial.map((x, k) => p[i + k] + x * dr + tangent[k] * dd) as Vec3;
-        goals.set(v, { next, gain: g });
+        goals.set(v, { next, gain: g, curve: fit, time: t });
       }
       if (d >= 23 || e > 1.15 || nd < 0.68) continue;
       for (let j = start[v]; j < start[v + 1]; j++) {

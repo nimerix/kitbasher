@@ -33,6 +33,11 @@ export const releases: Release[] = [
         text: 'Turn on Fit colors to see the recovered surfaces. Set separate fit strengths inside and outside the paint, or use Rebuild under paint to remove a seam.',
         guide: 'refine',
       },
+      {
+        kind: 'new',
+        text: 'Reconstruct follows ribbed cables around bends. Turn on Subdivide ribs to add triangles along the fitted curves.',
+        guide: 'refine',
+      },
     ],
   },
   {

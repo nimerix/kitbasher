@@ -10,6 +10,8 @@ export interface ReconstructionSettings {
   bridge: boolean;
   /** Replace a painted seam using only samples beyond the stroke. */
   heal: boolean;
+  /** Add intermediate samples on fitted ribs in a whole-part preview. */
+  subdivide: boolean;
 }
 
 export const reconstructionDefaults: ReconstructionSettings = {
@@ -18,6 +20,7 @@ export const reconstructionDefaults: ReconstructionSettings = {
   detail: 1,
   bridge: true,
   heal: false,
+  subdivide: false,
 };
 
 /** One-based indices in Refine's surface palette. Zero leaves the scan visible.

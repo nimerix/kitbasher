@@ -24,7 +24,13 @@ import {
   useAlongPreset,
 } from './helpers/refine';
 import { serializeGeometry } from '../../src/core/geometry';
-import { heightField, rippledSphere, slottedPlate, speckledSphere } from '../helpers/soft-edges';
+import {
+  heightField,
+  ribbedBend,
+  rippledSphere,
+  slottedPlate,
+  speckledSphere,
+} from '../helpers/soft-edges';
 import type { RegionSolve } from '../../src/core/refine-region';
 import type { RefineMode } from '../../src/core/store';
 import type { BufferGeometry } from 'three';
@@ -2011,6 +2017,55 @@ test('drops detached specks only on request for the current whole-part fit', asy
   await page.keyboard.press('Escape');
   await undo(page);
   await expect.poll(() => partMesh(page)).toEqual(original);
+});
+
+test('carries paint between the original triangle layout and subdivided ribs', async ({ page }) => {
+  const { geometry, bend } = ribbedBend(0.67, 0.39);
+  geometry.computeVertexNormals();
+  const scene = {
+    ...fixture,
+    parts: [{ ...fixture.parts[0], geometry: serializeGeometry(geometry) }],
+  };
+  await openRefine(page, { scene });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const select = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  const count = () => inStore(page, (s) => s.refine!.model!.mesh.triangleCount);
+  const painted = () => inStore(page, (s) => s.refine!.triangles);
+  const original = await count();
+  await select('Clean');
+  await select('Reconstruct');
+  const subdivide = page.getByRole('switch', { name: 'Subdivide ribs' });
+  await expect(subdivide).not.toBeChecked();
+  await subdivide.click();
+  await button('Reconstruct surface').click();
+  await expect(page.getByText(/extra triangles on fitted ribs/)).toBeVisible();
+  const dense = await count();
+  expect(dense).toBeGreaterThan(original);
+  await select('Painted area');
+  await expect(subdivide).toHaveCount(0);
+  await brushRadius(page, 0.45);
+  await clickSurface(page, [bend * Math.cos(0.8), bend * Math.sin(0.8), 0.67]);
+  const onRibs = await painted();
+  expect(onRibs.some((t) => t >= original)).toBe(true);
+  await button('Update reconstruction').click();
+  await expect.poll(count).toBe(original);
+  const onScan = await painted();
+  expect(onScan).toEqual(onRibs.filter((t) => t < original));
+  await select('Whole part');
+  await button('Update reconstruction').click();
+  await expect.poll(count).toBe(dense);
+  expect(await painted()).toEqual(onRibs);
+  await undo(page);
+  expect(await count()).toBe(dense);
+  expect(await painted()).toEqual(onRibs);
+  await undo(page);
+  expect(await painted()).toHaveLength(0);
+  await button('Apply').click();
+  await expect.poll(() => inStore(page, (s) => s.refine?.stage)).toBe('ready');
+  expect(await count()).toBe(dense);
+  await page.keyboard.press('Escape');
+  await undo(page);
+  expect(await inStore(page, (s) => s.scene.parts[0].geometry.index!.count)).toBe(original * 3);
 });
 
 test('shows fit colors, paints on the result and refits from the same scan', async ({ page }) => {

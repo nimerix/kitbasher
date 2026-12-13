@@ -4430,12 +4430,17 @@ export const useEditor = create<EditorState>((set, get) => ({
       refineBrushRadius(state),
     );
     const key = markingSeams(refine) ? 'seams' : 'triangles';
+    // Until Apply, painting an added face selects its source triangle.
+    // A refit can then change the sampling without losing part of a stroke.
+    const groups =
+      key === 'triangles' ? cleanRecords.get(refine.model!)?.subdivision?.groups : undefined;
+    const hit = groups ? [...under].flatMap((t) => groups.get(t) ?? t) : under;
     const before = refine[key];
     let triangles: number[];
     if (erase || state.brushErase) {
-      const removed = new Set(under);
+      const removed = new Set(hit);
       triangles = before.filter((t) => !removed.has(t));
-    } else triangles = [...new Set([...before, ...under])].sort((a, b) => a - b);
+    } else triangles = [...new Set([...before, ...hit])].sort((a, b) => a - b);
     const same = triangles.length === before.length && triangles.every((t, i) => t === before[i]);
     if (begin) {
       set({ painting: true });
@@ -4831,6 +4836,14 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (action === 'update' && !canUpdateClean(refine)) return;
     const refit = previous && reconstructionSource(refine);
     const model = refit ?? previous?.model ?? refine.model!;
+    const prior = refit ? cleanRecords.get(refine.model!)?.subdivision : undefined;
+    const paint = prior
+      ? [...new Set(refine.triangles.map((t) => prior.groups.get(t)?.[0] ?? t))].sort(
+          (a, b) => a - b,
+        )
+      : refit
+        ? refine.triangles
+        : (previous?.triangles ?? refine.triangles);
     const controller = new AbortController();
     refineJobs.add(controller);
     refineClean = controller;
@@ -4848,12 +4861,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         model,
         {
           ...settings,
-          triangles:
-            where === 'painted'
-              ? Uint32Array.from(
-                  refit ? refine.triangles : (previous?.triangles ?? refine.triangles),
-                )
-              : null,
+          triangles: where === 'painted' ? Uint32Array.from(paint) : null,
         },
         controller.signal,
         (progress) => updateTask(taskId, { progress }),
@@ -4907,10 +4915,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     // A stroke or drag under way began on the surface this replaces.
     discardRefineStroke();
     const latest = get().refine!;
-    // A prior Square may have split triangles. Start again with the original paint,
-    // features and warnings, so a changed cut cannot leave stale triangle references.
-    const source = refit ? latest : (previous ?? latest);
+    // Restore guides and warnings from before the cut. A reconstruction
+    // also carries back any paint the user added on the finer preview.
+    const source = prior
+      ? { features: prior.features, seams: prior.seams, triangles: paint }
+      : refit
+        ? latest
+        : (previous ?? latest);
     const { folds, skipped } = previous ? cleanRecords.get(refine.model!)! : latest;
+    let subdivision: RefineSubdivision | undefined;
     const publish = (next: Pick<RefineStep, 'model' | 'features'> & Partial<RefineSession>) => {
       const triangles = next.triangles ?? source.triangles;
       const seams = next.seams ?? source.seams;
@@ -4923,6 +4936,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         skipped,
         fits: result.fits,
         specks: result.specks,
+        subdivision,
         reconstruction: settings.reconstruction ? new WeakSet([model]) : undefined,
       });
       // A brush stroke made on the result is its own undo step. Keep it
@@ -4931,14 +4945,23 @@ export const useEditor = create<EditorState>((set, get) => ({
       commitRefine({ folds, skipped, triangles, seams, ...next }, replace);
     };
     if (result.mesh) {
-      // Square cut the surface: paint, regions and marked folds follow each split triangle into
-      // the triangles it became.
+      // Paint, regions and warnings follow a split into its children.
       const mesh = result.mesh;
       const children = new Map<number, number[]>();
       for (let i = 0; i < result.split.length; i += 2) {
         const child = result.split[i],
           parent = result.split[i + 1];
         children.set(parent, [...(children.get(parent) ?? [parent]), child]);
+      }
+      if (settings.reconstruction) {
+        const groups = new Map<number, number[]>();
+        for (const group of children.values()) for (const t of group) groups.set(t, group);
+        subdivision = {
+          groups,
+          features: source.features,
+          seams: source.seams,
+          added: result.split.length / 2,
+        };
       }
       const remap = (t: Uint32Array) => refineCode!.cut.remapTriangles(t, children);
       publish({
@@ -6794,6 +6817,14 @@ export function commitRefine(next: Partial<RefineSession>, replaceLast = false) 
   scheduleRefineDraft();
 }
 
+interface RefineSubdivision {
+  /** Shared by all the children. The first face retains the original ID. */
+  groups: Map<number, number[]>;
+  features: RefineFeature[];
+  seams: number[];
+  added: number;
+}
+
 // Key by the output so undo/redo restores the option to update. Never hold an extra mesh
 // outside the history budget. Paint and proposals can change without replacing the model.
 const cleanRecords = new WeakMap<
@@ -6802,6 +6833,7 @@ const cleanRecords = new WeakMap<
     Pick<RefineSession['clean'], 'where'> & {
       fits?: Uint8Array;
       specks?: CleanResult['specks'];
+      subdivision?: RefineSubdivision;
       reconstruction?: WeakSet<RefineModel>;
     }
 >();
@@ -6809,6 +6841,8 @@ const cleanRecords = new WeakMap<
 /** The labels belong to this exact preview, including after undo. */
 export const reconstructionFits = (model: RefineModel) => cleanRecords.get(model)?.fits;
 export const reconstructionSpecks = (model: RefineModel) => cleanRecords.get(model)?.specks;
+export const reconstructionAdded = (model: RefineModel) =>
+  cleanRecords.get(model)?.subdivision?.added;
 
 /** Let the user inspect the repaired surface without a tint. New or
  * edited strokes must always be visible until they have been fitted. */
@@ -6820,8 +6854,8 @@ export function fittedPaint(refine: RefineSession) {
   );
 }
 
-/** Reconstruction preserves triangle identities. The current paint can
- * therefore be replayed on the input even after painting on the preview.
+/** Reconstruction retains the correspondence to the source triangles,
+ * so a stroke painted on the preview can be replayed on the input.
  * Only reference models the undo budget is already keeping. */
 function reconstructionSource(refine: RefineSession) {
   if (!refine.clean.reconstruction || !refine.model) return;

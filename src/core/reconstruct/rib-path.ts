@@ -31,7 +31,7 @@ interface Observation {
 
 /** Measure a point normal to the fitted centreline. Start at the turn
  * suggested by the surrounding ridges, and stay on this stretch of cable. */
-export function project(path: number[], p: Float64Array, i: number, t: number): Observation {
+export function project(path: number[], p: ArrayLike<number>, i: number, t: number): Observation {
   const radial: Vec3 = [0, 0, 0],
     tangent: Vec3 = [0, 0, 0];
   let r = 0,
@@ -87,6 +87,11 @@ function frequency(errors: number[], weights: number[], times: number[], span: n
 
 export const phase = (q: number[], t: number) => q[0] + t * (q[1] + t * (q[2] + t * q[3]));
 export const frequencyAt = (q: number[], t: number) => q[1] + t * (2 * q[2] + 3 * t * q[3]);
+
+/** Chords between samples fall inside the round section and attenuate
+ * the peaks. Offset the vertices to center the error over each face. */
+export const chordOffset = (step: number, radius: number, rise: number) =>
+  (step * step) / (9 * radius) + 0.105 * rise;
 
 /** A changing bend, circular section and periodic relief share one
  * parameter. Initial centres come from the positions and normal offsets.
