@@ -1,4 +1,11 @@
-import { BoxGeometry, BufferGeometry, Float32BufferAttribute, Matrix4, Vector3 } from 'three';
+import {
+  BoxGeometry,
+  BufferGeometry,
+  Float32BufferAttribute,
+  Matrix4,
+  TorusGeometry,
+  Vector3,
+} from 'three';
 import { describe, expect, it } from 'vitest';
 import { cleanSurface, type CleanInput } from '../../src/core/refine-clean';
 import {
@@ -25,7 +32,7 @@ import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitPosts } from '../../src/core/reconstruct/posts';
 import { fitProfiles, releaseFragments } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
-import { projectCurve, reachableArc } from '../../src/core/reconstruct/rims';
+import { projectCurve, reachableArc, rimSector } from '../../src/core/reconstruct/rims';
 import { fitRoundEnds } from '../../src/core/reconstruct/round-ends';
 import { fitCircle, onCircle, type Circle } from '../../src/core/refine-polyline';
 import { dist, dot, measure, next, scanOf } from '../../src/core/reconstruct/scan';
@@ -496,6 +503,27 @@ describe('Reconstruct', () => {
     expect(reachableArc(p, h, path, adjusted)).toBe(adjusted);
   });
 
+  it('limits an open lip to the measured sector even when the arc crosses the angle cut', () => {
+    const circle: Circle = { centre: [0, 0, 0], radius: 2, u: [1, 0, 0], v: [0, 1, 0], rms: 0 };
+    const samples = [2.6, 3, 3.5, 4];
+    // The points after the tip continue between both radii and in the
+    // plane of the lip. They belong to a different surface.
+    const p = new Float64Array(
+      [2, 1.6]
+        .flatMap((r) => samples.map((a) => [r * Math.sin(a), r * Math.cos(a), 0]))
+        .concat(
+          [4.05, 4.1, 4.25, 2.5, 2.3, 0].map((a) => [1.8 * Math.sin(a), 1.8 * Math.cos(a), 0]),
+        )
+        .flat(),
+    );
+    const edge = Array.from({ length: 8 }, (_, i) => i);
+    const weight = rimSector(p, circle, edge, 0.05);
+    expect(edge.map(weight)).toEqual(edge.map(() => 1));
+    expect(weight(8)).toBeCloseTo(0.5);
+    expect(weight(9)).toBeCloseTo(0);
+    for (const i of [10, 11, 12, 13]) expect(weight(i)).toBeCloseTo(0);
+  });
+
   it('continues the two edges of an arch to the end walls across a raised seam', () => {
     const radius = 3.2,
       span = 1.17,
@@ -667,6 +695,20 @@ describe('Reconstruct', () => {
     expect(error.degrees).toBeLessThan(2);
     expect(error.rms).toBeLessThan(0.003);
     checkNormals(model.mesh, after);
+  });
+
+  it('releases a long open trace on a cable crown while preserving a closed edge', () => {
+    const { mesh, topology, step } = modelOf(new TorusGeometry(1.3, 0.38, 34, 128));
+    const scan = scanOf(mesh, topology, step, () => {});
+    const field = measure(scan);
+    const crown = mesh.weldOf.subarray(0, 128);
+    const pin = new Float32Array(mesh.weldedCount);
+    for (const v of crown.subarray(0, 64)) pin[v] = 1;
+    supportGuides(scan, field, pin, new Set());
+    expect(pin.some(Boolean)).toBe(false);
+    for (const v of crown) pin[v] = 1;
+    supportGuides(scan, field, pin, new Set());
+    expect(crown.every((v) => pin[v] === 1)).toBe(true);
   });
 
   it('keeps a groove continuous through isolated smooth samples and fades its free end', () => {
