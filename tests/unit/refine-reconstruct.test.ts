@@ -641,6 +641,34 @@ describe('Reconstruct', () => {
     expect(solve(model, { triangles: new Uint32Array() }).result.moved.length).toBe(0);
   });
 
+  it('limits sideways motion without denting a smooth fitted wall', () => {
+    const { mesh, topology, step } = modelOf(
+      heightField(1, () => 0, { step: 0.08, ripple: 0.004 }),
+    );
+    const scan = scanOf(mesh, topology, step, () => {});
+    const proposal = mesh.position.slice();
+    for (let v = 0; v < mesh.weldedCount; v++) {
+      proposal[3 * v] += step * 5.4;
+      proposal[3 * v + 1] = step * 0.8;
+    }
+    const { position } = safePositions(
+      scan,
+      proposal,
+      new Float32Array(mesh.weldedCount),
+      new Uint8Array(mesh.weldedCount).fill(1),
+      1,
+      () => {},
+    );
+    let error = 0,
+      moved = 0;
+    for (let i = 0; i < mesh.weldedCount * 3; i += 3) {
+      error = Math.max(error, Math.abs(position[i + 1] - proposal[i + 1]));
+      moved = Math.max(moved, dist(mesh.position, i, position, i));
+    }
+    expect(error).toBeLessThan(0.00001);
+    expect(moved).toBeCloseTo(4.1 * step, 6);
+  });
+
   it('backs off a new crossing even when neither face has flipped', () => {
     const geometry = new BufferGeometry();
     geometry.setAttribute(
