@@ -220,8 +220,8 @@ export function reconstruct(
   report(0.65);
   const collars = fitCollars(scan, original, profiles, reserved);
   releaseFragments(scan, profiles, reserved);
-  const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   const restoreBends = freeform(scan, original, profiles, forms, reserved);
+  const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   const finishSteps = settings.bridge
     ? bridgeSteps(scan, original, paths, profiles, forms.weight, reserved)
     : undefined;
