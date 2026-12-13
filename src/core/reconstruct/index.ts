@@ -14,6 +14,7 @@ import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
 import { clamp, measure, scanOf } from './scan';
+import { bridgeSteps } from './seams';
 import { fitSeats, finishSeats } from './seats';
 import { fitSlots, finishSlots } from './slots';
 
@@ -94,6 +95,9 @@ export function reconstruct(
   report(0.65);
   const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   const restoreBends = freeform(scan, original, profiles, forms, reserved);
+  const finishSteps = settings.bridge
+    ? bridgeSteps(scan, original, paths, profiles, forms.weight, reserved)
+    : undefined;
   report(0.68);
   const result = fair(fitted, profiles, (f) => report(0.68 + 0.09 * f));
   restoreForms(result, forms);
@@ -102,6 +106,7 @@ export function reconstruct(
   report(0.78);
   const finishRibbing = fitRibbing(scan, result, profiles.pin, reserved, detail);
   keepDetail(scan, result, field, profiles, forms, sockets, detail);
+  finishSteps?.(result);
   report(0.8);
   settleNormals(result, profiles.pin, reserved, forms.weight);
   finishPanels?.(result);
