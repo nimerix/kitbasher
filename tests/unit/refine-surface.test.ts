@@ -10,7 +10,7 @@ import {
   SurfacePicker,
   type SurfaceRequest,
 } from '../../src/core/refine-surface';
-import { modelOf } from '../helpers/refine';
+import { modelOf, pointOn } from '../helpers/refine';
 import { trianglesWhere } from '../helpers/refine-detect';
 import { heightField, softCylinder } from '../helpers/soft-edges';
 
@@ -19,6 +19,45 @@ const ridge = (x: number) => 0.085 * Math.exp(-((x / 0.092) ** 2));
 const plate = () => modelOf(heightField(2, (x) => ridge(x), clean));
 
 describe('surface picking', () => {
+  it('prefers a close cylinder over a sphere spanning both rounded rims', () => {
+    const model = modelOf(softCylinder(3, 1.5, 0.6, { step: 0.2, ripple: 0.04, noise: 0.008 }));
+    const picker = new SurfacePicker(model);
+    const seed = pointOn(model.mesh, [0, 0, 3]).triangle;
+    for (const reach of ['standard', 'wide', 'aggressive'] as const) {
+      const match = picker.pick(seed, 'auto', reach)!;
+      expect(match.kind).toBe('cylinder');
+      expect(match.area).toBeGreaterThan(30);
+    }
+  });
+
+  it('narrows an automatic blend on a small dome without changing an explicit blend', () => {
+    const radius = 0.55,
+      rim = 0.11,
+      angle = (63 * Math.PI) / 180;
+    const x0 = radius * Math.sin(angle),
+      x1 = (radius + rim) * Math.sin(angle);
+    const center = rim - (radius + rim) * Math.cos(angle);
+    const model = modelOf(
+      heightField(
+        1.6,
+        (x, z) => {
+          const d = Math.hypot(x, z);
+          if (d <= x0) return center + Math.sqrt(radius ** 2 - d ** 2);
+          return d < x1 ? rim - Math.sqrt(rim ** 2 - (x1 - d) ** 2) : 0;
+        },
+        { step: 0.06, seed: 1, ripple: 0.01, noise: 0.003, indexed: true },
+      ),
+    );
+    const { mesh, topology, noise } = model;
+    const pick = pointOn(mesh, [0, center + radius, 0]).triangle;
+    const [region] = pickSurfaces(model, { pick, kind: 'auto', reach: 'standard' });
+    expect(region.shape).toBe('sphere');
+    expect(solveRegion(mesh, topology, { ...region, blend: 0.3 }, noise)).toBeNull();
+    const solve = solveRegion(mesh, topology, region, noise)!;
+    expect(solve.resolved[0]!.blend).toBeLessThan(0.25);
+    expect(solve.weight.some((w) => w > 0)).toBe(true);
+  });
+
   it('grows around a round wall but does not creep onto its end caps', () => {
     const model = modelOf(softCylinder(1.4, 1.25, 0.18, { step: 0.08 }));
     const center = trianglesWhere(model.mesh, (x, y) => x > 1.32 && Math.abs(y) < 0.2);
