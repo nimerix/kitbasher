@@ -53,7 +53,7 @@ export function reconstruct(
   const strength = clamp(settings.strength);
   if (!strength || !free.includes(1) || !(step > 0 && Number.isFinite(step))) {
     report(1);
-    return { position: mesh.position, held: 0 };
+    return { position: mesh.position, held: 0, creases: new Uint32Array() };
   }
   const scan = scanOf(mesh, topology, step, check);
   const original = measure(scan);

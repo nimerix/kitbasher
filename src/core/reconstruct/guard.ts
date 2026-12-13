@@ -243,7 +243,7 @@ export function safePositions(
     if (d > 0) mark(v);
   }
   report(0.22);
-  if (!active.includes(1)) return { position: source, held: 0 };
+  if (!active.includes(1)) return { position: source, held: 0, creases: new Uint32Array() };
   const flagged = new Set<number>(),
     held = new Set<number>();
   const flag = (t: number) => {
@@ -297,18 +297,35 @@ export function safePositions(
   for (let pass = 0; pass < 12; pass++) {
     check();
     for (let i = 0; !validFaces(); i++) {
-      if (i >= 12) return { position: source, held: n - fixed.length };
+      if (i >= 12) return { position: source, held: n - fixed.length, creases: new Uint32Array() };
       reduce(i < 6 ? 0.5 : 0, 5);
       check();
     }
     report(0.28 + 0.7 * (1 - 1 / (pass + 1)));
     crossings ??= crossingTest(scan, p);
     crossings(active, !!pass, flag);
-    if (!flagged.size) return { position: p, held: held.size };
+    if (!flagged.size) {
+      // The preview and write-back share normal fans. Split them only along
+      // supported edges where the final geometry actually turns. Averaging
+      // across a sharp lip makes the highlight follow the irregular triangles.
+      const sharp = new Set<number>();
+      for (let e = 0; e < index.length; e++) {
+        const back = scan.opposite[e];
+        if (back <= e || scan.opposite[back] !== e) continue;
+        const a = index[e],
+          b = index[next(e)];
+        if (Math.min(pin[a], pin[b], mobility[a], mobility[b]) < 0.45) continue;
+        if (dot(after, e - (e % 3), after, back - (back % 3)) < 0.98) {
+          sharp.add(a);
+          sharp.add(b);
+        }
+      }
+      return { position: p, held: held.size, creases: Uint32Array.from(sharp) };
+    }
     active.fill(0);
     reduce(pass < 3 ? 0.35 : 0, 6);
   }
   // Pathological inputs can exhaust the retry budget. Never publish a result
   // that did not pass the final validation.
-  return { position: source, held: n - fixed.length };
+  return { position: source, held: n - fixed.length, creases: new Uint32Array() };
 }

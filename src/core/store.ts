@@ -4931,6 +4931,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       const { moved, position, triangles, corners, topology } = result;
       // Triangles turned to follow a sharpened edge take new corners and the topology made for them.
       const mesh = cloneRefineMesh(model.mesh, triangles.length > 0);
+      for (const v of result.creases) mesh.crease[v] = 1;
       triangles.forEach((t, i) => mesh.corners.set(corners.subarray(i * 3, i * 3 + 3), t * 3));
       for (let i = 0; i < moved.length; i++)
         moveVertex(mesh, moved[i], position[i * 3], position[i * 3 + 1], position[i * 3 + 2]);
