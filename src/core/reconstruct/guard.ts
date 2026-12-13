@@ -284,7 +284,6 @@ export function safePositions(
     before = new Float64Array(index.length),
     after = before.slice(),
     area = new Float64Array(triangleCount);
-  const fixed: number[] = [];
   for (let i = 0; i < index.length; i += 3) {
     area[i / 3] = normal(source, index, i, before);
     if (!area[i / 3]) free[index[i]] = free[index[i + 1]] = free[index[i + 2]] = 0;
@@ -293,6 +292,7 @@ export function safePositions(
   // measured slope. A second fade leaves a ridge on narrow strokes.
   let margin: Uint8Array | undefined;
   if (boundary === 'feather') {
+    const fixed: number[] = [];
     holdFacets(scan, before, free);
     for (let v = 0; v < n; v++) if (!free[v]) fixed.push(v);
     margin = rings(scan, fixed, 5);
@@ -349,6 +349,11 @@ export function safePositions(
   if (!active.includes(1)) return { position: source, held: 0, creases: new Uint32Array() };
   const flagged = new Set<number>(),
     held = new Set<number>();
+  const unchanged = () => ({
+    position: source,
+    held: free.reduce((count, v) => count + v, 0),
+    creases: new Uint32Array(),
+  });
   const flag = (t: number) => {
     for (let k = 3 * t; k < 3 * t + 3; k++) if (mobility[index[k]]) flagged.add(index[k]);
   };
@@ -401,7 +406,7 @@ export function safePositions(
   for (let pass = 0; pass < 12; pass++) {
     check();
     for (let i = 0; !validFaces(); i++) {
-      if (i >= 12) return { position: source, held: n - fixed.length, creases: new Uint32Array() };
+      if (i >= 12) return unchanged();
       reduce(i < 6 ? 0.5 : 0, 5);
       check();
     }
@@ -431,5 +436,5 @@ export function safePositions(
   }
   // Pathological inputs can exhaust the retry budget. Never publish a result
   // that did not pass the final validation.
-  return { position: source, held: n - fixed.length, creases: new Uint32Array() };
+  return unchanged();
 }
