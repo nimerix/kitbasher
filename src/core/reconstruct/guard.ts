@@ -4,7 +4,7 @@ import { vertexNormal } from '../refine-mesh';
 import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
 
 /** A source triangle's area vector, independent of the part's handedness. */
-function normal(p: Float64Array, index: Uint32Array, i: number, out: Float64Array) {
+function normal(p: Float64Array, index: Uint32Array, i: number, out: Float64Array, offset = i) {
   const a = 3 * index[i],
     b = 3 * index[i + 1],
     c = 3 * index[i + 2];
@@ -19,9 +19,9 @@ function normal(p: Float64Array, index: Uint32Array, i: number, out: Float64Arra
     dz = x * v - y * u;
   const length = norm(dx, dy, dz),
     inv = 1 / (length || 1);
-  out[i] = dx * inv;
-  out[i + 1] = dy * inv;
-  out[i + 2] = dz * inv;
+  out[offset] = dx * inv;
+  out[offset + 1] = dy * inv;
+  out[offset + 2] = dz * inv;
   return length;
 }
 
@@ -122,7 +122,18 @@ function redistribute(
 ) {
   const { index, check } = scan;
   const gradient = new Float64Array(9),
-    weights = new Float64Array(3);
+    weights = new Float64Array(3),
+    adjacent = new Float64Array(3);
+  function onSheet(i: number, x: number, y: number, z: number, length: number) {
+    let agree = 0;
+    for (let k = i; k < i + 3; k++) {
+      const e = scan.opposite[k];
+      if (e < 0 || scan.opposite[e] !== k) continue;
+      normal(p, index, e - (e % 3), adjacent, 0);
+      if (x * adjacent[0] + y * adjacent[1] + z * adjacent[2] > 0.999 * length) agree++;
+    }
+    return agree >= 2;
+  }
   for (let round = 0; round < 18; round++) {
     check();
     let count = 0;
@@ -139,12 +150,24 @@ function redistribute(
       const ax = c * g - d * f,
         ay = d * e - b * g,
         az = b * f - c * e;
-      const nx = original[i],
+      let nx = original[i],
         ny = original[i + 1],
         nz = original[i + 2];
-      const current = nx * ax + ny * ay + nz * az;
-      const minimum = Math.max(0.2 * area[i / 3], 0.28 * norm(ax, ay, az));
+      const length = norm(ax, ay, az);
+      let current = nx * ax + ny * ay + nz * az;
+      let minimum = Math.max(0.2 * area[i / 3], 0.28 * length);
       if (current >= minimum || !area[i / 3] || repaired?.(i)) continue;
+      // A triangle moved from a rounded edge to a flat face can have
+      // small projected area just because it turned. When its neighbours
+      // confirm the new plane, spread its corners within that plane.
+      if (current > 0.2 * length && onSheet(i, ax, ay, az, length)) {
+        current = length;
+        minimum = 0.2 * area[i / 3];
+        if (current >= minimum) continue;
+        nx = ax / length;
+        ny = ay / length;
+        nz = az / length;
+      }
       let total = 0;
       for (let a = 0; a < 3; a++) {
         const v = index[i + a],
