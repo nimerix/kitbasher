@@ -15,6 +15,7 @@ import {
   cleanTitle,
   guidePlacements,
   reconstructionFits,
+  reconstructionSpecks,
   refineDraftLimit,
   refineFailure,
   refinePickingPrompt,
@@ -1626,6 +1627,12 @@ const modeTitles = {
 
 export function RefineControls() {
   const view = useEditor(useShallow((s) => panelView(s.refine)));
+  // This choice belongs only to the preview whose specks the user reviewed.
+  const [omit, setOmit] = useState<ReturnType<typeof reconstructionSpecks>>();
+  const specks =
+    view?.mode === 'clean' && view.clean.reconstruction && view.clean.where === 'part' && view.model
+      ? reconstructionSpecks(view.model)
+      : undefined;
   const part = useEditor(
     useShallow((s) => {
       const part = s.refine && s.scene.parts.find((p) => p.id === s.refine!.partId);
@@ -1697,6 +1704,26 @@ export function RefineControls() {
             ) : (
               <CleanControls key={target} {...props} />
             )}
+            {specks && !view.clean.running ? (
+              <>
+                <SwitchRow
+                  title="Remove specks on apply"
+                  label="Remove specks on apply"
+                  checked={omit === specks}
+                  mixed={false}
+                  onChange={(checked) => setOmit(checked ? specks : undefined)}
+                />
+                <p className="anchor-help">
+                  {specks.count === 1 ? '1 detached speck' : `${specks.count} detached specks`} up
+                  to 0.15 mm
+                  {' · '}
+                  {specks.triangles.length === 1
+                    ? '1 triangle'
+                    : `${specks.triangles.length} triangles`}
+                  .
+                </p>
+              </>
+            ) : null}
           </Section>
         )}
         <p className="anchor-help refine-counts" role="status">
@@ -1755,7 +1782,7 @@ export function RefineControls() {
                 ? undefined
                 : 'Accept a feature, make a stroke or clean the surface first.'
           }
-          onClick={() => editor().applyRefine()}
+          onClick={() => editor().applyRefine(omit === specks ? specks : undefined)}
         >
           Apply
         </button>

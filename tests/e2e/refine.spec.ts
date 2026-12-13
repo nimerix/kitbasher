@@ -24,7 +24,7 @@ import {
   useAlongPreset,
 } from './helpers/refine';
 import { serializeGeometry } from '../../src/core/geometry';
-import { heightField, rippledSphere, slottedPlate } from '../helpers/soft-edges';
+import { heightField, rippledSphere, slottedPlate, speckledSphere } from '../helpers/soft-edges';
 import type { RegionSolve } from '../../src/core/refine-region';
 import type { RefineMode } from '../../src/core/store';
 import type { BufferGeometry } from 'three';
@@ -1977,6 +1977,40 @@ test('previews scan reconstruction, updates the same pass and applies a painted 
   await button('Apply').click();
   await expect.poll(async () => (await partMesh(page)).sum).not.toBe(original.sum);
   expect((await partMesh(page)).count).toBe(original.count);
+});
+
+test('drops detached specks only on request for the current whole-part fit', async ({ page }) => {
+  const geometry = serializeGeometry(speckledSphere());
+  const scene = { ...fixture, parts: [{ ...fixture.parts[0], geometry }] };
+  await openRefine(page, { scene, view: '7' });
+  const original = await partMesh(page);
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const select = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  const omit = page.getByRole('switch', { name: 'Remove specks on apply' });
+  await select('Clean');
+  await select('Reconstruct');
+  await expect(omit).toHaveCount(0);
+  await button('Reconstruct surface').click();
+  await expect(omit).toBeVisible();
+  await expect(omit).not.toBeChecked();
+  await expect(page.getByText(/2 detached specks.*14 triangles/)).toBeVisible();
+  await omit.click();
+  await expect(omit).toBeChecked();
+  await select('Painted area');
+  await expect(omit).toHaveCount(0);
+  await select('Whole part');
+  await button('Update reconstruction').click();
+  await expect(omit).toBeVisible();
+  await expect(omit).not.toBeChecked();
+  expect(await partMesh(page)).toEqual(original);
+  await omit.click();
+  await button('Apply').click();
+  await expect.poll(async () => (await partMesh(page)).count).toBe(original.count - 14 * 3);
+  await expect.poll(() => inStore(page, (s) => s.refine?.stage)).toBe('ready');
+  await expect(omit).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await undo(page);
+  await expect.poll(() => partMesh(page)).toEqual(original);
 });
 
 test('shows fit colors, paints on the result and refits from the same scan', async ({ page }) => {

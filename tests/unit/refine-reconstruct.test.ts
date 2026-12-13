@@ -34,6 +34,7 @@ import {
   softBox,
   softCylinder,
   softDome,
+  speckledSphere,
 } from '../helpers/soft-edges';
 import {
   bowl,
@@ -746,6 +747,51 @@ describe('Reconstruct', () => {
     }
     expect(closedMesh(after)).toBe(true);
     checkNormals(model.mesh, after);
+  });
+
+  it('identifies only detached specks and keeps surviving colors and normals on apply', () => {
+    for (const indexed of [false, true]) {
+      const g = speckledSphere(indexed);
+      const count = g.getAttribute('position').count;
+      g.setAttribute(
+        'color',
+        new Float32BufferAttribute(
+          Float32Array.from({ length: count * 3 }, (_, i) => (i % 47) / 46),
+          3,
+        ),
+      );
+      const model = modelOf(g);
+      const { after, result } = solve(model);
+      const n = after.triangleCount;
+      expect(result.specks?.count).toBe(2);
+      const omitted = result.specks!.triangles;
+      expect(omitted).toEqual(
+        Uint32Array.from([0, 1, ...Array.from({ length: 12 }, (_, i) => n - 24 + i)]),
+      );
+      const input = Uint32Array.from({ length: n }, (_, i) => i);
+      expect(solve(model, { triangles: input }).result.specks).toBeUndefined();
+      const full = writeRefinedGeometry(g, new Matrix4(), after, model.topology);
+      const reduced = writeRefinedGeometry(g, new Matrix4(), after, model.topology, omitted);
+      expect(full.boundingBox!.max.x).toBe(4);
+      expect(reduced.boundingBox!.max.x).toBeCloseTo(1.8, 5);
+      expect(!!reduced.index).toBe(indexed);
+      expect(modelOf(reduced).mesh.triangleCount).toBe(n - 14);
+      expect(closedMesh(modelOf(reduced).mesh)).toBe(true);
+      const kept = input.filter((t) => !omitted.includes(t));
+      for (const key of ['position', 'normal', 'color']) {
+        const a = full.getAttribute(key),
+          b = reduced.getAttribute(key);
+        let error = 0;
+        for (let i = 0; i < kept.length * 3; i++) {
+          const c = kept[Math.floor(i / 3)] * 3 + (i % 3);
+          const from = full.index?.getX(c) ?? c,
+            to = reduced.index?.getX(i) ?? i;
+          for (let k = 0; k < 3; k++)
+            error = Math.max(error, Math.abs(a.array[3 * from + k] - b.array[3 * to + k]));
+        }
+        expect(error).toBe(0);
+      }
+    }
   });
 
   it('keeps the closed mesh, scales the fit, and ignores hidden filter settings', () => {

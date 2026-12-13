@@ -13,17 +13,29 @@ import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
 import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
-import { clamp, ease, measure, rings, scanOf, type Scan } from './scan';
+import { clamp, dist2, ease, measure, rings, scanOf, type Scan } from './scan';
 import { bridgeSteps } from './seams';
 import { fitSeats, finishSeats } from './seats';
 import { fitSlots, finishSlots } from './slots';
 
-/** A small detached speck doesn't carry enough samples for a surface fit. */
-function holdIslands(free: Uint8Array, { neighbourStart: start, neighbours: nb }: RefineTopology) {
+/** A small island doesn't carry enough samples for a fit. For a whole-part
+ * preview also identify detached fragments spanning at most two samples.
+ * Include folded or degenerate faces even if no vertex is free to move.
+ * Leave every face in the preview so paint and picks retain their IDs. */
+function holdIslands(
+  free: Uint8Array,
+  { neighbourStart: start, neighbours: nb, triangleStart, trianglesOf }: RefineTopology,
+  mesh: RefineMesh,
+  step: number,
+) {
   const seen = new Uint8Array(free.length),
     queue = new Uint32Array(free.length);
+  const size = Math.min(2 * step, 0.15);
+  const triangles: number[] = [];
+  let count = 0,
+    hasSurface = false;
   for (let i = 0; i < free.length; i++) {
-    if (seen[i] || !free[i]) continue;
+    if (seen[i] || (!free[i] && !size)) continue;
     seen[i] = 1;
     queue[0] = i;
     let end = 1;
@@ -37,8 +49,30 @@ function holdIslands(free: Uint8Array, { neighbourStart: start, neighbours: nb }
         }
       }
     }
-    if (end < 24) for (let j = 0; j < end; j++) free[queue[j]] = 0;
+    if (end >= 24) {
+      hasSurface = true;
+      continue;
+    }
+    for (let j = 0; j < end; j++) free[queue[j]] = 0;
+    if (!size) continue;
+    const faces = new Set<number>();
+    let small = true;
+    for (let j = 0; j < end && small; j++) {
+      const v = queue[j];
+      for (let k = 0; k < j; k++) {
+        if (dist2(mesh.position, 3 * v, mesh.position, 3 * queue[k]) > size * size) {
+          small = false;
+          break;
+        }
+      }
+      for (let k = triangleStart[v]; k < triangleStart[v + 1] && faces.size <= 32; k++)
+        faces.add(trianglesOf[k]);
+    }
+    if (!small || !faces.size || faces.size > 32) continue;
+    triangles.push(...faces);
+    count++;
   }
+  if (hasSurface && count) return { count, triangles: Uint32Array.from(triangles).sort() };
 }
 
 /** An unpainted vertex blends in from the outside strength. The default
@@ -91,18 +125,25 @@ export function reconstruct(
   check: () => void,
   repairFolds = false,
   paint?: Uint8Array,
+  wholePart = false,
 ) {
   const report = (fraction: number) => {
     progress(fraction);
     check();
   };
   report(0);
-  holdIslands(free, topology);
+  const specks = holdIslands(free, topology, mesh, wholePart ? step : 0);
   const strength = clamp(settings.strength),
     outside = paint ? clamp(settings.outside) : 0;
   if ((!strength && !outside) || !free.includes(1) || !(step > 0 && Number.isFinite(step))) {
     report(1);
-    return { position: mesh.position, held: 0, creases: new Uint32Array(), fits: undefined };
+    return {
+      position: mesh.position,
+      held: 0,
+      creases: new Uint32Array(),
+      fits: undefined,
+      specks: undefined,
+    };
   }
   const scan = scanOf(mesh, topology, step, check);
   const original = measure(scan);
@@ -192,5 +233,5 @@ export function reconstruct(
   if (steps) for (const v of steps) label[v] = fitTint.seam;
   const fits = fittedFaces(scan, guarded.position, label);
   report(1);
-  return { ...guarded, fits };
+  return { ...guarded, fits, specks };
 }
