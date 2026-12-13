@@ -3,6 +3,7 @@ import { PlaneGeometry } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ExtendedTriangle } from 'three-mesh-bvh';
 import { cleanSurface } from '../../src/core/refine-clean';
+import { reconstructionDefaults } from '../../src/core/refine-clean-settings';
 import { weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
 import { modelOf } from '../helpers/refine';
 
@@ -114,6 +115,16 @@ describe('local scan folds', () => {
       cleanSurface(mesh, topology, noise, step, { ...settings, triangles: paint }).moved,
     ).toHaveLength(0);
     const all = Uint32Array.from({ length: mesh.triangleCount }, (_, t) => t);
+    const protect = { ...reconstructionDefaults, strength: 0, outside: 0.5 };
+    const run = (triangles: Uint32Array) =>
+      cleanSurface(mesh, topology, noise, step, {
+        ...settings,
+        reconstruction: protect,
+        triangles,
+      });
+    expect(run(all).moved).toHaveLength(0);
+    expect(run(paint).repaired).toBe(0);
+    expect(run(Uint32Array.of(0, 1)).repaired).toBe(5);
     expect(
       cleanSurface(mesh, topology, noise, step, { ...settings, triangles: all }).repaired,
     ).toBe(5);

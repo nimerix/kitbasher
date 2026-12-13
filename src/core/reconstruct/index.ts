@@ -69,7 +69,10 @@ function fittedFaces(scan: Scan, position: Float64Array, label: Uint8Array) {
       b = label[index[3 * t + 1]],
       c = label[index[3 * t + 2]];
     if (!a || !b || !c) continue;
-    faces[t] = b === c ? b : a;
+    // A boundary ring belongs to the inner surface. Use the outer label
+    // for the entire strip beside it. Voting by corner would alternate the
+    // two colours on the diagonals all the way around a circular edge.
+    faces[t] = Math.max(a, b, c);
     any = true;
   }
   return any ? faces : undefined;

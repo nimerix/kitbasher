@@ -17,7 +17,8 @@ export const reconstructionDefaults: ReconstructionSettings = {
   bridge: true,
 };
 
-/** One-based indices in Refine's surface palette. Zero leaves the scan visible. */
+/** One-based indices in Refine's surface palette. Zero leaves the scan visible.
+ * Outer layers take precedence over their inner edge on mixed faces. */
 export const fitTint = {
   socket: 1,
   relief: 2,

@@ -210,6 +210,18 @@ export function cleanSurface(
     applyPass(work, result);
   }
   let painted = input.triangles;
+  if (painted?.length && input.reconstruction && input.reconstruction.outside > 0) {
+    // Fold repair is separate from fit strength, but a zero-strength
+    // protected area must stay fixed through both operations.
+    if (input.reconstruction.strength > 0) painted = null;
+    else {
+      const protectedFaces = new Uint8Array(mesh.triangleCount);
+      for (const t of painted) protectedFaces[t] = 1;
+      const outside: number[] = [];
+      for (let t = 0; t < protectedFaces.length; t++) if (!protectedFaces[t]) outside.push(t);
+      painted = Uint32Array.from(outside);
+    }
+  }
   if (painted && result.split.length) {
     const mask = new Set(painted);
     for (let i = 0; i < result.split.length; i += 2)
