@@ -21,7 +21,7 @@ export const fitKey = [
   { id: fitTint.ball, name: 'Balls', color: '#c59338' },
   { id: fitTint.rim, name: 'Rims', color: '#955bb8' },
   { id: fitTint.bevel, name: 'Flares', color: '#51b0d1' },
-  { id: fitTint.cylinder, name: 'Cylinders', color: '#acaf48' },
+  { id: fitTint.cylinder, name: 'Cylinders and tubes', color: '#acaf48' },
   { id: fitTint.seam, name: 'Seams', color: '#c26f51' },
 ].sort((a, b) => a.id - b.id);
 

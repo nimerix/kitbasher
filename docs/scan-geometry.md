@@ -37,7 +37,10 @@ on connected triangles across the full part, even for a painted repair.
   of a flare can be tilted relative to each other.
 - Check whether a [tubular surface](../src/core/reconstruct/tubes.ts) and
   its [collar](../src/core/reconstruct/collars.ts) share an axis. Keep a
-  gradual taper when there is no distinct shoulder. Follow the
+  gradual taper when there is no distinct shoulder. On a bend, trace
+  [connected sections](../src/core/reconstruct/tube-runs.ts) and
+  [sweep a circle](../src/core/reconstruct/sweeps.ts) along the centerline
+  when the radius stays consistent. Follow the
   [bends of narrow strips](../src/core/reconstruct/swept-end.ts) to their
   ends and fit the faces of [small posts](../src/core/reconstruct/posts.ts).
 - Recover a [raised outline and its backing](../src/core/reconstruct/relief.ts)

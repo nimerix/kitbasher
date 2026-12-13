@@ -19,6 +19,7 @@ import { clamp, dist2, ease, measure, rings, scanOf, type Scan } from './scan';
 import { bridgeSteps } from './seams';
 import { fitSeats, finishSeats } from './seats';
 import { fitSlots, finishSlots } from './slots';
+import { fitSweeps } from './sweeps';
 
 /** A small island doesn't carry enough samples for a fit. For a whole-part
  * preview also identify detached fragments spanning at most two samples.
@@ -154,17 +155,20 @@ export function reconstruct(
   report(0.06);
   const forms = fitForms(scan, original, (f) => report(0.06 + 0.31 * f));
   report(0.37);
+  const sweeps = fitSweeps(scan, original, forms);
   const fitted = forms.scan;
   const field = forms.forms.length ? measure(fitted) : original;
   const paths = ridges(fitted, field);
   report(0.52);
   const profiles = fitProfiles(fitted, field, paths, settings.bridge);
+  for (const v of sweeps.vertices) profiles.pin[v] = 0;
   report(0.61);
   const rims = settings.bridge ? fitRims(fitted, field, profiles) : [];
   const seats = fitSeats(scan, original, forms, profiles);
   const sockets = seats.map((s) => s.rings[s.rings.length - 1].inside);
   report(0.63);
   const reserved = new Set([
+    ...sweeps.vertices,
     ...rims.flatMap((rim) => [...rim.boundary, ...rim.face.keys()]),
     ...sockets.flatMap((inside) => [...inside]),
   ]);
@@ -199,6 +203,7 @@ export function reconstruct(
   const steps = finishSteps?.(result);
   report(0.8);
   settleNormals(result, profiles.pin, reserved, forms.weight);
+  sweeps.finish(result, detail);
   finishPanels?.(result);
   finishRibbing?.(result.mesh.position);
   finishPosts(result);
@@ -232,6 +237,7 @@ export function reconstruct(
           : fitTint.socket;
   }
   for (const v of reserved) label[v] = fitTint.relief;
+  for (const v of sweeps.vertices) label[v] = fitTint.cylinder;
   for (const v of collars.vertices) label[v] = fitTint.cylinder;
   for (const { outer } of slots) for (const v of outer.inside) label[v] = fitTint.slot;
   for (const rim of rims) {

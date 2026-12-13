@@ -30,6 +30,7 @@ import { closedMesh, modelOf } from '../helpers/refine';
 import {
   heightField,
   rippledSphere,
+  scannedTube,
   rivetedPlate,
   softBox,
   softCylinder,
@@ -596,6 +597,56 @@ describe('Reconstruct', () => {
       false,
     );
   });
+
+  it.each([false, true])(
+    'follows a swept tube through a seam and preserves a dimple, closed %s',
+    (closed) => {
+      const { geometry, radius, bend, rise, arc } = scannedTube(closed, {
+        step: 0.072,
+        noise: 0.002,
+        ripple: 0.011,
+        indexed: true,
+      });
+      const model = modelOf(geometry);
+      const { after, result } = solve(model);
+      // Minimise distance to the *known* helix, including any movement
+      // along the surface. Measure the whole join of the closed loop.
+      function inspect({ position: p, weldedCount }: RefineMesh) {
+        let worst = 0,
+          depth = 0;
+        for (let i = 0; i < 3 * weldedCount; i += 3) {
+          const x = p[i],
+            y = p[i + 1],
+            z = p[i + 2];
+          let t = Math.atan2(y, x);
+          if (t < 0) t += 2 * Math.PI;
+          if (!closed && (t < arc * 0.14 || t > arc * 0.86)) continue;
+          for (let j = 0; j < 4; j++) {
+            const u = Math.cos(t),
+              v = Math.sin(t);
+            t +=
+              (bend * (y * u - x * v) + rise * (z - t * rise)) /
+              (bend * (x * u + y * v) + rise * rise);
+          }
+          const d =
+            Math.hypot(x - bend * Math.cos(t), y - bend * Math.sin(t), z - rise * t) - radius;
+          if (Math.abs(t - arc * 0.7) * bend < 0.7) depth = Math.max(depth, -d);
+          else worst = Math.max(worst, Math.abs(d));
+        }
+        return { worst, depth };
+      }
+      const before = inspect(model.mesh),
+        fitted = inspect(after);
+      expect(before.worst).toBeGreaterThan(0.05);
+      expect(fitted.worst).toBeLessThan(0.012);
+      expect(fitted.depth).toBeGreaterThan(0.9 * before.depth);
+      expect(result.fits?.filter((t) => t === fitTint.cylinder).length).toBeGreaterThan(
+        0.7 * after.triangleCount,
+      );
+      if (closed) expect(closedMesh(after)).toBe(true);
+      checkNormals(model.mesh, after);
+    },
+  );
 
   it('keeps a saddle continuous instead of fitting two cylindrical strips', () => {
     const height = (x: number, z: number) => 0.3 * x * x - 0.16 * z * z + 0.05 * x * z;

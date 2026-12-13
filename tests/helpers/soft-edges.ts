@@ -631,6 +631,50 @@ export function rippledSphere(radius: number, options?: SoftOptions) {
   return surface.geometry();
 }
 
+/** A closed ring or a helical sweep. A narrow scan ridge crosses the
+ * entire tube, and a separate much deeper dimple belongs to the part. */
+export function scannedTube(closed: boolean, options?: SoftOptions) {
+  const surface = new Surface(options);
+  const { step } = surface.options;
+  const radius = 1.03,
+    bend = closed ? 3.7 : 6.4,
+    rise = closed ? 0 : 2.6;
+  const arc = closed ? 2 * Math.PI : 2.25,
+    speed = Math.hypot(bend, rise);
+  const n = Math.round((speed * arc) / step),
+    m = Math.round((2 * Math.PI * radius) / step);
+  const rings: number[][] = [];
+  for (let j = 0; j < (closed ? n : n + 1); j++) {
+    const ring = [];
+    for (let k = 0; k < m; k++) {
+      const t = (arc * (j + (j && j < n ? surface.wobble() : 0))) / n;
+      const a = (2 * Math.PI * (k + surface.wobble())) / m;
+      const x = Math.cos(t),
+        y = Math.sin(t),
+        u = Math.cos(a),
+        v = Math.sin(a);
+      const normal: Vec3 = [
+        x * u + (y * v * rise) / speed,
+        y * u - (x * v * rise) / speed,
+        (v * bend) / speed,
+      ];
+      const seam = 0.058 * Math.exp(-((((t - arc * 0.42) * speed) / 0.095) ** 2));
+      const dimple =
+        0.35 *
+        Math.exp(
+          -((((t - arc * 0.7) * speed) / 0.22) ** 2 + (((a - Math.PI / 2) * radius) / 0.23) ** 2),
+        );
+      const centre = [bend * x, bend * y, rise * t];
+      const point = centre.map((p, i) => p + normal[i] * (radius + seam - dimple)) as Vec3;
+      ring.push(surface.add(point, normal));
+    }
+    if (j) surface.stitch(rings[j - 1], ring);
+    rings.push(ring);
+  }
+  if (closed) surface.stitch(rings[n - 1], rings[0]);
+  return { geometry: surface.geometry(), radius, bend, rise, arc };
+}
+
 /** Two fragments on either side of the main surface in triangle order,
  * plus a low-poly solid too large to be a speck. */
 export function speckledSphere(indexed = false) {
