@@ -168,6 +168,17 @@ export function triangleArea(mesh: RefineMesh, t: number) {
   return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
 }
 
+/** A nonzero face whose altitude is under 4% of its longest side. */
+export function sliverTriangle(mesh: RefineMesh, t: number, twiceArea = 2 * triangleArea(mesh, t)) {
+  const p = mesh.position;
+  const a = 3 * weldedCorner(mesh, t, 0),
+    b = 3 * weldedCorner(mesh, t, 1),
+    c = 3 * weldedCorner(mesh, t, 2);
+  const length2 = (i: number, j: number) =>
+    (p[i] - p[j]) ** 2 + (p[i + 1] - p[j + 1]) ** 2 + (p[i + 2] - p[j + 2]) ** 2;
+  return twiceArea > 0 && twiceArea < 0.04 * Math.max(length2(a, b), length2(b, c), length2(a, c));
+}
+
 function trianglesAround(mesh: RefineMesh) {
   const { weldedCount, triangleCount, weldOf, corners } = mesh;
   const start = new Uint32Array(weldedCount + 1);

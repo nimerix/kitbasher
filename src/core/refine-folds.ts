@@ -1,13 +1,37 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane, Vector3 } from 'three';
 import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
-import { triangleNormal, type RefineMesh, type RefineTopology } from './refine-mesh';
+import {
+  sliverTriangle,
+  triangleNormal,
+  type RefineMesh,
+  type RefineTopology,
+} from './refine-mesh';
 
 /** A seam that doubles back on itself can cross without any single face turning over.
  * Test the normals in a fan for a turn over 120 degrees, reusing scratch across fans. */
-export function foldedFanTest(mesh: RefineMesh, { triangleStart, trianglesOf }: RefineTopology) {
+export function foldedFanTest(
+  mesh: RefineMesh,
+  { triangleStart, trianglesOf }: RefineTopology,
+  allowSliver = false,
+) {
   const normal = new Float32Array(3);
   const scratch = new Float64Array(3);
   let fan = new Float32Array(3 * 16);
+  // A lone, nearly collinear triangle can face backwards even on a flat
+  // scan. Only reconstruction with fold repair has a final check that
+  // such a triangle grows back into the sheet with all three neighbours.
+  function isolated(from: number, to: number, skip: number) {
+    if (to - from < 3 || !sliverTriangle(mesh, trianglesOf[skip])) return false;
+    const first = from === skip ? from + 1 : from;
+    triangleNormal(mesh, trianglesOf[first], normal, scratch);
+    const [x, y, z] = normal;
+    for (let i = first + 1; i < to; i++) {
+      if (i === skip) continue;
+      triangleNormal(mesh, trianglesOf[i], normal, scratch);
+      if (x * normal[0] + y * normal[1] + z * normal[2] < 0.94) return false;
+    }
+    return true;
+  }
   return (v: number) => {
     const from = triangleStart[v],
       to = triangleStart[v + 1];
@@ -17,7 +41,7 @@ export function foldedFanTest(mesh: RefineMesh, { triangleStart, trianglesOf }: 
       const offset = (i - from) * 3;
       for (let j = 0; j < offset; j += 3)
         if (fan[j] * normal[0] + fan[j + 1] * normal[1] + fan[j + 2] * normal[2] < -0.5)
-          return true;
+          return !allowSliver || !(isolated(from, to, i) || isolated(from, to, from + j / 3));
       fan.set(normal, offset);
     }
     return false;

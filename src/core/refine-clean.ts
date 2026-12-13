@@ -179,9 +179,17 @@ export function cleanSurface(
   let result: CleanResult;
   if (input.reconstruction) {
     check();
-    const { free, region } = freeVertices(mesh, topology, input.triangles, false);
+    const { free, region } = freeVertices(
+      mesh,
+      topology,
+      input.triangles,
+      false,
+      input.repairFolds,
+    );
     const blend = !!input.triangles?.length && input.reconstruction.outside > 0;
-    const editable = blend ? freeVertices(mesh, topology, null, false).free : free;
+    const editable = blend
+      ? freeVertices(mesh, topology, null, false, input.repairFolds).free
+      : free;
     // At zero inside strength even a vertex shared with an unpainted
     // triangle belongs to the protected area.
     if (blend && !input.reconstruction.strength)
@@ -378,13 +386,14 @@ function freeVertices(
   topology: RefineTopology,
   painted: Uint32Array | null,
   polishing: boolean,
+  allowSliver = false,
 ) {
   const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
   const inside = painted ? new Uint8Array(mesh.triangleCount) : null;
   if (inside && painted) for (const t of painted) if (t < mesh.triangleCount) inside[t] = 1;
   const free = new Uint8Array(mesh.weldedCount);
   const region = new Uint8Array(mesh.weldedCount);
-  const doublesBack = foldedFanTest(mesh, topology);
+  const doublesBack = foldedFanTest(mesh, topology, allowSliver);
   for (let v = 0; v < mesh.weldedCount; v++) {
     const from = triangleStart[v],
       to = triangleStart[v + 1];
