@@ -164,22 +164,61 @@ function smoothBends(
     }
   }
 }
-/** On a circular section the chord is perpendicular to the sum of the
- * endpoint normals. Project along the vertex normal to remove the small
- * violations from uneven sampling. The correction vanishes on a plane,
- * sphere or cylinder with exact normals. Stop at supported edges. */
+
 export function settleNormals(
-  { mesh, topology, check }: Scan,
+  scan: Scan,
   pin: Float32Array,
   reserved: Set<number>,
   weight: Float32Array,
 ) {
+  relaxNormals(scan, pin, (v) => (reserved.has(v) || weight[v] > 0.8 ? 0 : 1 - weight[v]));
+}
+
+/** Blending a flat end into a curved wall can leave a shallow dimple
+ * between two rows with different weights. Only revisit the smooth
+ * flanks of that transition, before the final checks for sharp turns. */
+export function settlePatchBorders(
+  scan: Scan,
+  pin: Float32Array,
+  mobility: Float32Array,
+  transition: Map<number, number>,
+) {
+  if (!transition.size) return;
+  const { neighbourStart: start, neighbours: nb } = scan.topology;
+  const depth = rings(scan, [...transition.keys()], 4);
+  const normals = new VertexNormals(scan.mesh, scan.topology);
+  relaxNormals(scan, pin, (v) => {
+    if (!mobility[v] || depth[v] >= 4) return 0;
+    let alignment = 1;
+    for (let j = start[v]; j < start[v + 1]; j++) {
+      const u = nb[j];
+      if (pin[u] > 0.46) continue;
+      alignment = Math.min(alignment, dot(normals.of(v), 3 * v, normals.of(u), 3 * u));
+    }
+    return mobility[v] * ease((4 - depth[v]) / 3) * ease((alignment - 0.98) / 0.016);
+  });
+}
+
+/** On a circular section the chord is perpendicular to the sum of the
+ * endpoint normals. Project along the vertex normal to remove the small
+ * violations from uneven sampling. The correction vanishes on a plane,
+ * sphere or cylinder with exact normals. Stop at supported edges. */
+function relaxNormals(
+  { mesh, topology, check }: Scan,
+  pin: Float32Array,
+  influence: (v: number) => number,
+) {
   const { position: p, weldedCount: n } = mesh;
   const { neighbourStart: start, neighbours: nb } = topology;
   const offset = new Float64Array(n);
+  const gain = new Float64Array(n);
   const free: number[] = [];
-  for (let v = 0; v < n; v++)
-    if (!reserved.has(v) && pin[v] <= 0.46 && weight[v] <= 0.8) free.push(v);
+  for (let v = 0; v < n; v++) {
+    if (pin[v] > 0.46) continue;
+    gain[v] = influence(v);
+    if (gain[v] > 0.001) free.push(v);
+  }
+  if (!free.length) return;
   for (let t = 0; t < 7; t++) {
     check();
     const field = new VertexNormals(mesh, topology);
@@ -198,7 +237,7 @@ export function settleNormals(
         sum += (w * (along(p, j, p, i, ns, j) + along(p, j, p, i, ns, i))) / (1 + cosine);
         total += w;
       }
-      offset[v] = (0.66 * (1 - weight[v]) * (1 - pin[v]) * sum) / Math.max(3, total);
+      offset[v] = (0.66 * gain[v] * (1 - pin[v]) * sum) / Math.max(3, total);
     }
     for (const v of free)
       for (let i = 3 * v; i < 3 * v + 3; i++) p[i] += offset[v] * field.normals[i];
