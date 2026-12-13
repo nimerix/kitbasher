@@ -169,6 +169,14 @@ export const referenceImages = {
     caption:
       'The blue socket and cyan wall meet along the same circular edge. Turn off Fit colors to check that edge without the overlay.',
   },
+  exclude: {
+    src: './images/reference/exclude.webp',
+    width: 1440,
+    height: 1000,
+    alt: 'A curved ribbed cable in Reconstruct with an orange stroke on the bend. Exclude is selected and Feather is set to 0.5 mm.',
+    caption:
+      'The solid orange area keeps the scan. The fade shows how far the blend extends along the cable.',
+  },
   mobilePanels: {
     src: './images/reference/mobile-panels.webp',
     width: 390,

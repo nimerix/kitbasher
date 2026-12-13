@@ -780,6 +780,7 @@ export const assemblyGuides: DocArticle[] = [
           'Select the part and press E. Choose Clean → Reconstruct, leave Whole part selected and choose Reconstruct surface. You can cancel while it runs.',
           'Turn on Fit colors to see the shapes it found. The key lists the colors on this preview. Uncolored areas can still be smoothed. Turn the colors off to judge the edges in the light.',
           'Orbit to look across the rim, then look straight into the opening. Use Hold for original to check both views against the start of the session.',
+          'If the fit adds a crease to a smooth cable or changes a small detail, choose Exclude. Brush over the area to keep and set Feather to control how far the repair blends in.',
           'For a local repair, choose Painted area and brush across the seam and a little of the surface on both sides. Hold Alt to erase. Set Fit strength for the painted area. Keep Outside paint at zero to leave the rest untouched, or raise it for a lighter pass elsewhere.',
           'If the fit keeps a seam as detail, turn on Rebuild under paint. Use a narrow stroke and avoid crossing a rim you want to keep. The paint hides after fitting so you can inspect the repair. Show paint brings it back.',
           'Choose Update reconstruction to repeat the fit from the same input with your new settings and paint. Undo steps back through the fit and brush strokes. Apply keeps the surface on the part. The colors stay out of the export.',
@@ -789,7 +790,7 @@ export const assemblyGuides: DocArticle[] = [
           rows: [
             [
               'Fit strength',
-              'At 100% the fit can move all the way to the estimated surface. Lower it to keep more of the scan. Set it to zero with Outside paint above zero to protect a painted detail.',
+              'At 100% the fit can move all the way to the estimated surface. Lower it to keep more of the scan. Excluded paint stays fixed at every strength.',
             ],
             [
               'Fine detail',
@@ -797,7 +798,7 @@ export const assemblyGuides: DocArticle[] = [
             ],
             [
               'Subdivide ribs',
-              'If a ribbed cable still looks faceted, use Whole part with Fine detail above zero. This adds triangles along fitted ribs. Updating with Painted area keeps your stroke and returns to the original triangle count.',
+              'If a ribbed cable still looks faceted, use Whole part or Exclude with Fine detail above zero. This adds triangles along fitted ribs outside any exclusions. Updating with Painted area returns to the original triangle count.',
             ],
             [
               'Bridge seams',
@@ -821,6 +822,17 @@ export const assemblyGuides: DocArticle[] = [
           title: 'Check the fit',
           text: 'A scan can lose the original dimensions. Measure mating features before printing. If one seam still divides a surface, choose Region → Seams to mark it directly.',
         },
+      },
+      {
+        id: 'exclude',
+        title: 'Protect details during reconstruction',
+        image: referenceImages.exclude,
+        steps: [
+          'In Clean → Reconstruct, choose Exclude. You can paint on the scan or on a fitted preview. Exclude and Painted area share the same strokes.',
+          'Brush over the detail. Solid orange keeps the original surface. Hold Alt to erase, or choose Clear exclusions to start over.',
+          'Set Feather in millimeters. The fade starts outside the paint and follows the surface. Increase it to soften the transition. Reduce it to keep more of the fit nearby.',
+          'Choose Reconstruct surface or Update reconstruction. Show paint reveals the mask again. Check the transition from the side, then choose Apply.',
+        ],
       },
       {
         id: 'clean',

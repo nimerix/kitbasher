@@ -359,16 +359,20 @@ try {
     await page.mouse.move(28, 32);
     await expect(page.getByRole('button', { name: 'Fit across seams' })).toBeEnabled();
   });
-  await capture('reconstruct', async (page) => {
-    // The same tilted socket, scan step and rounded lip as the geometry test.
-    await page.evaluate(async () => {
+  const reconstruction = async (page, cable = false) => {
+    // Use the geometry tests' scanned socket and curved, ribbed cable.
+    await page.evaluate(async (cable) => {
       // Vite can version the live store URL after a worker edit.
       const editor = performance
         .getEntriesByType('resource')
         .find(({ name }) => new URL(name).pathname === '/src/core/store.ts');
       const { useEditor } = await import(editor.name);
       const { presetLighting } = await import('/src/core/lighting.ts');
-      const { bowl } = await import('/tests/helpers/soft-socket.ts');
+      const geometry = cable
+        ? (await import('/tests/helpers/soft-edges.ts')).ribbedBend(0.67, 0.39).geometry
+        : (await import('/tests/helpers/soft-socket.ts')).bowl(0.075);
+      if (cable) geometry.computeVertexNormals();
+      const name = cable ? 'Ribbed cable' : 'Scanned socket';
       const part = useEditor.getState().scene.parts.find((p) => p.id === 'torso');
       useEditor.getState().setScene({
         name: 'Curved surfaces',
@@ -376,10 +380,10 @@ try {
         parts: [
           {
             ...part,
-            id: 'socket',
-            name: 'Scanned socket',
-            geometry: bowl(0.075),
-            source: 'Scanned socket',
+            id: 'scan',
+            name,
+            geometry,
+            source: name,
             position: [0, 0, 0],
             quaternion: [0, 0, 0, 1],
             scale: [1, 1, 1],
@@ -387,17 +391,25 @@ try {
           },
         ],
       });
-      useEditor.getState().select('socket');
+      useEditor.getState().select('scan');
       useEditor.getState().setLighting(presetLighting('headlight'), false);
       useEditor.getState().setView({ grid: false });
-    });
-    await page.locator('.part-select[title="Scanned socket"]').waitFor();
+    }, cable);
+    await page
+      .locator(`.part-select[title="${cable ? 'Ribbed cable' : 'Scanned socket'}"]`)
+      .waitFor();
     await page.keyboard.press('e');
     await page.getByRole('radio', { name: 'Clean', exact: true }).click();
     await page.getByRole('radio', { name: 'Reconstruct', exact: true }).click();
     await page.getByRole('button', { name: 'Reconstruct surface' }).click();
     await page.getByRole('switch', { name: 'Fit colors' }).click();
-    await page.evaluate(async () => {
+    if (cable) {
+      await page.getByRole('radio', { name: 'Exclude', exact: true }).click();
+      const radius = page.getByRole('spinbutton', { name: 'Brush radius', exact: true });
+      await radius.fill('0.42');
+      await radius.press('Enter');
+    }
+    const points = await page.evaluate(async (cable) => {
       const url = performance
         .getEntriesByType('resource')
         .map((e) => e.name)
@@ -405,13 +417,37 @@ try {
       const { camera, controls, invalidate } = (await import(url))._roots
         .get(document.querySelector('canvas'))
         .store.getState();
-      camera.position.set(-2.5, 9.4, 6.8);
-      controls.target.set(0, 0.38, 0);
+      if (cable) {
+        camera.position.set(1.73, 2.37, 11.95);
+        controls.target.set(1.73, 2.37, 0);
+      } else {
+        camera.position.set(-2.5, 9.4, 6.8);
+        controls.target.set(0, 0.38, 0);
+      }
       controls.update();
       invalidate();
-    });
+      if (!cable) return;
+      camera.updateMatrixWorld();
+      const box = document.querySelector('canvas').getBoundingClientRect();
+      return [0.7, 0.82, 0.94, 1.06].map((t) => {
+        const p = camera.position
+          .clone()
+          .set(4.3 * Math.cos(t), 4.3 * Math.sin(t), 0.67)
+          .project(camera);
+        return [box.x + ((p.x + 1) * box.width) / 2, box.y + ((1 - p.y) * box.height) / 2];
+      });
+    }, cable);
+    if (points) {
+      await page.mouse.move(...points[0]);
+      await page.mouse.down();
+      for (const p of points.slice(1)) await page.mouse.move(...p, { steps: 8 });
+      await page.mouse.up();
+      await expect(page.getByRole('button', { name: 'Clear exclusions' })).toBeVisible();
+    }
     await page.mouse.move(28, 32);
-  });
+  };
+  await capture('reconstruct', reconstruction);
+  await capture('exclude', (page) => reconstruction(page, true));
   await capture('exploded-view', async (page) => {
     await page.getByRole('slider', { name: 'Exploded view amount' }).fill('65');
   });
