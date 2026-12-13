@@ -2,7 +2,7 @@ import { fitTint, type ReconstructionSettings } from '../refine-clean-settings';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import { fitCollars } from './collars';
 import { fitDomes } from './domes';
-import { fair, keepDetail, settleNormals } from './fair';
+import { fair, keepDetail, settleNormals, settlePatchBorders } from './fair';
 import { fitFlares, finishFlares } from './flares';
 import { fitForms, restoreForms, yieldToEdges } from './forms';
 import { fittingFrame } from './frame';
@@ -279,6 +279,7 @@ export function reconstruct(
   const mobility = Float32Array.from(forms.weight, (w) => ease((0.63 - w) / 0.43));
   for (const v of reserved) mobility[v] = transition.get(v) ?? 0;
   for (const [v, { gain }] of ribbing?.tubes ?? []) mobility[v] *= ease((0.33 - gain) / 0.33);
+  settlePatchBorders(result, profiles.pin, mobility, transition);
   settleJoins(scan, result.mesh.position, profiles.pin, mobility);
   frame?.toWorld(result.mesh.position);
   // Exclusion has its own physical falloff. Leave the hard boundary

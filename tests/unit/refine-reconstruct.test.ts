@@ -3,6 +3,7 @@ import {
   BufferGeometry,
   Float32BufferAttribute,
   Matrix4,
+  PlaneGeometry,
   TorusGeometry,
   Vector3,
 } from 'three';
@@ -23,6 +24,7 @@ import {
   writeRefinedGeometry,
   type RefineMesh,
 } from '../../src/core/refine-mesh';
+import { settlePatchBorders } from '../../src/core/reconstruct/fair';
 import { fitFlares } from '../../src/core/reconstruct/flares';
 import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
 import { safePositions } from '../../src/core/reconstruct/guard';
@@ -1507,6 +1509,24 @@ describe('Reconstruct', () => {
     }
     expect(error).toBeLessThan(0.00001);
     expect(moved).toBeCloseTo(4.1 * step, 6);
+  });
+
+  it('smooths a shallow dimple at a patch border without flattening a corner or moving fixed details', () => {
+    const { mesh, topology, step } = modelOf(new PlaneGeometry(4, 1, 40, 10));
+    const scan = scanOf(mesh, topology, step, () => {});
+    const pin = new Float32Array(mesh.weldedCount);
+    const mobility = new Float32Array(mesh.weldedCount).fill(1);
+    const row = [4, 12, 20, 28, 36].map((x) => mesh.weldOf[x + 5 * 41]);
+    const [dent, corner, fixed, crease, distant] = row;
+    const height = (v: number) => mesh.position[3 * v + 2];
+    for (const v of row) mesh.position[3 * v + 2] = v === corner ? step : -0.12 * step;
+    mobility[fixed] = 0;
+    pin[crease] = 1;
+    const before = row.map(height);
+    const transition = new Map(row.slice(0, -1).map((v) => [v, mobility[v]]));
+    settlePatchBorders(scan, pin, mobility, transition);
+    expect(Math.abs(height(dent))).toBeLessThan(0.03 * step);
+    expect([corner, fixed, crease, distant].map(height)).toEqual(before.slice(1));
   });
 
   it('relaxes a sharp join between patches without changing a supported crease or a fixed wall', () => {
