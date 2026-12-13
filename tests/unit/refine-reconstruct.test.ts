@@ -15,6 +15,8 @@ import { safePositions } from '../../src/core/reconstruct/guard';
 import { polygon } from '../../src/core/reconstruct/polygon';
 import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
+import { reachableArc } from '../../src/core/reconstruct/rims';
+import { onCircle, type Circle } from '../../src/core/refine-polyline';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
 import { fitSlots } from '../../src/core/reconstruct/slots';
 import { closedMesh, modelOf } from '../helpers/refine';
@@ -276,6 +278,38 @@ describe('Reconstruct', () => {
         profiles = fitProfiles(scan, field, [], true);
       expect(fitSlots(scan, field, profiles, new Set()).length).toBe(0);
     }
+  });
+
+  it('keeps one continuous rim across a step deeper than the movement limit', () => {
+    const circle: Circle = {
+      centre: [0, 0, 0],
+      radius: 4,
+      u: [0, 1, 0],
+      v: [0, 0, 1],
+      rms: 0,
+    };
+    const h = 0.065;
+    const path = Array.from({ length: 101 }, (_, i) => i);
+    const p = new Float64Array(
+      path.flatMap((i) => {
+        const theta = (Math.PI * i) / 100;
+        const seam = Math.exp(-((theta / 0.09) ** 2));
+        const r = 3.96 - 0.213 * seam;
+        return [-0.04 - 0.124 * seam, r * Math.cos(theta), r * Math.sin(theta)];
+      }),
+    );
+    const farthest = (fit: Circle) =>
+      Math.max(
+        ...path.map((i) => {
+          const target = onCircle(fit, [p[3 * i], p[3 * i + 1], p[3 * i + 2]]);
+          return dist(target, 0, p, 3 * i);
+        }),
+      );
+    expect(farthest(circle)).toBeGreaterThan(4.1 * h);
+    const adjusted = reachableArc(p, h, path, circle);
+    expect(farthest(adjusted)).toBeLessThan(3.8 * h);
+    expect(onCircle(adjusted, [0, -4, 0])[1]).toBeCloseTo(-4, 8);
+    expect(reachableArc(p, h, path, adjusted)).toBe(adjusted);
   });
 
   it('continues the two edges of an arch to the end walls across a raised seam', () => {

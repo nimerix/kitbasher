@@ -97,6 +97,47 @@ export function traceArc(
   return null;
 }
 
+/** A step on the scan can put part of a valid arc just beyond the movement
+ * limit. Clamping individual vertices cuts a notch in the rim. Instead find
+ * the worst radial excess given the distance to the plane, then share its
+ * correction equally between centre and radius. That leaves the diametrically
+ * opposite point fixed. Keep some travel for tangential vertex spacing. */
+export function reachableArc(p: Float64Array, h: number, path: number[], fitted: Circle) {
+  const { u, v } = fitted;
+  const target = 3.65 * h;
+  let circle = fitted,
+    budget = 1.55 * h;
+  for (let pass = 0; pass < 4 && budget > 0; pass++) {
+    const { centre, radius } = circle;
+    let delta = 0,
+      x = 0,
+      y = 0;
+    for (const w of path) {
+      const i = 3 * w;
+      const a = along(p, i, centre, 0, u, 0),
+        b = along(p, i, centre, 0, v, 0);
+      const r = Math.hypot(a, b),
+        z2 = dist2(p, i, centre, 0) - r * r;
+      const room = Math.sqrt(Math.max(0, target * target - z2));
+      const d = r - radius;
+      if (Math.abs(d) - room > Math.abs(delta) && r > h) {
+        delta = d - Math.sign(d) * room;
+        x = a / r;
+        y = b / r;
+      }
+    }
+    if (Math.abs(delta) < 0.02 * h) break;
+    const shift = 0.5 * Math.sign(delta) * Math.min(budget, Math.abs(delta));
+    budget -= 2 * Math.abs(shift);
+    circle = {
+      ...circle,
+      radius: radius + shift,
+      centre: centre.map((q, k) => q + shift * (x * u[k] + y * v[k])) as Vec3,
+    };
+  }
+  return circle;
+}
+
 export function projectCurve(
   p: Float64Array,
   h: number,
@@ -121,7 +162,8 @@ export function projectCurve(
     }
     const projection = onCircle(circle, sample);
     const fade = ends === 'blend' ? ease(Math.min(k + 1, chain.length - k) / 6) : 1;
-    const weight = fade * ease((5.2 - dist(projection, 0, p, i) / h) / 1.8);
+    const weight =
+      fade * ease((5.2 - dist(projection, 0, p, i) / h) / (ends === 'fixed' ? 1.25 : 1.8));
     if (!weight) continue;
     boundary.add(w);
     for (let l = 0; l < 3; l++) goal[i + l] += (projection[l] - goal[i + l]) * weight;
@@ -314,7 +356,7 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
         (w) => Math.abs(radiusAt(goal, 3 * w, centre, axis) - median) < h * 3.6,
       );
       if (other.length < Math.max(22, path.length * 0.32)) continue;
-      const second = inPlane(other, goal, centre, axis);
+      let second = inPlane(other, goal, centre, axis);
       if (
         !second ||
         second.rms > h * 1.39 ||
@@ -330,6 +372,8 @@ export function fitRims(scan: Scan, field: Field, profiles: Profiles) {
       const end = b[b.length - 1];
       if (tips(end, b[0]) < tips(b[0], end)) b.reverse();
       if (tips(b[0], b[b.length - 1]) > Math.abs(radius - second.radius) * 1.65 + 3 * h) continue;
+      fit = reachableArc(p, h, a, fit);
+      second = reachableArc(p, h, b, second);
       const boundary = new Set(a);
       if (b.some((v) => boundary.has(v))) continue;
       for (const w of near) {
