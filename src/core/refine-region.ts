@@ -202,6 +202,8 @@ interface Base {
   detail: Uint8Array;
   held: Uint8Array;
   fitted: Fitted | null;
+  /** Analytic reference for blending a seam repair. */
+  seamShape?: Shape;
   /** The offset that counted as detail, or null when none was looked for. */
   limit: number | null;
 }
@@ -341,13 +343,17 @@ function fitBase(
   };
   let shape = first;
   let { detail, held } = classify(shape);
+  // Fitting a partial socket can initially put one entire flank on the "detail"
+  // side of the threshold. Fit both flanks together before classifying relief.
+  // An explicit detail threshold still excludes protected vertices from refits.
+  const flanks = seam && input.detail == null && shape.kind !== 'sweep';
   let used: Float64Array | null = null;
-  for (let round = 0; round < fitRounds; round++) {
+  for (let round = 0; round < (flanks ? 1 : fitRounds); round++) {
     const near = surfaceDistance(
       mesh,
       topology,
       region,
-      Int32Array.from(detail, (d, i) => (d || held[i] ? 0 : -1)),
+      Int32Array.from(detail, (d, i) => ((!flanks && d) || held[i] ? 0 : -1)),
       islandEase * edge,
     ).distance;
     const nearCrease = surfaceDistance(
@@ -391,7 +397,8 @@ function fitBase(
     for (let axis = 0; axis < 3; axis++)
       move[i * 3 + axis] = projected[i * 3 + axis] - position[v + axis];
   }
-  return { move, detail, held, fitted: kind, limit: offsetUsed.limit };
+  const seamShape = seam && shape.kind !== 'sweep' ? shape : undefined;
+  return { move, detail, held, fitted: kind, limit: offsetUsed.limit, seamShape };
 }
 
 /**
@@ -727,8 +734,9 @@ function settle(
     creaseEase * edge,
   ).distance;
   const reach = (base.fitted ? islandEase : smoothIslandEase) * edge;
+  const repair = strength > 0 && base.seamShape;
   const own = Float32Array.from(blend, (b, i) =>
-    border[i] || crease[vertices[i]] ? 0 : b * strength,
+    border[i] || crease[vertices[i]] ? 0 : repair ? b : b * strength,
   );
   for (let round = 0; ; round++) {
     const weight = Float32Array.from(own, (w, i) => (held[i] ? 0 : w));
@@ -795,6 +803,19 @@ function settle(
       for (let axis = 0; axis < 3; axis++)
         target[i * 3 + axis] = position[v + axis] + (moved ? displacement[i * 3 + axis] : 0);
     }
+    if (repair) {
+      blendSeam(mesh, topology, region, repair, detail, weight, target);
+      // Interpolate the completed repair so the strength slider scales the same
+      // correction. The triangle checks below always run on the actual result.
+      if (strength !== 1)
+        for (let i = 0; i < count; i++) {
+          weight[i] *= strength;
+          for (let axis = 0; axis < 3; axis++) {
+            const x = position[vertices[i] * 3 + axis];
+            target[i * 3 + axis] = x + strength * (target[i * 3 + axis] - x);
+          }
+        }
+    }
     const failed = collapsed(mesh, topology, region, target);
     if (!failed.length) {
       const flags = Uint8Array.from(island, (n, i) => (n >= 0 || held[i] ? 1 : eased[i] ? 2 : 0));
@@ -806,6 +827,101 @@ function settle(
       else held[i] = 1;
     }
   }
+}
+
+/**
+ * Smooth the remaining height above the fitted shape, so the brush falloff does
+ * not trace the uneven triangle spacing. Mean value coordinates give a long,
+ * thin triangle's opposite edge more influence as its angle approaches 180°.
+ * Only the normal component changes. Borders, held vertices and detail stay put.
+ */
+function blendSeam(
+  mesh: RefineMesh,
+  topology: RefineTopology,
+  region: Region,
+  shape: Shape,
+  detail: Uint8Array,
+  weight: Float32Array,
+  target: Float64Array,
+) {
+  const { vertices, indexOf } = region;
+  const { position: p, corners, weldOf } = mesh;
+  const { triangleStart, trianglesOf } = topology;
+  const n = vertices.length;
+  const original = new Float64Array(n),
+    normal = new Float64Array(3 * n);
+  let size = 0;
+  for (let i = 0; i < n; i++) {
+    const a = i * 3;
+    original[i] = shapeDistance(shape, target[a], target[a + 1], target[a + 2]);
+    if (weight[i] && !detail[i]) {
+      shapeNormal(shape, target[a], target[a + 1], target[a + 2], normal.subarray(a, a + 3));
+      size += 2 * (triangleStart[vertices[i] + 1] - triangleStart[vertices[i]]);
+    }
+  }
+  const links = new Uint32Array(size),
+    factors = new Float64Array(size);
+  const start = new Uint32Array(n + 1),
+    bias = new Float64Array(n);
+  let at = 0;
+  for (let i = 0; i < n; i++) {
+    start[i] = at;
+    if (!weight[i] || detail[i]) continue;
+    const v = vertices[i],
+      a = v * 3;
+    let total = 0;
+    for (let t = triangleStart[v]; t < triangleStart[v + 1]; t++) {
+      const face = 3 * trianglesOf[t];
+      const k = weldOf[corners[face]] === v ? 0 : weldOf[corners[face + 1]] === v ? 1 : 2;
+      const b = 3 * weldOf[corners[face + ((k + 1) % 3)]];
+      const c = 3 * weldOf[corners[face + ((k + 2) % 3)]];
+      const x = p[b] - p[a],
+        y = p[b + 1] - p[a + 1],
+        z = p[b + 2] - p[a + 2];
+      const u = p[c] - p[a],
+        w = p[c + 1] - p[a + 1],
+        r = p[c + 2] - p[a + 2];
+      const ab = Math.sqrt(x * x + y * y + z * z),
+        ac = Math.sqrt(u * u + w * w + r * r);
+      if (!ab || !ac) continue;
+      const cos = (x * u + y * w + z * r) / (ab * ac);
+      const tangent = Math.sqrt(Math.max(0, 1 - cos) / Math.max(1e-10, 1 + cos));
+      for (const bSide of [true, false]) {
+        const j = indexOf[(bSide ? b : c) / 3];
+        if (j < 0) continue;
+        const f = tangent / (bSide ? ab : ac);
+        links[at] = j;
+        factors[at++] = f;
+        total += f;
+        // Projecting three nearly collinear points onto a sphere can turn the
+        // whole face sideways. Ease toward its local tangent plane on slivers.
+        if (cos < -0.75) {
+          let height = original[i] - original[j];
+          for (let d = 0; d < 3; d++)
+            height += normal[3 * i + d] * (target[3 * j + d] - target[3 * i + d]);
+          bias[i] += f * (-4 * cos - 3) * height;
+        }
+      }
+    }
+    if (total > 0) {
+      for (let j = start[i]; j < at; j++) factors[j] /= total;
+      bias[i] /= total;
+    } else at = start[i];
+  }
+  start[n] = at;
+  let heights = original.slice(),
+    next = new Float64Array(n);
+  for (let round = 0; round < 6; round++) {
+    for (let i = 0; i < n; i++) {
+      let h = bias[i];
+      for (let j = start[i]; j < start[i + 1]; j++) h += factors[j] * heights[links[j]];
+      const ease = start[i] === start[i + 1] ? 0 : 0.8 * Math.min(1, 10 * weight[i]);
+      next[i] = heights[i] + ease * (h - heights[i]);
+    }
+    [heights, next] = [next, heights];
+  }
+  for (let i = 0; i < n; i++)
+    for (let k = 3 * i; k < 3 * i + 3; k++) target[k] += (heights[i] - original[i]) * normal[k];
 }
 
 /**
