@@ -1,8 +1,9 @@
 import { principalAxes } from '../refine-polyline';
 import type { Vec3 } from '../types';
 import type { Forms } from './forms';
-import { shortcuts, type Profiles } from './profiles';
-import { along, at, cross, dist, dot, next, unit, type Field, type Scan } from './scan';
+import { closedContour } from './contour';
+import type { Profiles } from './profiles';
+import { along, at, cross, dist, dot, unit, type Field, type Scan } from './scan';
 
 interface Ring {
   radius: number;
@@ -39,8 +40,7 @@ function contour(
   const {
     step: h,
     index,
-    opposite,
-    topology: { triangleStart, trianglesOf, neighbourStart: start, neighbours: nb },
+    topology: { triangleStart, trianglesOf },
   } = scan;
   const side = (v: number) => radial[v] - radius + (axial[v] - height) * (inner ? 0.82 : 0.62);
   const faces = new Set<number>();
@@ -53,49 +53,18 @@ function contour(
       if (side(index[i]) + side(index[i + 1]) + side(index[i + 2]) < 0) faces.add(t);
     }
   }
-  const links = new Map<number, number>();
-  for (const t of faces) {
-    for (let e = 3 * t; e < 3 * t + 3; e++) {
-      if (opposite[e] < 0 || faces.has(Math.floor(opposite[e] / 3))) continue;
-      const v = index[e];
-      if (Math.hypot(radial[v] - radius, axial[v] - height) < h * 3.5) links.set(v, index[next(e)]);
-    }
-  }
-  let boundary: number[] = [];
-  for (const v of links.keys()) {
-    const path: number[] = [];
-    let j = v;
-    while (links.has(j)) {
-      path.push(j);
-      const prev = j;
-      j = links.get(j)!;
-      links.delete(prev);
-    }
-    if (j === v && path.length > boundary.length) boundary = path;
-  }
-  const chain = shortcuts(scan, boundary, true);
-  if (chain.length < 16) return null;
-  // A disconnected mark on the rim or a path with a leak cannot enclose the pole.
-  const inside = new Set(chain),
-    queue = [pole];
-  inside.add(pole);
-  for (let j = 0; j < queue.length; j++) {
-    const v = queue[j];
-    for (let k = start[v]; k < start[v + 1]; k++) {
-      const u = nb[k];
-      if (inside.has(u)) continue;
-      if (
-        depth[u] < 0 ||
-        radial[u] > radius + 2 * h ||
-        axial[u] > height + 2 * h ||
-        axial[u] < -seatRadius * 1.16
-      )
-        return null;
-      inside.add(u);
-      queue.push(u);
-    }
-  }
-  return { chain, radius, inside };
+  const ring = closedContour(
+    scan,
+    faces,
+    pole,
+    (v) =>
+      depth[v] >= 0 &&
+      radial[v] <= radius + 2 * h &&
+      axial[v] <= height + 2 * h &&
+      axial[v] >= -seatRadius * 1.16,
+    (v) => Math.hypot(radial[v] - radius, axial[v] - height) < 3.5 * h,
+  );
+  return ring ? { ...ring, radius } : null;
 }
 
 /** Spherical sockets have a special ambiguity: the softened entrance is neither

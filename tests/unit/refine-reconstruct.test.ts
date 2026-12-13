@@ -15,6 +15,7 @@ import { safePositions } from '../../src/core/reconstruct/guard';
 import { fitProfiles } from '../../src/core/reconstruct/profiles';
 import { ridges } from '../../src/core/reconstruct/ridges';
 import { dist, dot, measure, scanOf } from '../../src/core/reconstruct/scan';
+import { fitSlots } from '../../src/core/reconstruct/slots';
 import { closedMesh, modelOf } from '../helpers/refine';
 import {
   heightField,
@@ -121,6 +122,62 @@ function fitError(mesh: RefineMesh, toLocal: Matrix4) {
 }
 
 describe('Reconstruct', () => {
+  it('recovers the lip, rounded ends and floor of a tapered slot in a curved shell', () => {
+    const radius = (x: number, z: number) => Math.hypot(Math.max(0, Math.abs(x) - 1.1), z);
+    const roof = (x: number) => -0.077 * x * x;
+    // A smooth approximation to a linear ramp with a fillet at either end.
+    const roll = (t: number) => Math.log1p(Math.exp(12 * t)) / 12;
+    const model = modelOf(
+      heightField(
+        2.1,
+        (x, z) => {
+          const t = (0.42 - radius(x, z)) / 0.26;
+          return roof(x) - 0.47 * (roll(t) - roll(t - 1));
+        },
+        { step: 0.04, noise: 0.001, ripple: 0.004, seed: 2, indexed: true },
+      ),
+    );
+    const { after } = solve(model);
+    for (const level of [0, 1]) {
+      const worst = ({ position: p, weldedCount: n }: RefineMesh) => {
+        const sectors = new Float64Array(32).fill(Infinity);
+        for (let i = 0; i < 3 * n; i += 3) {
+          const x = p[i],
+            z = p[i + 2];
+          const bin =
+            Math.floor((Math.atan2(z, x) / (2 * Math.PI) + 1) * sectors.length) % sectors.length;
+          const error = Math.hypot(
+            radius(x, z) - (0.42 - level * 0.26),
+            p[i + 1] - roof(x) + level * 0.47,
+          );
+          sectors[bin] = Math.min(sectors[bin], error);
+        }
+        return Math.max(...sectors);
+      };
+      expect(worst(model.mesh)).toBeGreaterThan(0.025);
+      expect(worst(after)).toBeLessThan(0.009);
+    }
+    checkNormals(model.mesh, after);
+  });
+
+  it('does not turn an open channel or a rectangular pocket into a round-ended slot', () => {
+    for (const open of [true, false]) {
+      const geometry = heightField(
+        2.1,
+        (x, z) => {
+          const r = open ? Math.abs(z) : Math.max(Math.abs(x) - 1.1, Math.abs(z));
+          return -0.47 * Math.max(0, Math.min(1, (0.42 - r) / 0.26));
+        },
+        { step: 0.04, noise: 0.001, ripple: 0.004 },
+      );
+      const { mesh, topology, step } = modelOf(geometry);
+      const scan = scanOf(mesh, topology, step, () => {});
+      const field = measure(scan),
+        profiles = fitProfiles(scan, field, [], true);
+      expect(fitSlots(scan, field, profiles, new Set()).length).toBe(0);
+    }
+  });
+
   it('continues the two edges of an arch to the end walls across a raised seam', () => {
     const radius = 3.2,
       span = 1.17,

@@ -9,6 +9,7 @@ import { ridges } from './ridges';
 import { fitRims, finishRims } from './rims';
 import { clamp, measure, scanOf } from './scan';
 import { fitSeats, finishSeats } from './seats';
+import { fitSlots, finishSlots } from './slots';
 
 /** A small detached speck doesn't carry enough samples for a surface fit. */
 function holdIslands(free: Uint8Array, { neighbourStart: start, neighbours: nb }: RefineTopology) {
@@ -71,15 +72,19 @@ export function reconstruct(
   const seats = fitSeats(scan, original, forms, profiles);
   const sockets = seats.map((s) => s.rings[s.rings.length - 1].inside);
   report(0.63);
-  const finishPanels = fitJunctions(fitted, field, forms, profiles, [
+  const reserved = new Set([
     ...rims.flatMap((rim) => [...rim.boundary, ...rim.face.keys()]),
     ...sockets.flatMap((inside) => [...inside]),
   ]);
+  const slots = fitSlots(fitted, field, profiles, reserved);
+  report(0.645);
+  const finishPanels = fitJunctions(fitted, field, forms, profiles, [...reserved]);
   report(0.66);
   const result = fair(fitted, profiles, (f) => report(0.66 + 0.12 * f));
   restoreForms(result, forms);
   keepDetail(scan, result, field, profiles, forms, sockets, clamp(settings.detail));
   finishPanels?.(result);
+  finishSlots(result, profiles, slots);
   finishRims(result, profiles, rims);
   finishSeats(result, seats, profiles);
   report(0.82);
