@@ -1,5 +1,6 @@
 import { VertexNormals } from '../refine-curvature';
 import type { Vec3 } from '../types';
+import { ribbedTubes, type Vote } from './ribbed-tubes';
 import { solveFit } from './quadratic';
 import { along, at, cross, dist2, dot, ease, neighbourhood, rings, unit, type Scan } from './scan';
 
@@ -53,7 +54,7 @@ function wave(x: number[], y: number[], z: number[]) {
       best = m;
     }
   }
-  // Search near 4 to 7 samples per period, then refine the best direction
+  // Search near 4 to 8 samples per period, then refine the best direction
   // and frequency. Shorter waves seldom have a resolved crest and trough.
   for (let j = 0; j < 12; j++) for (const w of [0.91, 1.135, 1.36, 1.585]) vote((pi * j) / 12, w);
   if (2 * best < energy * n * 0.27) return;
@@ -65,7 +66,7 @@ function wave(x: number[], y: number[], z: number[]) {
   }
   const coherence = Math.sqrt((2 * best) / (n * energy)),
     amplitude = (Math.sqrt(best) * 2) / n;
-  if (amplitude < 0.105 || coherence < 0.6 || omega < 0.915) return;
+  if (amplitude < 0.105 || coherence < 0.6 || omega < 0.76) return;
   const a = Math.cos(angle) * omega,
     b = Math.sin(angle) * omega,
     phase = Math.atan2(si, co);
@@ -88,12 +89,6 @@ function wave(x: number[], y: number[], z: number[]) {
 }
 
 type Wave = NonNullable<ReturnType<typeof wave>> & { dir: Vec3 };
-interface Vote {
-  c: number;
-  s: number;
-  dir: Vec3;
-  weight: number;
-}
 
 /** A single crease can resemble a short wave in one window. Require other
  * windows covering at least a period to agree on pitch, direction and
@@ -138,6 +133,7 @@ export function fitRibbing(
   pin: Float32Array,
   reserved: Set<number>,
   detail: number,
+  swept: Set<number>,
 ) {
   if (!detail) return;
   const {
@@ -152,7 +148,7 @@ export function fitRibbing(
     anchors = new Map<number, Wave>();
   // A fitted cylinder may itself be ribbed. Exclude only protected regions
   // and strong edges from the periodic fit.
-  const fixed = [...reserved];
+  const fixed = [...reserved].filter((v) => !swept.has(v));
   for (let v = 0; v < n; v++) if (pin[v] > 0.22 && !reserved.has(v)) fixed.push(v);
   const depth = rings(source, fixed, 3);
   for (let j = 0; j < n; j++) {
@@ -231,7 +227,9 @@ export function fitRibbing(
     targets.set(v, { gain, next, dir });
   }
   const { neighbourStart: from, neighbours: nb } = source.topology;
-  return (p: Float64Array) => {
+  const tubes = ribbedTubes(source, votes, reserved, swept, ns, detail);
+  const vertices = [...tubes].filter(([, target]) => target.gain > 0.5 * detail).map(([v]) => v);
+  function finish(p: Float64Array) {
     for (const [v, { gain, next }] of targets)
       for (let k = 0; k < 3; k++) p[3 * v + k] += gain * (next[k] - p[3 * v + k]);
     // Smooth along a rib more than across it.
@@ -255,5 +253,9 @@ export function fitRibbing(
         p[3 * v + 1] += t * (y / w - p[3 * v + 1]);
         p[3 * v + 2] += t * (z / w - p[3 * v + 2]);
       }
-  };
+    for (const [v, { gain, next }] of tubes) {
+      for (let k = 0; k < 3; k++) p[3 * v + k] += gain * (next[k] - p[3 * v + k]);
+    }
+  }
+  return { finish, vertices };
 }

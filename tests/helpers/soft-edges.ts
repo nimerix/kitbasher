@@ -675,6 +675,52 @@ export function scannedTube(closed: boolean, options?: SoftOptions) {
   return { geometry: surface.geometry(), radius, bend, rise, arc };
 }
 
+/** The mesh rows wander across the crests. Two independent waves in the
+ * scan error also travel across the tube rather than following the ribs. */
+export function ribbedBend(radius: number, pitch: number) {
+  const bend = 4.3,
+    step = 0.062,
+    arc = 8.06 / bend,
+    height = 0.021;
+  const n = Math.round((arc * bend) / step),
+    m = Math.round((2 * Math.PI * radius) / step);
+  const positions: number[] = [],
+    triangles: number[] = [];
+  const at = (j: number, k: number) => j * m + (k % m);
+  let seed = 4;
+  function jitter() {
+    seed = (1664525 * seed + 1013904223) >>> 0;
+    return (seed / 2 ** 32 - 0.5) * 0.44;
+  }
+  const rib = (t: number) => Math.cos((2 * Math.PI * bend * t) / pitch);
+  for (let j = 0; j <= n; j++) {
+    for (let k = 0; k < m; k++) {
+      const t = (arc * (j + (!j || j === n ? 0 : jitter() + 0.29 * Math.sin(k * 0.38)))) / n;
+      const a = (2 * Math.PI * (k + jitter())) / m;
+      const d =
+        radius +
+        height * rib(t) +
+        0.009 * Math.sin(3 * a + 3.7 * t * bend) +
+        0.006 * Math.cos(7 * a + 7 * t * bend) +
+        0.014 * jitter();
+      const r = bend + d * Math.cos(a);
+      positions.push(r * Math.cos(t), r * Math.sin(t), d * Math.sin(a));
+      if (j < n)
+        triangles.push(
+          at(j, k),
+          at(j + 1, k),
+          at(j, k + 1),
+          at(j, k + 1),
+          at(j + 1, k),
+          at(j + 1, k + 1),
+        );
+    }
+  }
+  const geometry = new BufferGeometry().setIndex(triangles);
+  geometry.setAttribute('position', new BufferAttribute(Float32Array.from(positions), 3));
+  return { geometry, bend, arc, height, rib };
+}
+
 /** Two fragments on either side of the main surface in triangle order,
  * plus a low-poly solid too large to be a speck. */
 export function speckledSphere(indexed = false) {

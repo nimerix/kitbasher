@@ -29,6 +29,7 @@ import { fitSlots } from '../../src/core/reconstruct/slots';
 import { closedMesh, modelOf } from '../helpers/refine';
 import {
   heightField,
+  ribbedBend,
   rippledSphere,
   scannedTube,
   rivetedPlate,
@@ -740,6 +741,41 @@ describe('Reconstruct', () => {
       }
     },
   );
+
+  it.each([
+    [0.46, 0.49], // Two separately detected runs overlap.
+    [0.67, 0.39],
+    [0.92, 0.32], // The broad bend is also a good smooth tube fit.
+  ])('follows the ribs around a %s mm cable with pitch %s', (radius, pitch) => {
+    const { geometry, arc, bend, height, rib } = ribbedBend(radius, pitch);
+    const model = modelOf(geometry);
+    const { after } = solve(model);
+    let error = 0,
+      peak = 0,
+      sum = 0,
+      total = 0,
+      count = 0;
+    for (let t = 0; t < after.triangleCount; t++) {
+      const ids = ([0, 1, 2] as const).map((k) => 3 * weldedCorner(after, t, k));
+      const [x, y, z] = [0, 1, 2].map(
+        (k) => ids.reduce((s, i) => s + after.position[i + k], 0) / 3,
+      );
+      const angle = Math.atan2(y, x);
+      if (angle < arc * 0.18 || angle > arc * 0.82) continue;
+      const rise = Math.hypot(Math.hypot(x, y) - bend, z) - radius,
+        c = rib(angle);
+      const d = rise - height * c;
+      error += d * d;
+      peak = Math.max(peak, Math.abs(d));
+      sum += rise * c;
+      total += c * c;
+      count++;
+    }
+    expect(Math.sqrt(error / count)).toBeLessThan(0.004);
+    expect(peak).toBeLessThan(0.018);
+    expect(Math.abs(sum / total - height)).toBeLessThan(0.0025);
+    checkNormals(model.mesh, after);
+  });
 
   it('keeps a shallow compound curve and distinguishes a repeated rib from a single seam', () => {
     const support = (x: number, z: number) => -0.127 * x * x - 0.074 * z * z + 0.038 * x * z;

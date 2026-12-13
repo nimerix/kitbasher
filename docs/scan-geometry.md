@@ -43,6 +43,10 @@ on connected triangles across the full part, even for a painted repair.
   when the radius stays consistent. Follow the
   [bends of narrow strips](../src/core/reconstruct/swept-end.ts) to their
   ends and fit the faces of [small posts](../src/core/reconstruct/posts.ts).
+- For a [ribbed cable](../src/core/reconstruct/ribbed-tubes.ts), follow the
+  repeated pattern around the bend. Fit the cable's [path, radius and rib
+  spacing](../src/core/reconstruct/rib-path.ts) together. On a panel or a
+  short run, use the local pattern alone.
 - Recover a [raised outline and its backing](../src/core/reconstruct/relief.ts)
   from a series of height cuts. Fit the [recess around a plate](../src/core/reconstruct/relief-channel.ts)
   where the scan shows a continuous floor and both walls. Leave an open step

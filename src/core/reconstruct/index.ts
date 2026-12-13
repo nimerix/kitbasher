@@ -198,14 +198,14 @@ export function reconstruct(
   const detail = clamp(settings.detail);
   restoreBends?.(result, detail);
   report(0.78);
-  const finishRibbing = fitRibbing(scan, result, profiles.pin, reserved, detail);
+  const ribbing = fitRibbing(scan, result, profiles.pin, reserved, detail, sweeps.vertices);
   keepDetail(scan, result, field, profiles, forms, sockets, detail);
   const steps = finishSteps?.(result);
   report(0.8);
   settleNormals(result, profiles.pin, reserved, forms.weight);
   sweeps.finish(result, detail);
   finishPanels?.(result);
-  finishRibbing?.(result.mesh.position);
+  ribbing?.finish(result.mesh.position);
   finishPosts(result);
   collars.finish(result);
   finishRelief(result, relief);
@@ -238,6 +238,7 @@ export function reconstruct(
   }
   for (const v of reserved) label[v] = fitTint.relief;
   for (const v of sweeps.vertices) label[v] = fitTint.cylinder;
+  for (const v of ribbing?.vertices ?? []) label[v] = fitTint.cylinder;
   for (const v of collars.vertices) label[v] = fitTint.cylinder;
   for (const { outer } of slots) for (const v of outer.inside) label[v] = fitTint.slot;
   for (const rim of rims) {
