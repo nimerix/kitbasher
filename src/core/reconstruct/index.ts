@@ -2,7 +2,7 @@ import { fitTint, type ReconstructionSettings } from '../refine-clean-settings';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import { fitCollars } from './collars';
 import { fitDomes } from './domes';
-import { fair, keepDetail, settleNormals, settlePatchBorders } from './fair';
+import { fair, keepDetail, retainRecesses, settleNormals, settlePatchBorders } from './fair';
 import { fitFlares, finishFlares } from './flares';
 import { fitForms, restoreForms, yieldToEdges } from './forms';
 import { fittingFrame } from './frame';
@@ -281,6 +281,7 @@ export function reconstruct(
   for (const [v, { gain }] of ribbing?.tubes ?? []) mobility[v] *= ease((0.33 - gain) / 0.33);
   settlePatchBorders(result, profiles.pin, mobility, transition);
   settleJoins(scan, result.mesh.position, profiles.pin, mobility);
+  retainRecesses(scan, result, original, detail);
   frame?.toWorld(result.mesh.position);
   // Exclusion has its own physical falloff. Leave the hard boundary
   // guard for actual open borders, existing creases and folded faces.
