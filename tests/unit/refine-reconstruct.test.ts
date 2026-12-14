@@ -24,7 +24,7 @@ import {
   writeRefinedGeometry,
   type RefineMesh,
 } from '../../src/core/refine-mesh';
-import { settlePatchBorders } from '../../src/core/reconstruct/fair';
+import { retainRecesses, settlePatchBorders } from '../../src/core/reconstruct/fair';
 import { fitFlares } from '../../src/core/reconstruct/flares';
 import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
 import { fittingFrame } from '../../src/core/reconstruct/frame';
@@ -199,6 +199,34 @@ describe('Reconstruct', () => {
     }
     expect(depth(after)).toBeGreaterThan(0.9 * depth(model.mesh));
     checkNormals(model.mesh, after);
+  });
+  it('keeps the shoulders of a branching cutout when a guide moves sideways', () => {
+    const height = (x: number, z: number) => {
+      const stem = Math.hypot(x, Math.min(z, 0));
+      const arms = Math.abs(z + 0.55 * Math.abs(x));
+      return -0.18 * Math.exp(-((Math.min(arms, stem) / 0.12) ** 2));
+    };
+    const { mesh, topology, step } = modelOf(
+      heightField(1.45, height, { ripple: 0.002, noise: 0.002 }),
+    );
+    const source = scanOf(mesh, topology, step, () => {});
+    const after = cloneRefineMesh(mesh, false);
+    // A displaced crease still has the right depth and spread of normals.
+    const shoulder: number[] = [];
+    for (let i = 0; i < 3 * mesh.weldedCount; i += 3) {
+      const x = mesh.position[i],
+        z = mesh.position[i + 2];
+      after.position[i] += step * Math.exp(-(x * x + z * z) / 0.6);
+      if (Math.abs(x) < 0.35 && Math.abs(z) < 0.3 && height(x, z) < -0.06) shoulder.push(i);
+    }
+    retainRecesses(source, { ...source, mesh: after }, measure(source), 1, new Set());
+    expect(shoulder.length).toBeGreaterThan(30);
+    const drift = shoulder.reduce(
+      (sum, i) => sum + Math.abs(after.position[i] - mesh.position[i]),
+      0,
+    );
+    expect(drift / shoulder.length).toBeLessThan(0.2 * step);
+    checkNormals(mesh, after);
   });
   it('recovers a flared wall up to a tilted lip without fitting a second bowl', () => {
     const tilt = 0.075;
