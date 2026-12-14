@@ -244,6 +244,25 @@ function relaxNormals(
   }
 }
 
+function blur(
+  { mesh: { weldedCount: n }, topology: { neighbourStart: start, neighbours: nb } }: Scan,
+  values: Float32Array,
+  steps: number,
+) {
+  let spare: Float32Array = new Float32Array(n);
+  for (let i = 0; i < steps; i++) {
+    for (let v = 0; v < n; v++) {
+      let sum = 0;
+      const from = start[v],
+        to = start[v + 1];
+      for (let j = from; j < to; j++) sum += values[nb[j]];
+      spare[v] = 0.3 * values[v] + (0.7 * sum) / Math.max(1, to - from);
+    }
+    [values, spare] = [spare, values];
+  }
+  return values;
+}
+
 /** Retain small relief only where the smooth reconstruction has actually
  * flattened dense changes of curvature. A single seam or the flank of an
  * already fitted profile should not get its scan noise added back. */
@@ -281,26 +300,12 @@ export function keepDetail(
   }
   for (const patch of seats) for (const v of patch) fixed.push(v);
   const depth = rings(source, fixed, 6);
-  function blur(values: Float32Array, steps: number) {
-    let spare: Float32Array = new Float32Array(n);
-    for (let i = 0; i < steps; i++) {
-      for (let v = 0; v < n; v++) {
-        let sum = 0;
-        const from = start[v],
-          to = start[v + 1];
-        for (let j = from; j < to; j++) sum += values[nb[j]];
-        spare[v] = 0.3 * values[v] + (0.7 * sum) / Math.max(1, to - from);
-      }
-      [values, spare] = [spare, values];
-    }
-    return values;
-  }
-  const density = blur(activity, 13);
+  const density = blur(source, activity, 13);
   check();
   for (let v = 0; v < n; v++) density[v] = ease((density[v] - 0.56) / 0.48) * ease(depth[v] / 4);
-  const weight = blur(density, 3),
-    base = blur(slope.slice(), 10),
-    signal = blur(slope, 1);
+  const weight = blur(source, density, 3),
+    base = blur(source, slope.slice(), 10),
+    signal = blur(source, slope, 1);
   for (let v = 0; v < n; v++) {
     const i = 3 * v;
     const amount = Math.min(1, weight[v] * 1.13) * ease((depth[v] - 0.75) / 3.5) * detail;
@@ -315,7 +320,7 @@ export function keepDetail(
   // XYZ residual would also undo the tangential spacing around a tight
   // bend, pulling adjacent samples back into spikes and folds.
   if (detail) {
-    const rise = blur(weight, 2);
+    const rise = blur(source, weight, 2);
     const normals = new VertexNormals(result.mesh, result.topology);
     for (let v = 0; v < n; v++) if (rise[v]) normals.of(v);
     for (let v = 0; v < n; v++) {
@@ -346,5 +351,48 @@ export function keepDetail(
       to[v * 3 + 1] = (1 - gain) * src[v * 3 + 1] + (gain * y) / d;
       to[v * 3 + 2] = (1 - gain) * src[v * 3 + 2] + (gain * z) / d;
     }
+  }
+}
+
+/** A narrow valley can disappear even when every triangle stays upright.
+ * Compare the spread of normals over the same connected samples before
+ * and after fitting. A translated wall keeps its spread, a filled groove
+ * loses it. Spread the correction across both flanks to avoid a new lip. */
+export function retainRecesses(source: Scan, result: Scan, field: Field, detail: number) {
+  if (!detail) return;
+  const {
+    mesh: { weldedCount: n, position: p },
+    step: h,
+  } = source;
+  const a = result.mesh.position;
+  const normals = new VertexNormals(result.mesh, result.topology);
+  for (let v = 0; v < n; v++) normals.of(v);
+  const loss = new Float32Array(n);
+  const variance = new Float32Array(n);
+  for (let v = 0; v < n; v++) loss[v] = along(a, 3 * v, p, 3 * v, normals.normals, 3 * v) / h;
+  const rise = blur(source, loss, 2);
+  // For unit vectors the variance is one minus the squared length of their mean.
+  const component = new Float32Array(n),
+    other = new Float32Array(n);
+  for (let k = 0; k < 3; k++) {
+    source.check();
+    for (let v = 0; v < n; v++) component[v] = field.ns[3 * v + k];
+    const before = blur(source, component, 5);
+    for (let v = 0; v < n; v++) other[v] = normals.normals[3 * v + k];
+    const after = blur(source, other, 5);
+    for (let v = 0; v < n; v++) variance[v] += after[v] ** 2 - before[v] ** 2;
+  }
+  for (let v = 0; v < n; v++)
+    variance[v] =
+      ease((-(field.k1[v] + field.k2[v]) * h - 0.12) / 0.14) *
+      ease((variance[v] - 0.065) / 0.095) *
+      ease((rise[v] - 0.18) / 0.32);
+  const weight = blur(source, variance, 4);
+  if (!weight.some((w) => w > 0.07)) return;
+  const smooth = withPositions(source, p.slice());
+  relaxNormals(smooth, new Float32Array(n), (v) => Math.min(0.42, weight[v] * 2));
+  for (let v = 0; v < n; v++) {
+    const w = detail * ease((weight[v] - 0.07) * 5);
+    for (let i = 3 * v; i < 3 * v + 3; i++) a[i] += w * (smooth.mesh.position[i] - a[i]);
   }
 }

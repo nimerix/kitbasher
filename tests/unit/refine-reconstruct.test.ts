@@ -167,6 +167,39 @@ describe('Reconstruct', () => {
     }
     checkNormals(model.mesh, after);
   });
+  it.each(['ring', 'branch'])('retains depth through a narrow %s recess', (shape) => {
+    const support = (x: number, z: number) => {
+      const r = Math.hypot(x, z);
+      return shape === 'ring' ? 0.48 * Math.max(0, 1 - r * r) : -0.08 * x * x;
+    };
+    const offset = (x: number, z: number) =>
+      shape === 'ring'
+        ? Math.abs(Math.hypot(x, z) - 1.04)
+        : Math.min(
+            Math.hypot(x, Math.max(0, -z, z - 0.86)),
+            Math.abs(z + 0.56 * Math.abs(x)) / 1.146,
+          );
+    const height = (x: number, z: number) =>
+      support(x, z) - 0.18 * Math.exp(-((offset(x, z) / 0.105) ** 2));
+    const model = modelOf(heightField(1.7, height, { ripple: 0.004, noise: 0.003 }));
+    const { after } = solve(model);
+    function depth(mesh: RefineMesh) {
+      const p = mesh.position;
+      let total = 0,
+        count = 0;
+      for (let i = 0; i < 3 * mesh.weldedCount; i += 3) {
+        const x = p[i],
+          z = p[i + 2];
+        if (Math.abs(x) > 1.2 || offset(x, z) > 0.04) continue;
+        total += support(x, z) - p[i + 1];
+        count++;
+      }
+      expect(count).toBeGreaterThan(30);
+      return total / count;
+    }
+    expect(depth(after)).toBeGreaterThan(0.9 * depth(model.mesh));
+    checkNormals(model.mesh, after);
+  });
   it('recovers a flared wall up to a tilted lip without fitting a second bowl', () => {
     const tilt = 0.075;
     const model = modelOf(bowl(tilt));
