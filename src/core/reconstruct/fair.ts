@@ -358,7 +358,13 @@ export function keepDetail(
  * Compare the spread of normals over the same connected samples before
  * and after fitting. A translated wall keeps its spread, a filled groove
  * loses it. Spread the correction across both flanks to avoid a new lip. */
-export function retainRecesses(source: Scan, result: Scan, field: Field, detail: number) {
+export function retainRecesses(
+  source: Scan,
+  result: Scan,
+  field: Field,
+  detail: number,
+  reserved: ReadonlySet<number>,
+) {
   if (!detail) return;
   const {
     mesh: { weldedCount: n, position: p },
@@ -387,12 +393,42 @@ export function retainRecesses(source: Scan, result: Scan, field: Field, detail:
       ease((-(field.k1[v] + field.k2[v]) * h - 0.12) / 0.14) *
       ease((variance[v] - 0.065) / 0.095) *
       ease((rise[v] - 0.18) / 0.32);
-  const weight = blur(source, variance, 4);
-  if (!weight.some((w) => w > 0.07)) return;
+  // A crease can slide sideways and still have the same normal spread.
+  // Preserve the flanks around sustained tight valleys outside fitted patches.
+  const depth = rings(source, [...reserved], 10);
+  const pocket = new Float32Array(n);
+  for (let v = 0; v < n; v++) if (depth[v] >= 6) pocket[v] = ease((-field.k1[v] * h - 0.22) / 0.15);
+  const near = blur(source, pocket, 3);
+  const seeds: number[] = [];
+  for (let v = 0; v < n; v++) if (near[v] > 0.29) seeds.push(v);
+  const distance = rings(source, seeds, 12);
+  const lost = blur(source, variance, 4);
+  for (let v = 0; v < n; v++) lost[v] = ease((lost[v] - 0.07) * 5);
+  // Feather once more after thresholding so the edge of a restored
+  // pocket doesn't leave a ridge around a fitted tab.
+  const weight = blur(source, lost, 4);
+  for (let v = 0; v < n; v++)
+    weight[v] = Math.max(
+      Math.min(1, 1.35 * weight[v]),
+      ease((12 - distance[v]) / 9) * ease((depth[v] - 4) / 6),
+    );
+  if (!weight.some((w) => w > 0)) return;
   const smooth = withPositions(source, p.slice());
-  relaxNormals(smooth, new Float32Array(n), (v) => Math.min(0.42, weight[v] * 2));
+  const unpinned = new Float32Array(n);
+  relaxNormals(smooth, unpinned, (v) => 0.42 * weight[v]);
   for (let v = 0; v < n; v++) {
-    const w = detail * ease((weight[v] - 0.07) * 5);
+    const w = detail * weight[v];
     for (let i = 3 * v; i < 3 * v + 3; i++) a[i] += w * (smooth.mesh.position[i] - a[i]);
   }
+  // Settle the blended walls without rounding the valley floor.
+  if (seeds.length)
+    relaxNormals(
+      result,
+      unpinned,
+      (v) =>
+        detail *
+        ease((10 - distance[v]) / 6) *
+        ease((depth[v] - 4) / 6) *
+        ease((field.k1[v] * h + 0.32) / 0.24),
+    );
 }

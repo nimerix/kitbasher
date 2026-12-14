@@ -281,7 +281,7 @@ export function reconstruct(
   for (const [v, { gain }] of ribbing?.tubes ?? []) mobility[v] *= ease((0.33 - gain) / 0.33);
   settlePatchBorders(result, profiles.pin, mobility, transition);
   settleJoins(scan, result.mesh.position, profiles.pin, mobility);
-  retainRecesses(scan, result, original, detail);
+  retainRecesses(scan, result, original, detail, reserved);
   frame?.toWorld(result.mesh.position);
   // Exclusion has its own physical falloff. Leave the hard boundary
   // guard for actual open borders, existing creases and folded faces.
