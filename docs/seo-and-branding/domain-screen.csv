@@ -18,3 +18,7 @@ posebench.app,404,,No record returned,https://pubapi.registry.google/rdap/domain
 posebench.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/posebench.com
 sprueless.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/sprueless.app
 sprueless.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/sprueless.com
+meshlatch.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/meshlatch.app
+meshlatch.com,200,2026-08-13,Registered,https://rdap.verisign.com/com/v1/domain/meshlatch.com
+meshclasp.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/meshclasp.app
+meshclasp.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/meshclasp.com

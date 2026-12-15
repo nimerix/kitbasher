@@ -1,0 +1,9 @@
+step,test_url,torso_x_mm,part_count,documentation_link_observed
+Fresh scene,https://original.test/,0,15,https://original.test/docs/
+"New path, same origin",https://original.test/workbench/,12,15,https://original.test/workbench/docs/
+Subdomain,https://app.original.test/,0,15,https://app.original.test/docs/
+New domain,https://replacement.test/,0,15,https://replacement.test/docs/
+Return to original,https://original.test/,12,15,https://original.test/docs/
+New domain before opening file,https://replacement.test/,0,15,https://replacement.test/docs/
+After opening .kitbash,https://replacement.test/,12,15,
+New domain after reload,https://replacement.test/,12,15,https://replacement.test/docs/

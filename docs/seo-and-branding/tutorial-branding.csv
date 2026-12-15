@@ -1,0 +1,95 @@
+asset,sample,earlier_header_rmse,current_header_rmse
+public/docs/images/tutorials/anchors-1.webp,Still,0.0,0.309659
+public/docs/images/tutorials/anchors-2.webp,Still,0.00480227,0.309753
+public/docs/images/tutorials/anchors-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/anchors-4.webp,Still,0.0,0.309659
+public/docs/images/tutorials/anchors-5.webp,Still,0.0,0.309659
+public/docs/images/tutorials/angle-1.webp,Still,0.00778136,0.309875
+public/docs/images/tutorials/angle-2.webp,Still,0.00226222,0.309787
+public/docs/images/tutorials/angle-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/angle-4.webp,Still,0.00778031,0.309875
+public/docs/images/tutorials/angle-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/angle-6.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/contact-1.webp,Still,0.00778136,0.309875
+public/docs/images/tutorials/contact-2.webp,Still,0.00226222,0.309787
+public/docs/images/tutorials/contact-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/contact-4.webp,Still,0.0,0.309659
+public/docs/images/tutorials/contact-5.webp,Still,0.00409387,0.309818
+public/docs/images/tutorials/flush-1.webp,Still,0.00770777,0.309863
+public/docs/images/tutorials/flush-2.webp,Still,0.0,0.309659
+public/docs/images/tutorials/flush-3.webp,Still,0.00756632,0.309967
+public/docs/images/tutorials/flush-4.webp,Still,0.00351,0.309702
+public/docs/images/tutorials/flush-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/hard-pins-1.webp,Still,0.0,0.309659
+public/docs/images/tutorials/hard-pins-2.webp,Still,0.00756632,0.309967
+public/docs/images/tutorials/hard-pins-3.webp,Still,0.00409682,0.309818
+public/docs/images/tutorials/hard-pins-4.webp,Still,0.00756632,0.309967
+public/docs/images/tutorials/hard-pins-5.webp,Still,0.00756632,0.309967
+public/docs/images/tutorials/joints-1.webp,Still,0.0,0.309659
+public/docs/images/tutorials/joints-2.webp,Still,0.0,0.309659
+public/docs/images/tutorials/joints-3.webp,Still,0.00480227,0.309753
+public/docs/images/tutorials/joints-4.webp,Still,0.0,0.309659
+public/docs/images/tutorials/joints-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/mate-1.webp,Still,0.00778136,0.309875
+public/docs/images/tutorials/mate-2.webp,Still,0.00226222,0.309787
+public/docs/images/tutorials/mate-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/mate-4.webp,Still,0.00226119,0.309787
+public/docs/images/tutorials/mate-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/mate-6.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/multi-point-1.webp,Still,0.00770777,0.309863
+public/docs/images/tutorials/multi-point-2.webp,Still,0.00778031,0.309875
+public/docs/images/tutorials/multi-point-3.webp,Still,0.00226119,0.309787
+public/docs/images/tutorials/multi-point-4.webp,Still,0.0032389,0.309818
+public/docs/images/tutorials/multi-point-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/parallel-1.webp,Still,0.00778136,0.309875
+public/docs/images/tutorials/parallel-2.webp,Still,0.00226222,0.309787
+public/docs/images/tutorials/parallel-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/parallel-4.webp,Still,0.00778031,0.309875
+public/docs/images/tutorials/parallel-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/parallel-6.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/perpendicular-1.webp,Still,0.00778136,0.309875
+public/docs/images/tutorials/perpendicular-2.webp,Still,0.00226222,0.309787
+public/docs/images/tutorials/perpendicular-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/perpendicular-4.webp,Still,0.0,0.309659
+public/docs/images/tutorials/perpendicular-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/perpendicular-6.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/plane-to-plane-1.webp,Still,0.0,0.309659
+public/docs/images/tutorials/plane-to-plane-2.webp,Still,0.00778031,0.309875
+public/docs/images/tutorials/plane-to-plane-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/plane-to-plane-4.webp,Still,0.00756632,0.309967
+public/docs/images/tutorials/plane-to-plane-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/point-to-plane-1.webp,Still,0.00770777,0.309863
+public/docs/images/tutorials/point-to-plane-2.webp,Still,0.0032389,0.309818
+public/docs/images/tutorials/point-to-plane-3.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/point-to-plane-4.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/point-to-plane-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/point-to-point-1.webp,Still,0.00770777,0.309863
+public/docs/images/tutorials/point-to-point-2.webp,Still,0.00770777,0.309863
+public/docs/images/tutorials/point-to-point-3.webp,Still,0.0,0.309659
+public/docs/images/tutorials/point-to-point-4.webp,Still,0.00756632,0.309967
+public/docs/images/tutorials/point-to-point-5.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/precision-1.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/precision-2.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/precision-3.webp,Still,0.00409329,0.309818
+public/docs/images/tutorials/precision-4.webp,Still,0.00226119,0.309787
+public/docs/images/tutorials/precision-5.webp,Still,0.00784135,0.309921
+public/docs/images/tutorials/soft-pins-1.webp,Still,0.0,0.309659
+public/docs/images/tutorials/soft-pins-2.webp,Still,0.00226119,0.309787
+public/docs/images/tutorials/soft-pins-3.webp,Still,0.0032389,0.309818
+public/docs/images/tutorials/soft-pins-4.webp,Still,0.00226119,0.309787
+public/docs/images/tutorials/soft-pins-5.webp,Still,0.0,0.309659
+public/docs/animations/anchors.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/angle.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/contact.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/flush.mp4,Opening frame,0.0188946,0.310079
+public/docs/animations/hard-pins.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/joints.mp4,Opening frame,0.0187346,0.310111
+public/docs/animations/mate.mp4,Opening frame,0.0188946,0.310079
+public/docs/animations/multi-point.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/parallel.mp4,Opening frame,0.0188967,0.310071
+public/docs/animations/perpendicular.mp4,Opening frame,0.0186353,0.310245
+public/docs/animations/plane-to-plane.mp4,Opening frame,0.0188967,0.310071
+public/docs/animations/point-to-plane.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/point-to-point.mp4,Opening frame,0.0188925,0.310071
+public/docs/animations/precision.mp4,Opening frame,0.0187346,0.310111
+public/docs/animations/soft-pins.mp4,Opening frame,0.0188925,0.310071
