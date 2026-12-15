@@ -1,0 +1,11 @@
+url,javascript,initial_html_sha256_prefix,initial_html_bytes,page_title,h1_elements,anchors,visible_body_characters,beacon_script_in_html,separate_beacon_get,separate_rum_post
+https://kitbasher.app/,False,cfa82d18994c,1610,Kitbasher - Assembly workbench,0,0,0,True,,
+https://kitbasher.app/docs/,False,99c327af1225,1468,"Kitbasher Docs - Your workbench, explained",0,0,0,True,,
+https://kitbasher.app/docs/?guide=alignment,False,99c327af1225,1468,"Kitbasher Docs - Your workbench, explained",0,0,0,True,,
+https://kitbasher.app/docs/?guide=tutorial-contact,False,99c327af1225,1468,"Kitbasher Docs - Your workbench, explained",0,0,0,True,,
+https://kitbasher.app/privacy,False,38e15072c322,7075,Privacy Policy - Kitbasher,1,5,4295,True,,
+https://kitbasher.app/,True,cfa82d18994c,1610,Kitbasher - Assembly workbench,0,1,1387,True,200,204
+https://kitbasher.app/docs/,True,99c327af1225,1468,"Your workbench, explained · Kitbasher Docs",1,129,3563,True,200,204
+https://kitbasher.app/docs/?guide=alignment,True,99c327af1225,1468,Align parts · Kitbasher Docs,1,147,6937,True,,
+https://kitbasher.app/docs/?guide=tutorial-contact,True,99c327af1225,1468,Contact paint: fit matching patches · Kitbasher Docs,1,137,6469,True,,
+https://kitbasher.app/privacy,True,38e15072c322,7075,Privacy Policy - Kitbasher,1,5,4295,True,200,204
