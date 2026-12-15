@@ -1,18 +1,20 @@
 # Kitbasher research data
 
-Measurements were taken on 15 December 2026 UTC. The [public manual](https://kitbasher.app/docs/) displayed build `cc76e93`. The local production build used [that revision](https://github.com/nimerix/kitbasher/tree/cc76e93588724e37c99f0754702ce6a37b196b79). Live measurements and the local experiment are distinguished below. No production settings or project files were changed for these tests.
+Measurements were taken on 15 December 2026 UTC. The [public manual](https://kitbasher.app/docs/) displayed build `cc76e93`. The local production build used [that revision](https://github.com/nimerix/kitbasher/tree/cc76e93588724e37c99f0754702ce6a37b196b79). Live measurements and local experiments are distinguished below. No production settings or user scenes were changed.
 
 ## How to read the files
 
 | File | Contents |
 | --- | --- |
-| [Guide inventory](guide-inventory.csv) | All 47 guides plus What's new. The first five editorial fields after the URL are recommendations. Empty proposed copy means keep the current metadata for now. The last two fields refer to a local experiment. |
-| [Search sample](search-sample.csv) | Six brand queries, seven task queries and two diagnostics. The columns preserve the web research tool's source order, including repeats from one host. |
+| [Guide inventory](guide-inventory.csv) | All 47 guides plus What's new. The first five editorial fields after the URL are recommendations. Empty proposed copy means keep the current metadata for now. The alt-text check and last two fields refer to a local experiment. |
+| [Search sample](search-sample.csv) | Six brand queries, 14 task queries and two diagnostics. The columns preserve the web research tool's source order, including repeats from one host. |
 | [HTTP checks](http-checks.csv) | Nineteen public GET tests. Responses include the final content type, byte count after decompression, status chain and the first 12 hex characters of the SHA-256 body digest. |
 | [Render checks](render-checks.csv) | Five live URLs with JavaScript enabled and disabled. The last two columns record a separate network check, with blanks for cases outside that comparison. |
 | [Peer pages](peer-pages.csv) | The app, one guide and seven comparable product pages. Counts refer to the response HTML before scripts run. |
 | [Lighthouse tests](lighthouse.csv) | All 16 runs, with separate scores, timing, transferred bytes, layout shift and audit failures. |
-| [Domain screen](domain-screen.csv) | Nineteen registry checks with individual lookup URLs. The date, where present, is the registration event in that record. |
+| [Domain screen](domain-screen.csv) | Twenty-three registry checks with individual lookup URLs. The date, where present, is the registration event in that record. |
+| [Tutorial branding](tutorial-branding.csv) | The logo area in each of 79 tutorial images and 15 opening video frames compared with the earlier and current workbench headers. |
+| [Recovery test](recovery-test.csv) | A local test of the same editor on different paths, a subdomain and another domain in one isolated Chrome context. |
 
 ## Public site and manual
 
@@ -26,6 +28,12 @@ The HTML returned to Chrome contained an extra Cloudflare script compared with t
 
 Each of the 15 practice files, 15 movies and 15 caption files under [public/docs](../../public/docs/) was fetched at its public path and compared byte for byte with this checkout. All 45 matched. The contact scene also downloaded successfully through the guide's download link in Chrome. An asset match is separate from playback or an end-to-end modeling test.
 
+## Visual consistency
+
+Compare the [fourth contact step](../../public/docs/images/tutorials/contact-4.webp) with the desktop workbench. The earlier image shows an outlined cube, lowercase lettering and a period. The current editor has a filled cube, capital K and no period. The manual header also uses the outlined treatment.
+
+For every WebP in the tutorial image folder and the first decoded frame of each MP4 under the animations folder, use ImageMagick to compare a 146 x 45 pixel rectangle starting at (11, 6) against those two references. The workbench reference was a 1440 x 960 Chrome screenshot at one device pixel per CSS pixel. FFmpeg decoded the videos. The normalized root mean square error measures pixel differences, with zero representing an exact match. All errors against the earlier header were below 0.019 and all errors against the current one exceeded 0.30. The test concerns this rectangle and one frame per video. It cannot tell whether the instructions are obsolete.
+
 ## Local test of static guide delivery
 
 1. Run `npm ci` and `npm run build`. Use the resulting `dist/` tree. For this test Playwright fulfilled requests in memory under an isolated test origin, with no production requests.
@@ -35,6 +43,15 @@ Each of the 15 practice files, 15 movies and 15 caption files under [public/docs
 
 This was a feasibility check. A production implementation still needs routing, caching, accessible interactions after hydration, and browser tests. No search engine was asked to index the copies.
 
+## Local test of a domain change
+
+1. In a fresh Chrome 159 context, serve the same local production build at four addresses using in-memory Playwright routes. The .test hosts in the CSV are placeholders. Block outside requests and leave Drive disconnected. Map the workbench path to the same editor files without changing the delivered code.
+2. At the original root, load the bundled 15-part Scout model. Turn off Avoid clipping, select Torso shell and change Position X from 0 to 12 mm. Wait for the local save indicator. Navigate in the same tab throughout the test.
+3. At the same origin under `/workbench/`, Chrome recovered the assembly and the 12 mm value. Its relative documentation link now resolved under `/workbench/docs/`. Both the subdomain and a new domain opened Scout at 0 mm. Returning to the original root recovered 12 mm.
+4. Save the edited model with the editor's file command. Open the resulting .kitbash file on the replacement domain, check Position X and reload. The 15 parts and 12 mm value survived the reload. The browser reported no page exceptions.
+
+This demonstrates local recovery and a file transfer on one sample in one desktop browser. It did not use production user data, an actual DNS change, redirects or a live OAuth client. It does not prove that all projects will transfer.
+
 ## Performance
 
 Lighthouse 13.8.0 used fresh headless Chrome instances, default mobile and desktop presets, simulated throttling and the performance, SEO and accessibility categories. Mobile used 150 ms round-trip latency, 1,638.4 Kbps and a 4x CPU slowdown. Desktop used 40 ms, 10,240 Kbps and 1x. Three runs per profile were used for the root and the alignment guide. The manual home and contact tutorial each had one spot check per profile. Reported medians use the three-run groups only. Timings in the CSV are rounded to milliseconds.
@@ -43,8 +60,10 @@ LCP measures the largest contentful paint, FCP the first contentful paint, TBT t
 
 ## Search, registration and limits
 
-The English-language sample used one general web search per query with no region or device specified. Count the first five returned web sources, or all sources when fewer than five returned. The 13 brand and task prompts produced 65 entries, including repeats. Two diagnostic prompts are separate. A direct result requires the hostname `kitbasher.app`. A directory page mentioning that address counts separately. The directory column specifically tracks ThorRank. These are discovery examples from a research tool, not reproducible positions in Google, Bing or other search products.
+The English-language sample used one general web search per query with no region or device specified. Count the first five returned web sources, or all sources when fewer than five returned. The 20 brand and task prompts produced 100 entries, including repeats. Two diagnostic prompts are separate. A direct result requires the hostname `kitbasher.app`. A directory page mentioning that address counts separately. The directory column specifically tracks ThorRank. The tool's source order cannot establish rankings in Google, Bing or other search products. The prompts were selected to explore the product's tasks. They do not represent the mix of real searches.
 
-Registry URLs follow the [IANA bootstrap data](https://data.iana.org/rdap/dns.json) for [RDAP](https://www.icann.org/rdap). An empty HTTP 404 is identified separately from a structured registry response with error code 404. Neither establishes purchasability. No ownership was inferred from hosting records. Public US mark status was checked using the USPTO links in the report. The exercise did not cover every jurisdiction, common-law use, social handle, marketplace listing or historical use of an expired domain.
+Registry URLs follow the [IANA bootstrap data](https://data.iana.org/rdap/dns.json) for [RDAP](https://www.icann.org/rdap). An empty HTTP 404 is identified separately from a structured registry response with error code 404. Neither establishes purchasability. No ownership was inferred from hosting records. Separate exploratory searches for proposed names were excluded from the 20-query sample. The quoted strings "SprueFit" and "MeshClasp" were checked alone and with software terms. The first returned no exact product, while the second surfaced jewelry and watch listings. The query "MeshLatch" surfaced [an existing software service](https://www.meshlatch.com/help/meshlink/) despite a missing .app record. Treat all three observations as preliminary.
+
+Public US mark status was checked using the USPTO links in the report. The exercise did not cover every jurisdiction, common-law use, social handle, marketplace listing or historical use of an expired domain.
 
 No verified Search Console export, referral log, full backlink index, user interview, paid search volume or conversion data was available to this analysis. Priorities use product fit, evidence of real questions, observed competing pages and the cost of reusing existing content. No traffic or revenue forecast is implied.
