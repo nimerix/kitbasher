@@ -1,0 +1,20 @@
+request,result,destination,content_type,html_bytes,body_sha256_prefix,title,canonical,anchor_tags
+https://kitbasher.app/,200,https://kitbasher.app/,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://kitbasher.app/docs,307 > 200,https://kitbasher.app/docs/,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/docs/,200,https://kitbasher.app/docs/,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/docs/?guide=alignment,200,https://kitbasher.app/docs/?guide=alignment,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/docs/?guide=tutorial-mate,200,https://kitbasher.app/docs/?guide=tutorial-mate,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/docs/?guide=refine,200,https://kitbasher.app/docs/?guide=refine,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/docs/?guide=not-a-real-guide-seo,200,https://kitbasher.app/docs/?guide=not-a-real-guide-seo,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/privacy.html,307 > 200,https://kitbasher.app/privacy,text/html,6708,6c6f093dc73a,Privacy Policy - Kitbasher,0,5
+https://kitbasher.app/privacy,200,https://kitbasher.app/privacy,text/html,6708,6c6f093dc73a,Privacy Policy - Kitbasher,0,5
+https://kitbasher.app/robots.txt,200,https://kitbasher.app/robots.txt,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://kitbasher.app/sitemap.xml,200,https://kitbasher.app/sitemap.xml,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://kitbasher.app/missing-public-page-for-seo-audit,200,https://kitbasher.app/missing-public-page-for-seo-audit,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://kitbasher.app/docs/missing-public-page-for-seo-audit/,200,https://kitbasher.app/docs/missing-public-page-for-seo-audit/,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://kitbasher.app/favicon.ico,200,https://kitbasher.app/favicon.ico,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+http://kitbasher.app/,200,http://kitbasher.app/,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://www.kitbasher.app/,DNS lookup failed,,,,,,,
+https://kitbasher.app/index.html,307 > 200,https://kitbasher.app/,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0
+https://kitbasher.app/docs/index.html,307 > 200,https://kitbasher.app/docs/,text/html,1101,6fac9cb763ef,"Kitbasher Docs - Your workbench, explained",0,0
+https://kitbasher.app/docs/alignment/,200,https://kitbasher.app/docs/alignment/,text/html,1243,51152696fdd9,Kitbasher - Assembly workbench,0,0

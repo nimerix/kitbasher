@@ -1,0 +1,20 @@
+domain,rdap_status,registration_event_utc,record,registry_lookup
+kitbasher.app,200,2026-11-07,Registered,https://pubapi.registry.google/rdap/domain/kitbasher.app
+kitbasher.com,200,2018-01-30,Registered,https://rdap.verisign.com/com/v1/domain/kitbasher.com
+kitbasher3d.com,200,2026-11-22,Registered,https://rdap.verisign.com/com/v1/domain/kitbasher3d.com
+kitbasher3d.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/kitbasher3d.app
+kitbasher.studio,404,,No record returned,https://rdap.identitydigital.services/rdap/domain/kitbasher.studio
+kitbasher.tools,404,,No record returned,https://rdap.identitydigital.services/rdap/domain/kitbasher.tools
+getkitbasher.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/getkitbasher.com
+kitbasherworkbench.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/kitbasherworkbench.com
+kitbashr.app,200,2026-06-01,Registered,https://pubapi.registry.google/rdap/domain/kitbashr.app
+spruefit.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/spruefit.app
+spruefit.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/spruefit.com
+fitcheck3d.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/fitcheck3d.app
+fitcheck3d.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/fitcheck3d.com
+meshjig.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/meshjig.app
+meshjig.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/meshjig.com
+posebench.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/posebench.app
+posebench.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/posebench.com
+sprueless.app,404,,No record returned,https://pubapi.registry.google/rdap/domain/sprueless.app
+sprueless.com,404,,Empty 404 response,https://rdap.verisign.com/com/v1/domain/sprueless.com

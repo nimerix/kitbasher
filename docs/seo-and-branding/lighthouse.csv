@@ -1,0 +1,17 @@
+url,profile,trial,performance,seo,accessibility,lcp_ms,fcp_ms,tbt_ms,cls,total_transfer_bytes,failed_seo_checks,failed_accessibility_checks
+https://kitbasher.app/,mobile,1,81,92,96,3305,3305,239,0,864848,robots-txt,aria-prohibited-attr
+https://kitbasher.app/,desktop,1,97,92,96,758,758,11,2.8e-05,864589,robots-txt,aria-prohibited-attr
+https://kitbasher.app/docs/?guide=alignment,mobile,1,97,92,100,2610,960,11,1.3e-05,364536,robots-txt,
+https://kitbasher.app/docs/?guide=alignment,desktop,1,100,92,100,636,316,0,0.000481,364592,robots-txt,
+https://kitbasher.app/docs/,mobile,1,98,92,100,2452,952,1,0.000386,360138,robots-txt,
+https://kitbasher.app/docs/,desktop,1,100,92,100,707,367,0,3.3e-05,360163,robots-txt,
+https://kitbasher.app/docs/?guide=tutorial-contact,mobile,1,100,92,100,1335,1335,18,0.007607,545323,robots-txt,
+https://kitbasher.app/docs/?guide=tutorial-contact,desktop,1,100,92,100,555,408,0,1.9e-05,545355,robots-txt,
+https://kitbasher.app/,mobile,2,82,92,96,3250,3250,211,0,864800,robots-txt,aria-prohibited-attr
+https://kitbasher.app/,desktop,2,99,92,96,674,674,22,2.8e-05,864765,robots-txt,aria-prohibited-attr
+https://kitbasher.app/docs/?guide=alignment,mobile,2,97,92,100,2612,962,9,1.3e-05,364632,robots-txt,
+https://kitbasher.app/docs/?guide=alignment,desktop,2,100,92,100,625,305,0,0.000481,364578,robots-txt,
+https://kitbasher.app/,mobile,3,82,92,96,3270,3270,223,0,864641,robots-txt,aria-prohibited-attr
+https://kitbasher.app/,desktop,3,99,92,96,678,678,14,2.8e-05,864846,robots-txt,aria-prohibited-attr
+https://kitbasher.app/docs/?guide=alignment,mobile,3,97,92,100,2652,1002,16,1.3e-05,364565,robots-txt,
+https://kitbasher.app/docs/?guide=alignment,desktop,3,100,92,100,624,304,0,0.000481,364603,robots-txt,
