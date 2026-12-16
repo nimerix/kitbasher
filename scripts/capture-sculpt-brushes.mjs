@@ -105,13 +105,11 @@ try {
         camera.position.set(4, 5, 20);
         controls.target.set(0, 0, 0);
         controls.update();
-        window.captureEditor
-          .getState()
-          .setSculptSettings({
-            radius,
-            strength: ['clay', 'draw', 'inflate', 'crease'].includes(id) ? 0.46 : 0.85,
-            spacing: 0.2,
-          });
+        window.captureEditor.getState().setSculptSettings({
+          radius,
+          strength: ['clay', 'draw', 'inflate', 'crease'].includes(id) ? 0.46 : 0.85,
+          spacing: 0.2,
+        });
         invalidate();
         await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
         const rect = canvas.getBoundingClientRect();
