@@ -2,10 +2,22 @@
 
 # Kitbasher
 
-A local-first 3D workbench for assembling multipart models and scanned miniatures.
-Runs in modern WebGL browsers on Windows, macOS, and Linux, with a responsive
-layout for tablets and smaller screens. Work locally without an account, or connect
-Google Drive for automatic cloud saves.
+**Digital kitbashing for tabletop miniatures.** Assemble your own STL parts, swap a head,
+change a pose or clean up a 3D scan. Work locally in a WebGL browser without an account,
+or connect Google Drive for automatic cloud saves.
+
+[Open the workbench](https://kitbasher.app/workbench/) ·
+[See a miniature conversion](https://kitbasher.app/docs/?guide=joints) ·
+[Clean up a scan](https://kitbasher.app/docs/?guide=refine) ·
+[Read the manual](https://kitbasher.app/docs/)
+
+<a href="https://kitbasher.app/docs/?guide=joints">
+  <img src="public/docs/images/scout-assembled-640.webp" width="34%" alt="Scout with one blue lens and both arms down.">
+  <img src="public/docs/images/scout-converted-640.webp" width="34%" alt="Scout with a visor fitted and one arm raised.">
+</a>
+
+Try both builds in the [editable Scout scene](public/docs/examples/scout-conversion.kitbash).
+Save any work in progress, then choose **File → Open scene**.
 
 ## Run
 
@@ -17,6 +29,7 @@ npm run dev
 ```
 
 Open the local URL printed by Vite, usually http://localhost:5173.
+Bookmark http://localhost:5173/workbench/ to go straight to the editor.
 
 ```sh
 npm run build        # TypeScript checks, static production build, and MCP server
@@ -44,16 +57,19 @@ production build includes the same `/docs/` entry alongside the editor.
 The manual covers first assemblies, every assembly tool, inspection, imports and
 exports, saves and Drive recovery, display settings, shortcuts, headset sessions,
 and MCP automation. It includes full-text search, direct links to individual guides
-and sections, and a mobile layout.
+and sections, and a mobile layout. On the hosted site each guide is readable
+without JavaScript. Static mirrors use JavaScript to select a guide by its query string.
 
 See [maintaining the documentation](docs/documentation.md) to update articles and
-recapture images of the app.
+recapture images. The [site release checklist](docs/site.md) covers the public URLs,
+search metadata, Cloudflare routing and local recovery.
 
 ## Privacy
 
 The website's [Privacy Policy](public/privacy.html) explains local processing,
 browser storage, Cloudflare hosting, and optional Google Drive and shared sessions.
-It is available at `privacy.html` in the production build. Keep hosting analytics
+It is served at [kitbasher.app/privacy](https://kitbasher.app/privacy) and included as
+`privacy.html` in the static build. Keep hosting analytics
 and tracking disabled to preserve the policy's no-tracking commitments, and update
 the policy before changing data handling or adding third-party services.
 
