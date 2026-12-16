@@ -86,6 +86,8 @@ export interface SculptSession {
   byBrush: Partial<Record<SculptBrush, SculptureSettings>>;
   defaultRadius: number;
   mask: Float32Array | null;
+  /** The sculptor has been told that strokes no longer add detail. */
+  detailLimitNoticed: boolean;
   revision: number;
   past: SculptStep[];
   future: SculptStep[];

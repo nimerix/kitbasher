@@ -453,13 +453,7 @@ export function SculptPointer() {
           refused = true;
         }
       }
-      if (accept && active.draft.detailLimited)
-        useEditor
-          .getState()
-          .notify(
-            'Sculpt detail reached its limit. You can keep brushing at this density.',
-            'info',
-          );
+      if (accept && active.draft.detailLimited) useEditor.getState().reportSculptDetailLimit();
       active.work?.return(false);
       active.draft.geometry.dispose();
       if (refused) {
