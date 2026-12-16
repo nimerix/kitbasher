@@ -11,7 +11,12 @@ import {
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { describe, expect, it } from 'vitest';
-import { SculptMesh, sculptFaceLimit, type SculptDab } from '../../src/core/sculpt-mesh';
+import {
+  clearSculptIncidence,
+  SculptMesh,
+  sculptFaceLimit,
+  type SculptDab,
+} from '../../src/core/sculpt-mesh';
 
 const identity = new Matrix4();
 const dab = (point: Vector3, settings: Partial<SculptDab> = {}): SculptDab => ({
@@ -349,6 +354,48 @@ describe('sculpt mesh', () => {
     }
     // Each stroke splits 192 edges of its own triangle, and every split adds a face.
     expect(source.index!.count / 3).toBeGreaterThanOrEqual(60 + 60 * 192);
+  });
+
+  it('sculpts the same mesh with or without the previous stroke kept in memory', () => {
+    const caster = new Raycaster(new Vector3(), new Vector3(0, 0, -1));
+    caster.firstHitOnly = true;
+    const material = new MeshBasicMaterial();
+    const brushes = ['draw', 'smooth', 'inflate', 'crease'] as const;
+    const sculpt = (remember: boolean) => {
+      let source: BufferGeometry = new PlaneGeometry(20, 20, 6, 6);
+      for (let stroke = 0; stroke < 8; stroke++) {
+        if (!remember) clearSculptIncidence();
+        const draft = new SculptMesh(source, identity);
+        const object = new Mesh(draft.geometry, material);
+        // Strokes cross at the middle, so later ones work on triangles that earlier ones split.
+        const angle = (stroke * Math.PI) / 8;
+        for (let step = -4; step <= 4; step++) {
+          caster.ray.origin.set(Math.cos(angle) * step * 1.5, Math.sin(angle) * step * 1.5, 5);
+          const hits: Intersection[] = [];
+          draft.raycast(caster, object, hits);
+          draft.dab(
+            dab(hits[0].point, {
+              normal: hits[0].face!.normal,
+              face: hits[0].faceIndex!,
+              brush: brushes[stroke % brushes.length],
+              radius: 2,
+              strength: 0.3,
+              detail: 0.7,
+            }),
+          );
+        }
+        source = draft.finish()!;
+      }
+      return source;
+    };
+    const remembered = sculpt(true);
+    const rebuilt = sculpt(false);
+    expect(remembered.index!.count / 3).toBeGreaterThan(1000);
+    expect(remembered.index!.array).toEqual(rebuilt.index!.array);
+    expect(remembered.getAttribute('position').array).toEqual(
+      rebuilt.getAttribute('position').array,
+    );
+    expect(remembered.getAttribute('normal').array).toEqual(rebuilt.getAttribute('normal').array);
   });
 
   it('stops adding detail at the face limit and keeps brushing', () => {
