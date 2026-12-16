@@ -2,7 +2,7 @@
 
 15 December 2026 · Public site and build `cc76e93` · English-language research
 
-[Download the illustrated report with its audit data](../../output/pdf/kitbasher-seo-and-brand-strategy.pdf) · [Compare 48 alternative names and domain pairs](naming/README.md)
+[Download the illustrated report with its audit data](../../output/pdf/kitbasher-seo-and-brand-strategy.pdf) · [Second naming round](naming/second-round.md) · [First naming round](naming/README.md)
 
 **Keep [kitbasher.app](https://kitbasher.app/) for now. Use Kitbasher with the description “STL assembly for miniatures and scanned parts.”** Test a distinct name before investing in a larger launch. Buying another address with the same name would leave the main source of confusion intact.
 

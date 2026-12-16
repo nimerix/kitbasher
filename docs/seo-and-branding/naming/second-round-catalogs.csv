@@ -1,0 +1,29 @@
+name,source,checked_utc,titles_checked,contains_term,equals_term,first_hit,query
+Keyway,GitHub repository names,2026-12-16T02:15:20Z,50,50,45,https://github.com/TrevorS/keyway,https://api.github.com/search/repositories?q=keyway%20in%3Aname&per_page=50
+Keyway,US App Store software,2026-12-16T02:15:23Z,47,8,1,https://apps.apple.com/us/app/keyway/id6791838990,https://itunes.apple.com/search?term=keyway&country=us&entity=software&limit=50
+Keyway3D,GitHub repository names,2026-12-16T02:14:13Z,0,0,0,,https://api.github.com/search/repositories?q=keyway3d%20in%3Aname&per_page=50
+Keyway3D,US App Store software,2026-12-16T02:14:13Z,38,0,0,,https://itunes.apple.com/search?term=keyway3d&country=us&entity=software&limit=50
+Tenon,GitHub repository names,2026-12-16T02:15:32Z,50,47,22,https://github.com/Juannie-PP/tenon,https://api.github.com/search/repositories?q=tenon%20in%3Aname&per_page=50
+Tenon,US App Store software,2026-12-16T02:15:34Z,29,12,1,https://apps.apple.com/us/app/tenon-woodworking-calculator/id6778346868,https://itunes.apple.com/search?term=tenon&country=us&entity=software&limit=50
+Tenon3D,GitHub repository names,2026-12-16T02:14:22Z,0,0,0,,https://api.github.com/search/repositories?q=tenon3d%20in%3Aname&per_page=50
+Tenon3D,US App Store software,2026-12-16T02:14:23Z,36,0,0,,https://itunes.apple.com/search?term=tenon3d&country=us&entity=software&limit=50
+Cairn,GitHub repository names,2026-12-16T02:15:43Z,50,47,39,https://github.com/oritera/Cairn,https://api.github.com/search/repositories?q=cairn%20in%3Aname&per_page=50
+Cairn,US App Store software,2026-12-16T02:15:44Z,47,30,0,https://apps.apple.com/us/app/cairnos/id6819076554,https://itunes.apple.com/search?term=cairn&country=us&entity=software&limit=50
+Cairn3D,GitHub repository names,2026-12-16T02:14:32Z,0,0,0,,https://api.github.com/search/repositories?q=cairn3d%20in%3Aname&per_page=50
+Cairn3D,US App Store software,2026-12-16T02:14:32Z,40,0,0,,https://itunes.apple.com/search?term=cairn3d&country=us&entity=software&limit=50
+Collet,GitHub repository names,2026-12-16T02:15:54Z,50,43,29,https://github.com/velio-io/collet,https://api.github.com/search/repositories?q=collet%20in%3Aname&per_page=50
+Collet,US App Store software,2026-12-16T02:15:56Z,43,3,0,https://apps.apple.com/us/app/collet-collect-connect/id1583065076,https://itunes.apple.com/search?term=collet&country=us&entity=software&limit=50
+Collet3D,GitHub repository names,2026-12-16T02:14:41Z,0,0,0,,https://api.github.com/search/repositories?q=collet3d%20in%3Aname&per_page=50
+Collet3D,US App Store software,2026-12-16T02:14:42Z,39,0,0,,https://itunes.apple.com/search?term=collet3d&country=us&entity=software&limit=50
+Pewter,GitHub repository names,2026-12-16T02:16:05Z,50,49,23,https://github.com/Neural-Space/pewter,https://api.github.com/search/repositories?q=pewter%20in%3Aname&per_page=50
+Pewter,US App Store software,2026-12-16T02:16:08Z,10,1,0,https://apps.apple.com/us/app/pewter-brood/id6814725611,https://itunes.apple.com/search?term=pewter&country=us&entity=software&limit=50
+Pewter3D,GitHub repository names,2026-12-16T02:14:51Z,0,0,0,,https://api.github.com/search/repositories?q=pewter3d%20in%3Aname&per_page=50
+Pewter3D,US App Store software,2026-12-16T02:14:51Z,34,0,0,,https://itunes.apple.com/search?term=pewter3d&country=us&entity=software&limit=50
+Sinter,GitHub repository names,2026-12-16T02:16:17Z,50,50,40,https://github.com/trailofbits/sinter,https://api.github.com/search/repositories?q=sinter%20in%3Aname&per_page=50
+Sinter,US App Store software,2026-12-16T02:16:19Z,14,3,0,https://apps.apple.com/us/app/hulpsint-bel-met-sinterklaas/id1061415290,https://itunes.apple.com/search?term=sinter&country=us&entity=software&limit=50
+Sinter3D,GitHub repository names,2026-12-16T02:15:01Z,1,1,1,https://github.com/hezi-li/SINTER3D,https://api.github.com/search/repositories?q=sinter3d%20in%3Aname&per_page=50
+Sinter3D,US App Store software,2026-12-16T02:15:01Z,43,0,0,,https://itunes.apple.com/search?term=sinter3d&country=us&entity=software&limit=50
+Formwork,GitHub repository names,2026-12-16T02:16:28Z,50,50,42,https://github.com/getformwork/formwork,https://api.github.com/search/repositories?q=formwork%20in%3Aname&per_page=50
+Formwork,US App Store software,2026-12-16T02:16:30Z,38,4,0,https://apps.apple.com/us/app/condor-formwork/id1520635599,https://itunes.apple.com/search?term=formwork&country=us&entity=software&limit=50
+Formwork3D,GitHub repository names,2026-12-16T02:15:11Z,0,0,0,,https://api.github.com/search/repositories?q=formwork3d%20in%3Aname&per_page=50
+Formwork3D,US App Store software,2026-12-16T02:15:11Z,44,0,0,,https://itunes.apple.com/search?term=formwork3d&country=us&entity=software&limit=50
