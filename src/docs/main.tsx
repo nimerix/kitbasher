@@ -910,12 +910,12 @@ export function Docs({ initialGuide }: { initialGuide: string | null }) {
         </a>
         <button
           className="header-search"
-          aria-label="Search documentation"
+          aria-keyshortcuts="Control+k Meta+k /"
           onClick={() => search.current?.showModal()}
         >
           <Search size={15} />
-          <span>Search documentation…</span>
-          <kbd>⌘ / Ctrl K</kbd>
+          <span>Search documentation</span>
+          <kbd aria-hidden="true">⌘ / Ctrl K</kbd>
         </button>
         <a
           className="header-github"
@@ -940,7 +940,11 @@ export function Docs({ initialGuide }: { initialGuide: string | null }) {
         </button>
         <Navigation active={guide} />
       </aside>
-      <main id="main-content" className={`docs-main ${guide !== null ? 'has-article' : ''}`}>
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className={`docs-main ${guide !== null ? 'has-article' : ''}`}
+      >
         {whatsNew ? (
           <WhatsNew />
         ) : article ? (
