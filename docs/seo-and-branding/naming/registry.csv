@@ -1,0 +1,123 @@
+name,domain,checked_utc,status,outcome,registration_date,source,stage
+BeforeGlue,beforeglue.app,2026-12-15T23:52:11Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/beforeglue.app,Additional checks
+BeforeGlue,beforeglue.com,2026-12-15T23:51:11Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/beforeglue.com,Initial .com screen
+BeforeTheGlue,beforetheglue.com,2026-12-15T23:51:20Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/beforetheglue.com,Initial .com screen
+BitBadger,bitbadger.com,2026-12-15T23:48:39Z,200,Registered,2006-07-29,https://rdap.verisign.com/com/v1/domain/bitbadger.com,Initial .com screen
+BitJoiner,bitjoiner.com,2026-12-15T23:49:44Z,200,Registered,2017-03-07,https://rdap.verisign.com/com/v1/domain/bitjoiner.com,Initial .com screen
+Bitwright,bitwright.com,2026-12-15T23:48:09Z,200,Registered,1999-01-20,https://rdap.verisign.com/com/v1/domain/bitwright.com,Initial .com screen
+CheckTheJoin,checkthejoin.com,2026-12-15T23:51:30Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/checkthejoin.com,Initial .com screen
+DryBench,drybench.com,2026-12-15T23:51:27Z,200,Registered,2026-06-23,https://rdap.verisign.com/com/v1/domain/drybench.com,Initial .com screen
+DryFit,dryfit.com,2026-12-15T23:48:26Z,200,Registered,1999-04-08,https://rdap.verisign.com/com/v1/domain/dryfit.com,Initial .com screen
+DryMeld,drymeld.app,2026-12-16T00:00:30Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/drymeld.app,Additional checks
+DryMeld,drymeld.com,2026-12-16T00:00:31Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/drymeld.com,Additional checks
+Fettlebench,fettlebench.app,2026-12-16T00:00:25Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/fettlebench.app,Additional checks
+Fettlebench,fettlebench.com,2026-12-16T00:00:26Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/fettlebench.com,Additional checks
+FitFold,fitfold.com,2026-12-15T23:48:31Z,200,Registered,2025-05-10,https://rdap.verisign.com/com/v1/domain/fitfold.com,Initial .com screen
+FitForge,fitforge.com,2026-12-15T23:48:30Z,200,Registered,2015-03-19,https://rdap.verisign.com/com/v1/domain/fitforge.com,Initial .com screen
+Fitkin,fitkin.com,2026-12-15T23:48:49Z,200,Registered,1999-02-23,https://rdap.verisign.com/com/v1/domain/fitkin.com,Initial .com screen
+FitLoom,fitloom.com,2026-12-15T23:49:48Z,200,Registered,2020-02-03,https://rdap.verisign.com/com/v1/domain/fitloom.com,Initial .com screen
+FormJig,formjig.com,2026-12-15T23:50:01Z,200,Registered,2026-11-04,https://rdap.verisign.com/com/v1/domain/formjig.com,Initial .com screen
+GhostJig,ghostjig.app,2026-12-15T23:52:42Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/ghostjig.app,Additional checks
+GhostJig,ghostjig.com,2026-12-15T23:51:41Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/ghostjig.com,Initial .com screen
+GlueLater,gluelater.app,2026-12-15T23:52:21Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/gluelater.app,Additional checks
+GlueLater,gluelater.com,2026-12-15T23:51:13Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/gluelater.com,Initial .com screen
+HoldTheGlue,holdtheglue.app,2026-12-15T23:52:31Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/holdtheglue.app,Additional checks
+HoldTheGlue,holdtheglue.com,2026-12-15T23:51:15Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/holdtheglue.com,Initial .com screen
+Jiglet,jiglet.com,2026-12-15T23:51:46Z,200,Registered,2000-05-04,https://rdap.verisign.com/com/v1/domain/jiglet.com,Initial .com screen
+JigMate,jigmate.com,2026-12-15T23:49:50Z,200,Registered,2023-11-09,https://rdap.verisign.com/com/v1/domain/jigmate.com,Initial .com screen
+Joinform,joinform.com,2026-12-15T23:48:52Z,200,Registered,2005-03-23,https://rdap.verisign.com/com/v1/domain/joinform.com,Initial .com screen
+Joinlet,joinlet.com,2026-12-15T23:48:47Z,200,Registered,2012-04-29,https://rdap.verisign.com/com/v1/domain/joinlet.com,Initial .com screen
+KitGraft,kitgraft.com,2026-12-15T23:48:10Z,200,Registered,2026-03-16,https://rdap.verisign.com/com/v1/domain/kitgraft.com,Initial .com screen
+KitLark,kitlark.com,2026-12-15T23:48:44Z,200,Registered,2026-03-05,https://rdap.verisign.com/com/v1/domain/kitlark.com,Initial .com screen
+KitLatch,kitlatch.com,2026-12-15T23:49:13Z,200,Registered,2026-02-23,https://rdap.verisign.com/com/v1/domain/kitlatch.com,Initial .com screen
+KitMend,kitmend.com,2026-12-15T23:48:42Z,200,Registered,2025-03-11,https://rdap.verisign.com/com/v1/domain/kitmend.com,Initial .com screen
+KitRook,kitrook.com,2026-12-15T23:49:33Z,200,Registered,2026-03-05,https://rdap.verisign.com/com/v1/domain/kitrook.com,Initial .com screen
+Kitweaver,kitweaver.com,2026-12-15T23:48:34Z,200,Registered,2025-05-06,https://rdap.verisign.com/com/v1/domain/kitweaver.com,Initial .com screen
+Kitwright,kitwright.com,2026-12-15T23:48:00Z,200,Registered,2026-05-30,https://rdap.verisign.com/com/v1/domain/kitwright.com,Initial .com screen
+Latchform,latchform.com,2026-12-15T23:49:17Z,200,Registered,2026-11-03,https://rdap.verisign.com/com/v1/domain/latchform.com,Initial .com screen
+Meldlet,meldlet.app,2026-12-16T00:00:38Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/meldlet.app,Additional checks
+Meldlet,meldlet.com,2026-12-16T00:00:39Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meldlet.com,Additional checks
+MeshBench,meshbench.com,2026-12-15T23:48:16Z,200,Registered,2026-06-10,https://rdap.verisign.com/com/v1/domain/meshbench.com,Initial .com screen
+MeshCradle,meshcradle.app,2026-12-15T23:49:15Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/meshcradle.app,Additional checks
+MeshCradle,meshcradle.com,2026-12-15T23:48:19Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshcradle.com,Initial .com screen
+MeshDock,meshdock.com,2026-12-15T23:48:14Z,200,Registered,2026-01-29,https://rdap.verisign.com/com/v1/domain/meshdock.com,Initial .com screen
+MeshDovetail,meshdovetail.com,2026-12-15T23:50:02Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshdovetail.com,Initial .com screen
+MeshFinch,meshfinch.com,2026-12-15T23:49:26Z,200,Registered,2026-03-21,https://rdap.verisign.com/com/v1/domain/meshfinch.com,Initial .com screen
+MeshFitter,meshfitter.app,2026-12-16T00:00:35Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/meshfitter.app,Additional checks
+MeshFitter,meshfitter.com,2026-12-16T00:00:36Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshfitter.com,Additional checks
+MeshGraft,meshgraft.com,2026-12-15T23:48:11Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshgraft.com,Initial .com screen
+MeshJoiner,meshjoiner.com,2026-12-15T23:49:53Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshjoiner.com,Initial .com screen
+MeshLoom,meshloom.com,2026-12-15T23:48:17Z,200,Registered,2025-07-02,https://rdap.verisign.com/com/v1/domain/meshloom.com,Initial .com screen
+MeshMagpie,meshmagpie.app,2026-12-15T23:49:31Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/meshmagpie.app,Additional checks
+MeshMagpie,meshmagpie.com,2026-12-15T23:48:56Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshmagpie.com,Initial .com screen
+MeshMate,meshmate.com,2026-12-15T23:48:20Z,200,Registered,2005-07-09,https://rdap.verisign.com/com/v1/domain/meshmate.com,Initial .com screen
+MeshMeld,meshmeld.com,2026-12-15T23:48:12Z,200,Registered,2008-10-25,https://rdap.verisign.com/com/v1/domain/meshmeld.com,Initial .com screen
+MeshMender,meshmender.com,2026-12-15T23:49:39Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshmender.com,Initial .com screen
+MeshPerch,meshperch.com,2026-12-15T23:50:06Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshperch.com,Initial .com screen
+MeshPin,meshpin.com,2026-12-15T23:48:15Z,200,Registered,2026-10-06,https://rdap.verisign.com/com/v1/domain/meshpin.com,Initial .com screen
+MeshRook,meshrook.app,2026-12-15T23:50:33Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/meshrook.app,Additional checks
+MeshRook,meshrook.com,2026-12-15T23:49:24Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshrook.com,Initial .com screen
+MeshSaddle,meshsaddle.com,2026-12-15T23:49:46Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshsaddle.com,Initial .com screen
+MeshSettle,meshsettle.com,2026-12-15T23:50:04Z,200,Registered,2026-10-25,https://rdap.verisign.com/com/v1/domain/meshsettle.com,Initial .com screen
+Meshsmith,meshsmith.com,2026-12-15T23:48:08Z,200,Registered,2000-06-27,https://rdap.verisign.com/com/v1/domain/meshsmith.com,Initial .com screen
+MeshTack,meshtack.com,2026-12-15T23:49:09Z,200,Registered,2026-06-20,https://rdap.verisign.com/com/v1/domain/meshtack.com,Initial .com screen
+MeshVise,meshvise.com,2026-12-15T23:49:11Z,200,Registered,2026-05-05,https://rdap.verisign.com/com/v1/domain/meshvise.com,Initial .com screen
+MeshWren,meshwren.app,2026-12-16T00:00:33Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/meshwren.app,Additional checks
+MeshWren,meshwren.com,2026-12-16T00:00:34Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/meshwren.com,Additional checks
+Meshwright,meshwright.com,2026-12-15T23:48:01Z,200,Registered,2011-04-09,https://rdap.verisign.com/com/v1/domain/meshwright.com,Initial .com screen
+Miniwright,miniwright.com,2026-12-15T23:48:06Z,200,Registered,2026-06-29,https://rdap.verisign.com/com/v1/domain/miniwright.com,Initial .com screen
+Modelwright,modelwright.com,2026-12-15T23:48:05Z,200,Registered,2026-03-17,https://rdap.verisign.com/com/v1/domain/modelwright.com,Initial .com screen
+NoPutty,noputty.com,2026-12-15T23:51:18Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/noputty.com,Initial .com screen
+Notchkin,notchkin.com,2026-12-15T23:48:55Z,200,Registered,2026-11-08,https://rdap.verisign.com/com/v1/domain/notchkin.com,Initial .com screen
+NotchKit,notchkit.com,2026-12-15T23:49:31Z,200,Registered,2026-04-27,https://rdap.verisign.com/com/v1/domain/notchkit.com,Initial .com screen
+PairJig,pairjig.com,2026-12-15T23:49:59Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/pairjig.com,Initial .com screen
+PairPin,pairpin.com,2026-12-15T23:48:54Z,200,Registered,2024-09-17,https://rdap.verisign.com/com/v1/domain/pairpin.com,Initial .com screen
+PartJig,partjig.app,2026-12-15T23:50:16Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/partjig.app,Additional checks
+PartJig,partjig.com,2026-12-15T23:49:57Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/partjig.com,Initial .com screen
+PartLatch,partlatch.app,2026-12-15T23:50:08Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/partlatch.app,Additional checks
+PartLatch,partlatch.com,2026-12-15T23:49:15Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/partlatch.com,Initial .com screen
+PartPair,partpair.com,2026-12-15T23:51:32Z,200,Registered,2026-06-18,https://rdap.verisign.com/com/v1/domain/partpair.com,Initial .com screen
+PartSeat,partseat.com,2026-12-15T23:48:22Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/partseat.com,Initial .com screen
+PartSplice,partsplice.app,2026-12-15T23:50:25Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/partsplice.app,Additional checks
+PartSplice,partsplice.com,2026-12-15T23:49:55Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/partsplice.com,Initial .com screen
+Partwright,partwright.com,2026-12-15T23:48:04Z,200,Registered,2026-02-22,https://rdap.verisign.com/com/v1/domain/partwright.com,Initial .com screen
+PegFit,pegfit.com,2026-12-15T23:48:29Z,200,Registered,2019-07-10,https://rdap.verisign.com/com/v1/domain/pegfit.com,Initial .com screen
+Pegsmith,pegsmith.com,2026-12-15T23:49:42Z,200,Registered,2008-09-08,https://rdap.verisign.com/com/v1/domain/pegsmith.com,Initial .com screen
+PinAndPatch,pinandpatch.com,2026-12-15T23:51:37Z,200,Registered,2024-01-24,https://rdap.verisign.com/com/v1/domain/pinandpatch.com,Initial .com screen
+PinAndPeg,pinandpeg.app,2026-12-15T23:49:39Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/pinandpeg.app,Additional checks
+PinAndPeg,pinandpeg.com,2026-12-15T23:48:35Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/pinandpeg.com,Initial .com screen
+PinAndPlane,pinandplane.com,2026-12-15T23:51:34Z,200,Registered,2026-03-20,https://rdap.verisign.com/com/v1/domain/pinandplane.com,Initial .com screen
+PinNest,pinnest.com,2026-12-15T23:48:50Z,200,Registered,2013-07-22,https://rdap.verisign.com/com/v1/domain/pinnest.com,Initial .com screen
+PinPatch,pinpatch.com,2026-12-15T23:49:40Z,200,Registered,2016-02-19,https://rdap.verisign.com/com/v1/domain/pinpatch.com,Initial .com screen
+PinRook,pinrook.com,2026-12-15T23:49:28Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/pinrook.com,Initial .com screen
+PinToFit,pintofit.com,2026-12-15T23:51:39Z,200,Registered,2026-10-09,https://rdap.verisign.com/com/v1/domain/pintofit.com,Initial .com screen
+PressFit,pressfit.com,2026-12-15T23:48:24Z,200,Registered,2000-01-12,https://rdap.verisign.com/com/v1/domain/pressfit.com,Initial .com screen
+RivetFox,rivetfox.com,2026-12-15T23:49:29Z,200,Registered,2026-09-13,https://rdap.verisign.com/com/v1/domain/rivetfox.com,Initial .com screen
+Rivetry,rivetry.com,2026-12-15T23:48:46Z,200,Registered,2015-02-10,https://rdap.verisign.com/com/v1/domain/rivetry.com,Initial .com screen
+SeamSet,seamset.com,2026-12-15T23:48:32Z,200,Registered,2026-09-22,https://rdap.verisign.com/com/v1/domain/seamset.com,Initial .com screen
+SlipFit,slipfit.com,2026-12-15T23:48:28Z,200,Registered,2002-03-29,https://rdap.verisign.com/com/v1/domain/slipfit.com,Initial .com screen
+SnapTrial,snaptrial.com,2026-12-15T23:51:49Z,200,Registered,2013-11-19,https://rdap.verisign.com/com/v1/domain/snaptrial.com,Initial .com screen
+SnugKit,snugkit.com,2026-12-15T23:51:51Z,200,Registered,2009-02-09,https://rdap.verisign.com/com/v1/domain/snugkit.com,Initial .com screen
+SnugMesh,snugmesh.app,2026-12-16T00:00:27Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/snugmesh.app,Additional checks
+SnugMesh,snugmesh.com,2026-12-16T00:00:29Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/snugmesh.com,Additional checks
+SpareBit,sparebit.com,2026-12-15T23:48:41Z,200,Registered,2000-04-12,https://rdap.verisign.com/com/v1/domain/sparebit.com,Initial .com screen
+SprueFox,spruefox.app,2026-12-15T23:49:23Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/spruefox.app,Additional checks
+SprueFox,spruefox.com,2026-12-15T23:48:36Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/spruefox.com,Initial .com screen
+SprueHound,spruehound.com,2026-12-15T23:48:40Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/spruehound.com,Initial .com screen
+Spruekin,spruekin.app,2026-12-15T23:49:48Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/spruekin.app,Additional checks
+Spruekin,spruekin.com,2026-12-15T23:48:37Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/spruekin.com,Initial .com screen
+SprueMill,spruemill.com,2026-12-15T23:49:37Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/spruemill.com,Initial .com screen
+SprueMint,spruemint.app,2026-12-15T23:50:41Z,404,No record returned,,https://pubapi.registry.google/rdap/domain/spruemint.app,Additional checks
+SprueMint,spruemint.com,2026-12-15T23:49:35Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/spruemint.com,Initial .com screen
+Spruewright,spruewright.com,2026-12-15T23:48:03Z,200,Registered,2026-10-28,https://rdap.verisign.com/com/v1/domain/spruewright.com,Initial .com screen
+TabSlot,tabslot.com,2026-12-15T23:48:51Z,200,Registered,2009-07-01,https://rdap.verisign.com/com/v1/domain/tabslot.com,Initial .com screen
+Tackform,tackform.com,2026-12-15T23:49:18Z,200,Registered,2012-10-16,https://rdap.verisign.com/com/v1/domain/tackform.com,Initial .com screen
+TackPoint,tackpoint.com,2026-12-15T23:49:20Z,200,Registered,2011-04-18,https://rdap.verisign.com/com/v1/domain/tackpoint.com,Initial .com screen
+TenonFit,tenonfit.com,2026-12-15T23:49:51Z,200,Registered,2026-03-23,https://rdap.verisign.com/com/v1/domain/tenonfit.com,Initial .com screen
+Tenonry,tenonry.com,2026-12-15T23:48:45Z,200,Registered,2026-05-07,https://rdap.verisign.com/com/v1/domain/tenonry.com,Initial .com screen
+TestFit,testfit.com,2026-12-15T23:48:25Z,200,Registered,2011-01-10,https://rdap.verisign.com/com/v1/domain/testfit.com,Initial .com screen
+ThreePegs,threepegs.com,2026-12-15T23:51:44Z,200,Registered,2011-10-08,https://rdap.verisign.com/com/v1/domain/threepegs.com,Initial .com screen
+TrialFit,trialfit.com,2026-12-15T23:51:23Z,200,Registered,2001-11-25,https://rdap.verisign.com/com/v1/domain/trialfit.com,Initial .com screen
+TrialFit3D,trialfit3d.com,2026-12-15T23:51:25Z,404,Empty 404,,https://rdap.verisign.com/com/v1/domain/trialfit3d.com,Initial .com screen
+TruePeg,truepeg.com,2026-12-15T23:49:22Z,200,Registered,2025-06-19,https://rdap.verisign.com/com/v1/domain/truepeg.com,Initial .com screen
+TrueSeat,trueseat.com,2026-12-15T23:48:21Z,200,Registered,2011-06-13,https://rdap.verisign.com/com/v1/domain/trueseat.com,Initial .com screen

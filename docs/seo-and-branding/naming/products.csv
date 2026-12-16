@@ -1,0 +1,99 @@
+name,source,checked_utc,titles_checked,normalized_title_contains,normalized_title_equals,sample_match_urls,query_url
+Fettlebench,GitHub repositories,2026-12-15T23:58:09Z,0,0,0,,https://api.github.com/search/repositories?q=fettlebench%20in%3Aname&per_page=50
+Fettlebench,US App Store software,2026-12-15T23:58:10Z,0,0,0,,https://itunes.apple.com/search?term=fettlebench&country=us&entity=software&limit=50
+BeforeGlue,GitHub repositories,2026-12-15T23:52:58Z,0,0,0,,https://api.github.com/search/repositories?q=beforeglue%20in%3Aname&per_page=50
+BeforeGlue,US App Store software,2026-12-15T23:52:58Z,0,0,0,,https://itunes.apple.com/search?term=beforeglue&country=us&entity=software&limit=50
+SprueFox,GitHub repositories,2026-12-15T23:52:49Z,0,0,0,,https://api.github.com/search/repositories?q=spruefox%20in%3Aname&per_page=50
+SprueFox,US App Store software,2026-12-15T23:52:50Z,2,0,0,,https://itunes.apple.com/search?term=spruefox&country=us&entity=software&limit=50
+MeshMagpie,GitHub repositories,2026-12-15T23:53:07Z,0,0,0,,https://api.github.com/search/repositories?q=meshmagpie%20in%3Aname&per_page=50
+MeshMagpie,US App Store software,2026-12-15T23:53:07Z,46,0,0,,https://itunes.apple.com/search?term=meshmagpie&country=us&entity=software&limit=50
+Kitbasher,GitHub repositories,2026-12-15T23:53:53Z,11,11,5,https://github.com/etcetc000/kitbasher | https://github.com/TolinSimpson/Kitbashery-Improved-Mesh-Combiner | https://github.com/Marco-Puig/KitBasher,https://api.github.com/search/repositories?q=kitbasher%20in%3Aname&per_page=50
+Kitbasher,US App Store software,2026-12-15T23:53:53Z,43,1,0,https://apps.apple.com/us/app/kitbasher-scale-model-app/id6792218309,https://itunes.apple.com/search?term=kitbasher&country=us&entity=software&limit=50
+SnugMesh,GitHub repositories,2026-12-15T23:59:28Z,0,0,0,,https://api.github.com/search/repositories?q=snugmesh%20in%3Aname&per_page=50
+SnugMesh,US App Store software,2026-12-15T23:59:28Z,43,0,0,,https://itunes.apple.com/search?term=snugmesh&country=us&entity=software&limit=50
+PartLatch,GitHub repositories,2026-12-15T23:52:41Z,0,0,0,,https://api.github.com/search/repositories?q=partlatch%20in%3Aname&per_page=50
+PartLatch,US App Store software,2026-12-15T23:52:41Z,3,0,0,,https://itunes.apple.com/search?term=partlatch&country=us&entity=software&limit=50
+MeshWren,GitHub repositories,2026-12-15T23:59:56Z,0,0,0,,https://api.github.com/search/repositories?q=meshwren%20in%3Aname&per_page=50
+MeshWren,US App Store software,2026-12-15T23:59:56Z,17,0,0,,https://itunes.apple.com/search?term=meshwren&country=us&entity=software&limit=50
+DryMeld,GitHub repositories,2026-12-15T23:59:38Z,0,0,0,,https://api.github.com/search/repositories?q=drymeld%20in%3Aname&per_page=50
+DryMeld,US App Store software,2026-12-15T23:59:38Z,12,0,0,,https://itunes.apple.com/search?term=drymeld&country=us&entity=software&limit=50
+MeshFitter,GitHub repositories,2026-12-15T23:59:46Z,0,0,0,,https://api.github.com/search/repositories?q=meshfitter%20in%3Aname&per_page=50
+MeshFitter,US App Store software,2026-12-15T23:59:47Z,27,0,0,,https://itunes.apple.com/search?term=meshfitter&country=us&entity=software&limit=50
+MeshCradle,GitHub repositories,2026-12-15T23:53:16Z,0,0,0,,https://api.github.com/search/repositories?q=meshcradle%20in%3Aname&per_page=50
+MeshCradle,US App Store software,2026-12-15T23:53:17Z,39,0,0,,https://itunes.apple.com/search?term=meshcradle&country=us&entity=software&limit=50
+PartJig,GitHub repositories,2026-12-15T23:53:43Z,0,0,0,,https://api.github.com/search/repositories?q=partjig%20in%3Aname&per_page=50
+PartJig,US App Store software,2026-12-15T23:53:44Z,40,0,0,,https://itunes.apple.com/search?term=partjig&country=us&entity=software&limit=50
+GhostJig,GitHub repositories,2026-12-15T23:56:01Z,0,0,0,,https://api.github.com/search/repositories?q=ghostjig%20in%3Aname&per_page=50
+GhostJig,US App Store software,2026-12-15T23:56:02Z,40,0,0,,https://itunes.apple.com/search?term=ghostjig&country=us&entity=software&limit=50
+GlueLater,GitHub repositories,2026-12-15T23:53:26Z,0,0,0,,https://api.github.com/search/repositories?q=gluelater%20in%3Aname&per_page=50
+GlueLater,US App Store software,2026-12-15T23:53:26Z,25,0,0,,https://itunes.apple.com/search?term=gluelater&country=us&entity=software&limit=50
+Spruekin,GitHub repositories,2026-12-15T23:53:35Z,1,1,0,https://github.com/yeer31/Sprueking,https://api.github.com/search/repositories?q=spruekin%20in%3Aname&per_page=50
+Spruekin,US App Store software,2026-12-15T23:53:35Z,0,0,0,,https://itunes.apple.com/search?term=spruekin&country=us&entity=software&limit=50
+Meldlet,GitHub repositories,2026-12-15T23:55:53Z,0,0,0,,https://api.github.com/search/repositories?q=meldlet%20in%3Aname&per_page=50
+Meldlet,US App Store software,2026-12-15T23:55:53Z,2,0,0,,https://itunes.apple.com/search?term=meldlet&country=us&entity=software&limit=50
+Fettle3D,GitHub repositories,2026-12-15T23:55:43Z,0,0,0,,https://api.github.com/search/repositories?q=fettle3d%20in%3Aname&per_page=50
+Fettle3D,US App Store software,2026-12-15T23:55:44Z,35,0,0,,https://itunes.apple.com/search?term=fettle3d&country=us&entity=software&limit=50
+SprueMint,GitHub repositories,2026-12-15T23:56:11Z,0,0,0,,https://api.github.com/search/repositories?q=spruemint%20in%3Aname&per_page=50
+SprueMint,US App Store software,2026-12-15T23:56:11Z,0,0,0,,https://itunes.apple.com/search?term=spruemint&country=us&entity=software&limit=50
+MeshFettle,GitHub repositories,2026-12-16T00:00:04Z,0,0,0,,https://api.github.com/search/repositories?q=meshfettle%20in%3Aname&per_page=50
+MeshFettle,US App Store software,2026-12-16T00:00:05Z,30,0,0,,https://itunes.apple.com/search?term=meshfettle&country=us&entity=software&limit=50
+MeshSnug,GitHub repositories,2026-12-16T00:00:14Z,0,0,0,,https://api.github.com/search/repositories?q=meshsnug%20in%3Aname&per_page=50
+MeshSnug,US App Store software,2026-12-16T00:00:15Z,34,0,0,,https://itunes.apple.com/search?term=meshsnug&country=us&entity=software&limit=50
+Jigkin,GitHub repositories,2026-12-15T23:59:16Z,1,1,0,https://github.com/JIGKIN-GitHub/JIGKIN-GitHub,https://api.github.com/search/repositories?q=jigkin%20in%3Aname&per_page=50
+Jigkin,US App Store software,2026-12-15T23:59:16Z,46,0,0,,https://itunes.apple.com/search?term=jigkin&country=us&entity=software&limit=50
+Fettlekit,GitHub repositories,2026-12-16T00:02:19Z,0,0,0,,https://api.github.com/search/repositories?q=fettlekit%20in%3Aname&per_page=50
+Fettlekit,US App Store software,2026-12-16T00:02:20Z,4,0,0,,https://itunes.apple.com/search?term=fettlekit&country=us&entity=software&limit=50
+MeshMender,GitHub repositories,2026-12-15T23:59:07Z,1,1,1,https://github.com/pyraxo/meshmender,https://api.github.com/search/repositories?q=meshmender%20in%3Aname&per_page=50
+MeshMender,US App Store software,2026-12-15T23:59:07Z,28,0,0,,https://itunes.apple.com/search?term=meshmender&country=us&entity=software&limit=50
+DryFit,GitHub repositories,2026-12-15T23:58:56Z,21,21,5,https://github.com/getbeton/dryfit | https://github.com/EdgarRoblesP/DryFit | https://github.com/mikheil-gigauri/dryfit,https://api.github.com/search/repositories?q=dryfit%20in%3Aname&per_page=50
+DryFit,US App Store software,2026-12-15T23:58:58Z,43,1,0,https://apps.apple.com/us/app/dry-fit-by-bit-grain/id6826249884,https://itunes.apple.com/search?term=dryfit&country=us&entity=software&limit=50
+Tackfit,GitHub repositories,2026-12-15T23:58:47Z,0,0,0,,https://api.github.com/search/repositories?q=tackfit%20in%3Aname&per_page=50
+Tackfit,US App Store software,2026-12-15T23:58:47Z,45,0,0,,https://itunes.apple.com/search?term=tackfit&country=us&entity=software&limit=50
+Greeble,GitHub repositories,2026-12-15T23:58:18Z,50,49,14,https://github.com/alexismorin/Greebler | https://github.com/chrisloop/Unreal5_Greeble | https://github.com/Bakobiibizo/greeble,https://api.github.com/search/repositories?q=greeble%20in%3Aname&per_page=50
+Greeble,US App Store software,2026-12-15T23:58:21Z,4,0,0,,https://itunes.apple.com/search?term=greeble&country=us&entity=software&limit=50
+Pinvise,GitHub repositories,2026-12-15T23:58:29Z,0,0,0,,https://api.github.com/search/repositories?q=pinvise%20in%3Aname&per_page=50
+Pinvise,US App Store software,2026-12-15T23:58:29Z,22,0,0,,https://itunes.apple.com/search?term=pinvise&country=us&entity=software&limit=50
+Karigumi,GitHub repositories,2026-12-15T23:58:38Z,1,1,1,https://github.com/MizutiCentral/Karigumi,https://api.github.com/search/repositories?q=karigumi%20in%3Aname&per_page=50
+Karigumi,US App Store software,2026-12-15T23:58:38Z,7,0,0,,https://itunes.apple.com/search?term=karigumi&country=us&entity=software&limit=50
+Kitnook,GitHub repositories,2026-12-16T00:02:51Z,0,0,0,,https://api.github.com/search/repositories?q=kitnook%20in%3Aname&per_page=50
+Kitnook,US App Store software,2026-12-16T00:02:52Z,10,0,0,,https://itunes.apple.com/search?term=kitnook&country=us&entity=software&limit=50
+Meshling,GitHub repositories,2026-12-16T00:03:00Z,5,5,4,https://github.com/judytuna/meshling | https://github.com/youngdro/meshling | https://github.com/bhupeshravi/meshling,https://api.github.com/search/repositories?q=meshling%20in%3Aname&per_page=50
+Meshling,US App Store software,2026-12-16T00:03:01Z,33,0,0,,https://itunes.apple.com/search?term=meshling&country=us&entity=software&limit=50
+Tesslet,GitHub repositories,2026-12-16T00:03:10Z,2,2,1,https://github.com/cmdr-nova/TESSLET | https://github.com/rifkiadhim/tessletter,https://api.github.com/search/repositories?q=tesslet%20in%3Aname&per_page=50
+Tesslet,US App Store software,2026-12-16T00:03:10Z,2,0,0,,https://itunes.apple.com/search?term=tesslet&country=us&entity=software&limit=50
+Benchkin,GitHub repositories,2026-12-16T00:03:19Z,2,2,0,https://github.com/P1gBagPt/Benchking | https://github.com/sharonbasovich/benchkind-sourcehacks,https://api.github.com/search/repositories?q=benchkin%20in%3Aname&per_page=50
+Benchkin,US App Store software,2026-12-16T00:03:19Z,10,0,0,,https://itunes.apple.com/search?term=benchkin&country=us&entity=software&limit=50
+FormLatch,GitHub repositories,2026-12-16T00:03:28Z,0,0,0,,https://api.github.com/search/repositories?q=formlatch%20in%3Aname&per_page=50
+FormLatch,US App Store software,2026-12-16T00:03:28Z,39,0,0,,https://itunes.apple.com/search?term=formlatch&country=us&entity=software&limit=50
+Partnest,GitHub repositories,2026-12-16T00:03:37Z,4,4,2,https://github.com/Thiapalm/partnest | https://github.com/RinStel/PartNest | https://github.com/masum12225/PartNest-profile,https://api.github.com/search/repositories?q=partnest%20in%3Aname&per_page=50
+Partnest,US App Store software,2026-12-16T00:03:38Z,7,0,0,,https://itunes.apple.com/search?term=partnest&country=us&entity=software&limit=50
+Kitstitch,GitHub repositories,2026-12-16T00:03:46Z,0,0,0,,https://api.github.com/search/repositories?q=kitstitch%20in%3Aname&per_page=50
+Kitstitch,US App Store software,2026-12-16T00:03:47Z,4,0,0,,https://itunes.apple.com/search?term=kitstitch&country=us&entity=software&limit=50
+PartMeld,GitHub repositories,2026-12-16T00:03:55Z,0,0,0,,https://api.github.com/search/repositories?q=partmeld%20in%3Aname&per_page=50
+PartMeld,US App Store software,2026-12-16T00:03:56Z,8,0,0,,https://itunes.apple.com/search?term=partmeld&country=us&entity=software&limit=50
+MeshTinker,GitHub repositories,2026-12-16T00:04:04Z,1,1,1,https://github.com/Holusion/meshtinker,https://api.github.com/search/repositories?q=meshtinker%20in%3Aname&per_page=50
+MeshTinker,US App Store software,2026-12-16T00:04:04Z,43,0,0,,https://itunes.apple.com/search?term=meshtinker&country=us&entity=software&limit=50
+SeatMesh,GitHub repositories,2026-12-16T00:04:14Z,2,2,2,https://github.com/fsadj/seatmesh | https://github.com/deviate-dv8/seatmesh,https://api.github.com/search/repositories?q=seatmesh%20in%3Aname&per_page=50
+SeatMesh,US App Store software,2026-12-16T00:04:14Z,46,0,0,,https://itunes.apple.com/search?term=seatmesh&country=us&entity=software&limit=50
+Kittern,GitHub repositories,2026-12-16T00:04:23Z,4,4,1,https://github.com/KrrishSavlani/Kittern | https://github.com/Kitternfxng5/Kitternfxng5 | https://github.com/NickyBass/kitternel,https://api.github.com/search/repositories?q=kittern%20in%3Aname&per_page=50
+Kittern,US App Store software,2026-12-16T00:04:24Z,7,0,0,,https://itunes.apple.com/search?term=kittern&country=us&entity=software&limit=50
+Pegling,GitHub repositories,2026-12-16T00:04:33Z,2,2,0,https://github.com/bo0tzz/PeglinGPS | https://github.com/Pumpapa/PeglingJS,https://api.github.com/search/repositories?q=pegling%20in%3Aname&per_page=50
+Pegling,US App Store software,2026-12-16T00:04:33Z,26,0,0,,https://itunes.apple.com/search?term=pegling&country=us&entity=software&limit=50
+Latchkin,GitHub repositories,2026-12-16T00:04:42Z,0,0,0,,https://api.github.com/search/repositories?q=latchkin%20in%3Aname&per_page=50
+Latchkin,US App Store software,2026-12-16T00:04:42Z,6,0,0,,https://itunes.apple.com/search?term=latchkin&country=us&entity=software&limit=50
+Fitling,GitHub repositories,2026-12-16T00:04:51Z,12,12,2,https://github.com/Rakhmonberdiyev/Fitling | https://github.com/melissabonsu/fitling | https://github.com/Ricardo0729/fitlinggo,https://api.github.com/search/repositories?q=fitling%20in%3Aname&per_page=50
+Fitling,US App Store software,2026-12-16T00:04:52Z,42,1,0,https://apps.apple.com/us/app/fitlings/id6804332503,https://itunes.apple.com/search?term=fitling&country=us&entity=software&limit=50
+Jigsmith,GitHub repositories,2026-12-16T00:05:01Z,2,2,2,https://github.com/kxgx/jigsmith | https://github.com/santilade/jigsmith,https://api.github.com/search/repositories?q=jigsmith%20in%3Aname&per_page=50
+Jigsmith,US App Store software,2026-12-16T00:05:01Z,49,1,0,https://apps.apple.com/us/app/jigsmith-stl-designer/id6825335623,https://itunes.apple.com/search?term=jigsmith&country=us&entity=software&limit=50
+Joinfold,GitHub repositories,2026-12-16T00:05:11Z,0,0,0,,https://api.github.com/search/repositories?q=joinfold%20in%3Aname&per_page=50
+Joinfold,US App Store software,2026-12-16T00:05:11Z,38,0,0,,https://itunes.apple.com/search?term=joinfold&country=us&entity=software&limit=50
+Kitkin,GitHub repositories,2026-12-16T00:05:20Z,25,17,2,https://github.com/LubentsovLev/kitkin | https://github.com/uligink/kitkin | https://github.com/kitkins13/kitkins13,https://api.github.com/search/repositories?q=kitkin%20in%3Aname&per_page=50
+Kitkin,US App Store software,2026-12-16T00:05:22Z,4,0,0,,https://itunes.apple.com/search?term=kitkin&country=us&entity=software&limit=50
+Meshkin,GitHub repositories,2026-12-16T00:05:31Z,15,11,1,https://github.com/aradas/meshkin | https://github.com/meshkin007/meshkin007 | https://github.com/Mahaan-Amr/meshkinhost,https://api.github.com/search/repositories?q=meshkin%20in%3Aname&per_page=50
+Meshkin,US App Store software,2026-12-16T00:05:32Z,40,0,0,,https://itunes.apple.com/search?term=meshkin&country=us&entity=software&limit=50
+MeshMates,GitHub repositories,2026-12-16T00:05:41Z,0,0,0,,https://api.github.com/search/repositories?q=meshmates%20in%3Aname&per_page=50
+MeshMates,US App Store software,2026-12-16T00:05:41Z,42,0,0,,https://itunes.apple.com/search?term=meshmates&country=us&entity=software&limit=50
+Notchling,GitHub repositories,2026-12-16T00:05:50Z,24,24,17,https://github.com/CircleHP/notchling | https://github.com/dtthaison/notchling | https://github.com/Sury2797/Notchling,https://api.github.com/search/repositories?q=notchling%20in%3Aname&per_page=50
+Notchling,US App Store software,2026-12-16T00:05:52Z,3,0,0,,https://itunes.apple.com/search?term=notchling&country=us&entity=software&limit=50
+Partlet,GitHub repositories,2026-12-16T00:06:00Z,9,9,2,https://github.com/P2EE/partlets | https://github.com/P2EE/silex-partlet-demo | https://github.com/vhata/partlet,https://api.github.com/search/repositories?q=partlet%20in%3Aname&per_page=50
+Partlet,US App Store software,2026-12-16T00:06:01Z,0,0,0,,https://itunes.apple.com/search?term=partlet&country=us&entity=software&limit=50
