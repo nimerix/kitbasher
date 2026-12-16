@@ -1,6 +1,6 @@
 # Kitbasher research data
 
-Measurements were taken on 15 December 2026 UTC. The [public manual](https://kitbasher.app/docs/) displayed build `cc76e93`. The local production build used [that revision](https://github.com/nimerix/kitbasher/tree/cc76e93588724e37c99f0754702ce6a37b196b79). Live measurements and local experiments are distinguished below. No production settings or user scenes were changed.
+The original audit ran on 15 December 2026 UTC. The [public manual](https://kitbasher.app/docs/) displayed build `cc76e93`. The local production build used [that revision](https://github.com/nimerix/kitbasher/tree/cc76e93588724e37c99f0754702ce6a37b196b79). The miniature-focused follow-up ran on 15 December Pacific time, already 16 December UTC. No production settings or user scenes were changed.
 
 ## How to read the files
 
@@ -67,3 +67,13 @@ Registry URLs follow the [IANA bootstrap data](https://data.iana.org/rdap/dns.js
 Public US mark status was checked using the USPTO links in the report. The exercise did not cover every jurisdiction, common-law use, social handle, marketplace listing or historical use of an expired domain.
 
 No verified Search Console export, referral log, full backlink index, user interview, paid search volume or conversion data was available to this analysis. Priorities use product fit, evidence of real questions, observed competing pages and the cost of reusing existing content. No traffic or revenue forecast is implied.
+
+## Miniature-focused follow-up
+
+The [new brief](naming/tabletop.md) prioritizes Warhammer and other tabletop hobbyists who assemble, convert and clean scans of miniatures. The updated [guide inventory](guide-inventory.csv) changes only editorial fields. Joints and Sculpt enter the eight priorities. Importing and three-point alignment move to supporting roles. Existing technical observations remain as measured.
+
+- [Searches](naming/tabletop-searches.csv) include three assembly, four conversion and five scan cleanup queries, plus the same four suffixes for each of Kitbasher, Pewter and Refit. Each row preserves the first five web sources in returned order including repeated and irrelevant sources. The flags check for the exact hostnames `kitbasher.app` and `studiotakuetsu.itch.io`. Only Kitbasher is active as this product. Results for unlaunched names show competing meanings only. Treat the follow-up separately from the earlier sample.
+- [Software titles](naming/tabletop-catalogs.csv) cover nine names in plain and 3D forms. Each form was queried once in GitHub repository names and once in the US App Store software catalog, up to 50 results per query. Normalize titles and candidates with Unicode NFKD and lowercase, keeping only ASCII letters and digits. Count both containment and equality. For example, RE:FIT and Refit normalize to the same string. Store titles matching that test and their URLs are included. The project's own repository counts. A zero in either catalog is inconclusive.
+- [Registrar checks](naming/tabletop-domains.csv) cover 40 unique addresses. The read-only [Cloudflare domain check](https://developers.cloudflare.com/api/registrar/registrations/methods/check/) supplies availability, price to register and renewal cost at the listed UTC time. For repeated checks the latest quote is retained. No means unavailable for new registration there, including our current address. It does not establish ownership, resale value or legal rights. No purchase or reservation was attempted.
+
+The [offline test](naming/miniature-test.html) uses the same Scout illustration and wording for Kitbasher and Pewter, changing the name and address. It collects no responses. The [pilot sheet](naming/miniature-pilot.csv) assigns six people to each version within each scan experience group in random order. Fill the next unused code in the appropriate group. Count an unaided mention of assembly, changing parts or poses, and scan cleanup separately. Score the assigned name, address and exact listing independently. Mark interrupted sessions separately. Repeat incomplete pairs before comparing 12 complete responses per name. The thresholds are suggestions for a pilot. No participant study, trademark clearance or rename was conducted.
