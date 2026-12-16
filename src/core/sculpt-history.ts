@@ -94,7 +94,6 @@ export function packArray<T extends NumericArray>(
 }
 
 const archived = new WeakMap<BufferGeometry, SculptGeometrySnapshot>();
-export const sculptFaceLimits = new WeakMap<BufferGeometry, number>();
 
 /** Mesh identity and render metadata survive eviction of the live mesh and its picking tree. */
 export class SculptGeometrySnapshot {
@@ -108,11 +107,9 @@ export class SculptGeometrySnapshot {
     }
   >();
   private readonly template = new BufferGeometry();
-  private readonly faceLimit?: number;
 
-  constructor(source: BufferGeometry, geometry: BufferGeometry, faceLimit?: number) {
+  constructor(source: BufferGeometry, geometry: BufferGeometry) {
     this.uuid = geometry.uuid;
-    this.faceLimit = faceLimit;
     this.live = new WeakRef(geometry);
     this.template.name = geometry.name;
     this.template.userData = geometry.userData;
@@ -153,7 +150,6 @@ export class SculptGeometrySnapshot {
       if (name !== null) geometry.setAttribute(name, attribute);
       else geometry.setIndex(attribute);
     }
-    if (this.faceLimit !== undefined) sculptFaceLimits.set(geometry, this.faceLimit);
     archived.set(geometry, this);
     this.live = new WeakRef(geometry);
     return geometry;
@@ -172,10 +168,7 @@ export function rememberSculptGeometry(source: BufferGeometry, geometry: BufferG
     )
   )
     return;
-  archived.set(
-    geometry,
-    new SculptGeometrySnapshot(source, geometry, sculptFaceLimits.get(geometry)),
-  );
+  archived.set(geometry, new SculptGeometrySnapshot(source, geometry));
 }
 
 export type HistoryGeometry = BufferGeometry | SculptGeometrySnapshot;
