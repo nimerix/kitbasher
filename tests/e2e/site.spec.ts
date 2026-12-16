@@ -206,6 +206,36 @@ test('the comparison and linked guides work without JavaScript on a small phone'
   }
 });
 
+test('keyboard users can compare builds in high contrast and skip the guide navigation', async ({
+  page,
+}) => {
+  await page.emulateMedia({ forcedColors: 'active', reducedMotion: 'reduce' });
+  await page.goto('/');
+  const link = page.getByRole('link', { name: 'See a conversion' });
+  await expect(page.getByRole('group', { name: 'Compare Scout builds' })).toBeVisible();
+  await link.focus();
+  await page.keyboard.press('Tab');
+  await expect(page.getByRole('radio', { name: 'Parts' })).toBeFocused();
+  await page.keyboard.press('ArrowRight');
+  await expect(page.getByRole('radio', { name: 'Assembled' })).toBeChecked();
+  await expect(page.locator('.studio img:visible')).toHaveClass('assembled');
+  const colors = await page
+    .locator('input + span')
+    .evaluateAll((labels) => labels.map((label) => getComputedStyle(label).backgroundColor));
+  expect(colors[1]).not.toBe(colors[0]);
+  await page.keyboard.press('Shift+Tab');
+  await expect(link).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('main #head-swap')).toBeVisible();
+  await page.keyboard.press('Tab');
+  const skip = page.getByRole('link', { name: 'Skip to content' });
+  await expect(skip).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect(page.getByRole('main')).toBeFocused();
+  const search = page.getByRole('button', { name: 'Search documentation', exact: true });
+  await expect(search).toHaveAttribute('aria-keyshortcuts', 'Control+k Meta+k /');
+});
+
 test('history updates the canonical URL, description and preview with the guide', async ({
   page,
 }) => {

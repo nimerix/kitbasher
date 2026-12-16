@@ -217,6 +217,15 @@ fieldset {
   background: #14151ac9;
   min-width: 0;
 }
+legend {
+  position: absolute;
+  clip-path: inset(50%);
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+}
 label {
   position: relative;
   flex: 1 0 0;
@@ -410,5 +419,22 @@ footer {
   }
   label span {
     padding-inline: 0.54rem;
+  }
+}
+
+@media (forced-colors: active) {
+  input:checked + span {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    box-shadow: none;
+  }
+  input:focus-visible + span {
+    outline-color: CanvasText;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  a {
+    transition: none;
   }
 }
