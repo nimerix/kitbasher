@@ -147,6 +147,8 @@ export const assemblyGuides: DocArticle[] = [
         },
         image: {
           src: './images/alignment-methods.svg',
+          width: 1200,
+          height: 480,
           alt: 'Diagrams comparing point translation, point projection onto a plane, and plane alignment.',
           caption: 'A point match controls location; plane methods also use surface direction.',
         },
@@ -974,6 +976,8 @@ export const assemblyGuides: DocArticle[] = [
       'Paint flush is for surfaces that should continue smoothly from one part to the next, such as armor panels or a scan split into separate pieces. Paint across the seam to describe both sides. Kitbasher makes a small rigid correction to the moving part while keeping painted neighbors stationary.',
     image: {
       src: './images/flush-seams.svg',
+      width: 1200,
+      height: 480,
       alt: 'A moving surface is adjusted in height and tilt to continue across seams with stationary neighboring surfaces.',
       caption:
         'Flush fitting balances height and tilt at the seams without pulling patch centers together.',
@@ -1055,6 +1059,8 @@ export const assemblyGuides: DocArticle[] = [
       'Pins resist movement while you position a rigid part. Hard pins fix an exact point in world space; soft pins act like rubber bands of different strengths. The mesh keeps its shape.',
     image: {
       src: './images/pins.webp',
+      width: 1440,
+      height: 1000,
       alt: 'Kitbasher Pin tool with an isolated torso rotated around the orange P1 hard pin and the fixed-point controls visible.',
       caption:
         'A hard pin holds P1 in world space while the torso rotates around it. The Pins panel shows the fixed point and controls to reset or remove it.',
@@ -1085,6 +1091,8 @@ export const assemblyGuides: DocArticle[] = [
         ],
         image: {
           src: './images/soft-pins.webp',
+          width: 1440,
+          height: 1000,
           alt: 'Two soft pins on the rotated torso: priority 85 has 0.03 mm of stretch, priority 15 has 8.86 mm, with the priority slider, numeric field, and teal stretch line visible.',
           caption:
             'In this example, S1 at priority 85 stretches only 0.03 mm, while S2 at priority 15 gives 8.86 mm. Select a pin to change its priority with the slider or numeric field.',
@@ -1159,6 +1167,8 @@ export const assemblyGuides: DocArticle[] = [
         ],
         image: {
           src: './images/rigid-fit.svg',
+          width: 1200,
+          height: 480,
           alt: 'Three target points and corresponding rigid-part attachment points, with lines showing residual gaps.',
           caption:
             'Targets remain fixed in world space; the achieved surface points reveal the residual fit.',
@@ -1338,6 +1348,8 @@ export const assemblyGuides: DocArticle[] = [
       'Use a world reference plane for a one-time placement against the scene, or paint planar regions to define a relationship between parts. Retained plane constraints keep compatible offsets and angles active as you continue moving and posing the assembly.',
     image: {
       src: './images/alignment-methods.svg',
+      width: 1200,
+      height: 480,
       alt: 'Point-to-plane and plane-to-plane diagrams showing a source point, target plane, and surface directions.',
       caption:
         'Planar relationships control distance, direction, or both, while leaving other movement free.',

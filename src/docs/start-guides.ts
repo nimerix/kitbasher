@@ -549,6 +549,8 @@ export const startGuides: DocArticle[] = [
         title: 'Prepare the result for a slicer',
         image: {
           src: './images/scene-workflow.svg',
+          width: 1200,
+          height: 420,
           alt: 'Assembly workflow from importing separate parts through fitting, inspection, saving, and export.',
           caption: 'Keep an editable scene throughout the import, fit, inspect, and export cycle.',
         },

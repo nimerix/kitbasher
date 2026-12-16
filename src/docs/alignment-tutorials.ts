@@ -31,6 +31,8 @@ function tutorial(
       paragraphs: step.paragraphs,
       image: {
         src: `./images/tutorials/${slug}-${index + 1}.webp`,
+        width: 1440,
+        height: 1000,
         alt: `${title}, step ${index + 1}: ${step.caption}`,
         caption: step.caption,
       },
