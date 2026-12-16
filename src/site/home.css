@@ -186,6 +186,11 @@ h1 {
   width: 100%;
   height: auto;
   display: none;
+  /* Blend the edge of the ground shadow into the workbench grid. */
+  mask-image:
+    linear-gradient(black 96.5%, transparent),
+    linear-gradient(to right, transparent, black 14% 86%, transparent);
+  mask-composite: intersect;
 }
 @supports not selector(:has(*)) {
   .studio .parts {
