@@ -1,9 +1,8 @@
 # Maintaining the documentation
 
-The user manual is a separate Vite entry at `docs/index.html`. `npm run dev`
-serves it at `/docs/`; `npm run build` emits `dist/docs/index.html` alongside the
-editor. Both entries use the same deployment. Relative asset and navigation links
-also work when the build is hosted under a subdirectory.
+The user manual starts at `docs/index.html`. The build renders the overview, every
+guide and the release history as HTML. The homepage, manual and workbench share
+one deployment. See the [site release checklist](site.md) for routing and checks.
 
 ## Articles
 
@@ -21,13 +20,17 @@ The typed content lives in `src/docs/`:
 
 Add an article with a unique `id`, an existing group, and unique section IDs.
 Include its ID in the order in `content.ts` and only use existing IDs in `related`.
+Keep the navigation `title` short. An optional `searchTitle` gives the page a
+more specific H1 and browser title. The `description` is the visible summary,
+search description and social preview. Give each guide its own task and wording.
 Article and section strings are plain text. Use explicit section fields for
-steps, bullets, tables, notes, or code instead of Markdown syntax.
+steps, bullets, tables, notes, or code.
 
 Guide links use `?guide=alignment`, optionally followed by a section fragment such
-as `#pick-a-method`. Query links need no per-article server routing. Native browser
-history, modified-click, and full-page deep links work independently of the
-client-side navigation enhancement.
+as `#pick-a-method`. Preserve these IDs when changing a title. Vite and the hosted
+Worker select the corresponding document before the browser runs any code.
+`src/docs/client.tsx` hydrates that document. On a plain static host it renders
+the requested guide if the server returned the overview.
 
 ## What's new
 
@@ -57,6 +60,24 @@ need descriptive alternative text and a caption that describes the actual image.
 Readers can enlarge images in a same-page overlay, dismissed with its close button,
 Escape, or a click behind the image. Keep images local so opening
 documentation does not contact an external image provider.
+
+Set `width` and `height` when the source differs from 1440 × 960. For a pair of
+images with the same aspect ratio, use `comparison` with its own `src` and `alt`.
+The optional `preview640` is a smaller WebP for a 640-pixel-wide slot.
+
+### Miniature practice scenes
+
+- `scout-conversion.kitbash` uses the original Scout geometry with a second head
+  and a right shoulder hinge. The original head is hidden. Set the arm’s Rotation Z
+  to 0° and switch heads to compare the first build with the 119° pose.
+- `riveted-plate.kitbash` is a simulated scan made with `rivetedPlate` in
+  `tests/helpers/soft-edges.ts` using step 0.055, ripple 0.008, noise 0.015 and indexed
+  geometry. The comparison shows one pass of Clean surface with Smooth 85%,
+  Sharpen 30% and the other filter defaults. Keep the angle and zoom fixed.
+
+The Scout and plate images are renders of the practice geometry. The page
+never loads a scene file automatically. To recapture the 1200 × 630 sharing
+image from the public homepage, run `npm run site:capture` with Vite running.
 
 To recapture the screenshots, start the development server and run:
 
@@ -135,7 +156,7 @@ retains its written steps and practice download.
 
 ```sh
 npm run build
-npx playwright test tests/e2e/documentation.spec.ts
+npx playwright test site.spec.ts documentation.spec.ts documentation-animations.spec.ts
 ```
 
 The browser tests cover editor links, all guide deep links and images, search and

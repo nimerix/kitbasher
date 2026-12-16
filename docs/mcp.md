@@ -87,7 +87,7 @@ The server gives connecting agents these conventions, along with a suggested way
 | `get_scene`                                          | List parts with exact bounds, joints, constraints, and residuals                                                              |
 | `new_scene`, `open_scene`, `save_scene`              | Start, open, and save `.kitbash` scenes                                                                                       |
 | `export_scene`                                       | Write GLB, STL, 3MF, or a Blender package, chosen by file extension                                                           |
-| `undo`, `redo`                                       | Step through up to 120 recent changes                                                                                       |
+| `undo`, `redo`                                       | Step through up to 120 recent changes                                                                                         |
 | `open_live_view`                                     | Open the scene in the app, where you and the agent edit it together                                                           |
 
 ## Behavior
@@ -128,6 +128,10 @@ no shadows or materials: for a final look, use the app or export to Blender.
 `open_live_view` serves the built app on a private local address and opens it in your browser. The
 tab and the agent edit the same scene, and changes made in either appear in the other within a
 moment. Open the address in more tabs or windows to look from several angles at once.
+
+Session links still open directly in the editor. The browser keeps the session
+prefix and query string when it enters `workbench/`. Both old and new tabs use
+the same live scene.
 
 **Each tab has its own view.** Camera, selection, active tool, alignment picks, paint, interference
 view, and view settings stay in that tab. Looking around sends nothing, so it never affects the agent
