@@ -1,12 +1,12 @@
 name,purpose,domain,registrable,registration_usd,renewal_usd,tier,unavailable_reason,first_check_utc,last_check_utc,checks
-Fettlebench,Shortlist,fettlebench.com,Yes,11.17,11.17,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:43Z,2
-Fettlebench,Shortlist,fettlebench.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:43Z,2
-BeforeGlue,Shortlist,beforeglue.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,3
-BeforeGlue,Shortlist,beforeglue.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,3
-SprueFox,Shortlist,spruefox.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
-SprueFox,Shortlist,spruefox.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
-MeshMagpie,Shortlist,meshmagpie.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
-MeshMagpie,Shortlist,meshmagpie.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+Fettlebench,Shortlist,fettlebench.com,Yes,11.17,11.17,standard,,2026-12-15T23:58:08Z,2026-12-16T00:17:41Z,3
+Fettlebench,Shortlist,fettlebench.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-16T00:17:41Z,3
+BeforeGlue,Shortlist,beforeglue.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:17:41Z,4
+BeforeGlue,Shortlist,beforeglue.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:17:41Z,4
+SprueFox,Shortlist,spruefox.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:17:41Z,3
+SprueFox,Shortlist,spruefox.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:17:41Z,3
+MeshMagpie,Shortlist,meshmagpie.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:17:41Z,3
+MeshMagpie,Shortlist,meshmagpie.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:17:41Z,3
 Kitbasher,Current name,kitbasher.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
 Kitbasher,Current name,kitbasher.app,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
 SnugMesh,Alternative,snugmesh.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
