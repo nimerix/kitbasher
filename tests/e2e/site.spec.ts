@@ -102,6 +102,7 @@ test('keeps malformed and private URLs out of search and preserves old links', a
     );
   }
   const editor = parseHTML(await (await request.get('/workbench/')).text()).document;
+  expect(editor.title).toBe(`${site.name} - Assembly workbench`);
   expect(editor.querySelector('meta[name="robots"]')?.getAttribute('content')).toContain('noindex');
   for (const [path, side, height] of [
     [site.image, 1200, 630],

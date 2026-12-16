@@ -16,7 +16,7 @@ export const homePage: Page = {
   path: '/',
 };
 export const workbenchPage: Page = {
-  title: `Miniature assembly workbench | ${site.name}`,
+  title: `${site.name} - Assembly workbench`,
   description: 'Open your STL parts or a saved scene to assemble, pose and refine a miniature.',
   path: '/workbench/',
   noindex: true,
