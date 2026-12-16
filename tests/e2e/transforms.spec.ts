@@ -25,7 +25,7 @@ const fixture = {
 };
 
 async function openFixture(page: Page) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'transforms.kitbash',
@@ -150,7 +150,7 @@ test('shows the actual rotation snap and uses a custom angle for a real handle d
 test('explains locked joints and selections, and offers precise group transforms', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.locator('.part-select[title="Optics & head"]').click();
   await page.getByRole('button', { name: 'Rotate (R)', exact: true }).click();

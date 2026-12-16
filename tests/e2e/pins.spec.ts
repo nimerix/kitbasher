@@ -84,7 +84,7 @@ async function point(page: Page, name: string, local: number[], geometry?: strin
   };
 }
 async function open(page: Page) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'pins.kitbash',

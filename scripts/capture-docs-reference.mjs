@@ -24,7 +24,7 @@ try {
       const page = await context.newPage();
       const errors = [];
       page.on('pageerror', (error) => errors.push(error.message));
-      await page.goto(baseURL);
+      await page.goto(new URL('/workbench/', baseURL).href);
       await page.locator('.part-select[title="Torso shell"]').waitFor();
       await page.evaluate(async () => {
         const { useEditor } = await import('/src/core/store.ts');

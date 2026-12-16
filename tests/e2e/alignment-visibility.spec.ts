@@ -33,7 +33,7 @@ test.beforeEach(async ({ page }) => {
   page.on('console', (message) => {
     if (message.type() === 'error') messages.push(message.text());
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page).toHaveTitle(/Kitbasher/);
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({

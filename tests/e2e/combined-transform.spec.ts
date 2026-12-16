@@ -27,7 +27,7 @@ test.beforeEach(({ page }) => {
 test.afterEach(({ page }) => expect(errors.get(page)).toEqual([]));
 
 async function open(page: Page) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'combined.kitbash',
@@ -279,7 +279,7 @@ test('preserves redo on a click without motion and restores camera input on inte
 });
 
 test('shows only free joint rotation axes and keeps the anchor connected', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.locator('.part-select[title="Optics & head"]').click();
   await page

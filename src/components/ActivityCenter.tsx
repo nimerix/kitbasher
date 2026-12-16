@@ -296,7 +296,7 @@ export function NotificationToasts() {
     return () => clearTimeout(timer);
   }, [toast]);
   return (
-    <div className="notification-toasts" aria-label="Recent notifications">
+    <div className="notification-toasts" role="group" aria-label="Recent notifications">
       {notifications
         .filter((item) => !item.dismissed)
         .slice(0, 3)

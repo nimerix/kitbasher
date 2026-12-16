@@ -131,7 +131,7 @@ async function warpFront(
   name = 'Scanned block',
   at = [0, 10, 10],
 ) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'strokes.kitbash',
@@ -423,7 +423,7 @@ test('after undoing an added area, the radius field still edits the line selecte
 test('undo back to a feathered layout shows its feather, and laying it again changes nothing', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'strokes.kitbash',

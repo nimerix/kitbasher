@@ -52,7 +52,7 @@ const scene = (segments: readonly [number, number]) => ({
 });
 
 async function open(page: Page, legacy: boolean, source: Case) {
-  await page.goto(legacy ? '/?warp-grid=1px' : '/');
+  await page.goto(legacy ? '/workbench/?warp-grid=1px' : '/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   if ('scan' in source) {
     await page.getByLabel('Open Kitbasher scene').setInputFiles({

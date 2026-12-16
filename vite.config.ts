@@ -1,5 +1,6 @@
 import { execSync } from 'node:child_process';
 import { defineConfig } from 'vite';
+import { sitePlugin } from './scripts/site-plugin.ts';
 import react from '@vitejs/plugin-react';
 import { releaseCommits } from './scripts/release-commits.mjs';
 
@@ -20,7 +21,8 @@ function buildCommit() {
 export default defineConfig({
   // Relative asset URLs let dist/ run from any path, such as a GitHub Pages project site.
   base: './',
-  plugins: [react()],
+  appType: 'mpa',
+  plugins: [react(), sitePlugin()],
   // The mesh worker first imports this during an edit. Late optimization reloads the editor.
   optimizeDeps: { include: ['three-bvh-csg'] },
   define: {
@@ -40,6 +42,8 @@ export default defineConfig({
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1500,
-    rolldownOptions: { input: { app: 'index.html', docs: 'docs/index.html' } },
+    rolldownOptions: {
+      input: { home: 'index.html', app: 'workbench/index.html', docs: 'docs/index.html' },
+    },
   },
 });

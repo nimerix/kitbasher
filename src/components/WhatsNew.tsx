@@ -109,7 +109,7 @@ export function WhatsNew() {
           </div>
           <a
             className="whats-new-all"
-            href={`./docs/?guide=whats-new#${latestId}`}
+            href={`../docs/?guide=whats-new#${latestId}`}
             target="_blank"
             rel="noopener noreferrer"
           >

@@ -113,7 +113,7 @@ async function screenPoint(page: Page, id: string, local: number[]) {
   return { x: box.x + ((ndc[0] + 1) * box.width) / 2, y: box.y + ((1 - ndc[1]) * box.height) / 2 };
 }
 async function openFixture(page: Page, fixture = plates) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'cad.kitbash',

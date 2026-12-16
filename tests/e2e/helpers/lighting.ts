@@ -8,7 +8,8 @@ export async function lightingScene(
   scene: 'sample' | 'scan' | 'dense' | 'large' | 'multi',
 ) {
   await page.addInitScript(() => localStorage.setItem('kitbasher.display-detail', 'full'));
-  await page.goto('/');
+  const response = await page.goto('/workbench/');
+  if (response?.status() === 404) await page.goto('/');
   await expect(page.locator('canvas').first()).toBeVisible();
   return page.evaluateHandle(async (fixture) => {
     const urls = performance.getEntriesByType('resource').map((entry) => entry.name);

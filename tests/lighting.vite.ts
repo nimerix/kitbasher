@@ -1,20 +1,27 @@
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
+import react from '@vitejs/plugin-react';
 import { defineConfig, mergeConfig } from 'vite';
 import base from '../vite.config.ts';
 
 const root = resolve(process.env.KITBASHER_LIGHTING_ROOT ?? '.');
+const workbench = resolve(root, 'workbench/index.html');
 
 // Expose the same objects the tests import from the development server. The
 // benchmark bundle stays outside dist and this plugin is absent from normal builds.
 export default mergeConfig(
-  base,
+  // Older comparison revisions have no homepage or static guide renderer.
+  { ...base, plugins: [react()], build: { ...base.build, rolldownOptions: {} } },
   defineConfig({
     root,
     build: {
       outDir: resolve('node_modules/.cache/kitbasher-lighting'),
       emptyOutDir: true,
       rolldownOptions: {
-        input: { app: resolve(root, 'index.html'), docs: resolve(root, 'docs/index.html') },
+        input: {
+          home: resolve(root, 'index.html'),
+          ...(existsSync(workbench) ? { app: workbench } : {}),
+        },
       },
     },
     plugins: [

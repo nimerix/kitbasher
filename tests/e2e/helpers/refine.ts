@@ -273,7 +273,7 @@ export async function drag(page: Page, through: Vec3[], steps = 12) {
 
 /** Opens a scene with no part selected. */
 export async function openScene(page: Page, scene: object = fixture) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const file = {
     name: 'refine.kitbash',

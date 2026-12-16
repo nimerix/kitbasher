@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test';
 test('repeated Boolean jobs reuse the real worker without detaching input or cached results', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const result = await page.evaluate(async () => {
     const threeUrl = '/node_modules/three/build/three.module.js',
@@ -56,7 +56,7 @@ test('repeated Boolean jobs reuse the real worker without detaching input or cac
 test('worker proximity matches the CPU field exactly, preserves sources and cancels', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const result = await page.evaluate(async () => {
     const threeUrl = '/node_modules/three/build/three.module.js',
@@ -95,7 +95,7 @@ test('worker proximity matches the CPU field exactly, preserves sources and canc
 test('WebGPU distance batches agree with CPU triangles, including degenerate faces', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const supported = await page.evaluate(
     async () => !!(navigator.gpu && (await navigator.gpu.requestAdapter())),
@@ -160,7 +160,7 @@ test('WebGPU distance batches agree with CPU triangles, including degenerate fac
 test('isolated hosts build dense picking indexes across workers without altering mesh buffers', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   test.skip(
     !(await page.evaluate(() => crossOriginIsolated)),

@@ -162,7 +162,7 @@ const driveButton = (page: Page) => page.getByRole('button', { name: /^Google Dr
 const saved = (page: Page) =>
   expect(driveButton(page)).toHaveAccessibleName('Google Drive: Saved to Drive');
 async function connectAndSave(page: Page) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await expect(page.getByText('Restoring your local assembly…')).toHaveCount(0);
   await driveButton(page).click();
@@ -331,7 +331,7 @@ for (const legacy of [false, true]) {
     page.once('dialog', (dialog) => dialog.accept());
     await page.goto('about:blank');
     await context.setOffline(false);
-    await page.goto('/');
+    await page.goto('/workbench/');
     await expect(page.getByText('Recovered your local assembly', { exact: true })).toBeVisible();
     await saved(page);
     expect(cloud.uploads).toEqual(['cloud-1', 'cloud-1']);
@@ -392,7 +392,7 @@ test('handles expired authorization and remote conflicts without creating duplic
 
 test('explains denied Drive permission and keeps the scene local', async ({ page }) => {
   const cloud = await mockGoogle(page, true);
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await driveButton(page).click();
   await page.getByRole('button', { name: 'Connect Google Drive', exact: true }).click();
@@ -448,7 +448,7 @@ test('discards a recovered Drive conflict and starts an empty assembly without l
   page.once('dialog', (dialog) => dialog.accept());
   await page.goto('about:blank');
   await context.setOffline(false);
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.getByText('Recovered your local assembly', { exact: true })).toBeVisible();
   await expect(driveButton(page)).toHaveAccessibleName('Google Drive: Drive file changed');
   const downloadsBeforeDiscard = [...cloud.downloads];

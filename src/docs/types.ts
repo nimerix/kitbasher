@@ -6,9 +6,14 @@ export type DocGroup =
   | 'Workspace & files'
   | 'Beyond the desktop';
 
-export interface DocImage {
+interface Picture {
   src: string;
   alt: string;
+  preview640?: string;
+}
+
+export interface DocImage extends Picture {
+  comparison?: Picture;
   caption: string;
   width?: number;
   height?: number;
@@ -35,6 +40,8 @@ export interface DocSection {
 }
 
 export interface DocArticle {
+  /** More specific wording for search results when the navigation label is short. */
+  searchTitle?: string;
   id: string;
   title: string;
   description: string;

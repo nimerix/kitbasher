@@ -35,7 +35,7 @@ test.beforeEach(async ({ page }) => {
   page.on('console', (message) => {
     if (message.type() === 'error') list.push(message.text());
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await page.evaluate(() => localStorage.removeItem('kitbasher.preferences'));
   await page.reload();
   await expect(page.locator('canvas')).toBeVisible();

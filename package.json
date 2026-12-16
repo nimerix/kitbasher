@@ -1,11 +1,12 @@
 {
   "name": "kitbasher",
-  "description": "A local-first 3D assembly workbench for multipart models",
+  "description": "A local-first 3D workbench for digital kitbashing, tabletop miniature assembly and scan cleanup",
   "scripts": {
     "dev": "vite",
     "build": "tsc --noEmit && vite build && npm run build:mcp",
     "build:mcp": "vite build --config vite.mcp.config.ts && vite build --config vite.mcp.config.ts --mode headset && vite build --config vite.mcp.config.ts --mode compute",
     "preview": "vite preview --host 0.0.0.0",
+    "site:capture": "node scripts/capture-site.mjs",
     "docs:capture": "node scripts/capture-docs.mjs",
     "docs:capture:reference": "node scripts/capture-docs-reference.mjs",
     "headset": "npm run build && node dist-mcp/kitbasher-headset.js",
@@ -26,14 +27,20 @@
     "type": "git",
     "url": "git+https://github.com/nimerix/kitbasher.git"
   },
-  "keywords": [],
+  "keywords": [
+    "kitbashing",
+    "tabletop-miniatures",
+    "3d-printing",
+    "stl",
+    "3d-scanning"
+  ],
   "author": "",
   "license": "MIT",
   "type": "module",
   "bugs": {
     "url": "https://github.com/nimerix/kitbasher/issues"
   },
-  "homepage": "https://github.com/nimerix/kitbasher#readme",
+  "homepage": "https://kitbasher.app/",
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.0",
     "@modelcontextprotocol/sdk": "^1.32.2",

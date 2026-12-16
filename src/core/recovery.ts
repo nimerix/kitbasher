@@ -8,6 +8,7 @@ import {
   sceneMetadata,
   validateLayout,
 } from './scene-file';
+import { currentScene, databaseName, scenes } from './recovery-keys';
 import { readDriveBinding } from './google-drive';
 import type { DriveFileBinding, GeometryLayout, Part, SceneDocument } from './types';
 
@@ -17,10 +18,7 @@ interface RecoverySnapshot {
   driveSaved: boolean;
 }
 
-const databaseName = 'kitbasher-workbench';
-const scenes = 'scenes';
 const meshes = 'geometries';
-const currentScene = 'current';
 
 interface StoredMesh {
   layout: GeometryLayout;

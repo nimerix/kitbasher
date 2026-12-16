@@ -7,7 +7,7 @@ const selectedNames = (page: Page) =>
     .evaluateAll((rows) => rows.map((row) => row.getAttribute('title')));
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
 });
 

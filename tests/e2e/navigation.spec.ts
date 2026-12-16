@@ -80,7 +80,7 @@ function orbitsAround(
 const torsoCenter = [0, 75.75, 1.375];
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await expect(page.getByRole('button', { name: 'Orbit tool (O)', exact: true })).toBeVisible();
   await page.locator('.part-select[title="Torso shell"]').click();

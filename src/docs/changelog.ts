@@ -20,6 +20,27 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-16',
+    title: 'Miniature conversions and scan cleanup',
+    changes: [
+      {
+        kind: 'new',
+        text: 'Compare two builds of Scout on the homepage. Download the conversion scene to swap heads and pose an arm around a shoulder joint.',
+        guide: 'joints',
+      },
+      {
+        kind: 'new',
+        text: 'Try Refine on a simulated scan. Compare the surface around six rivets before and after cleanup.',
+        guide: 'refine',
+      },
+      {
+        kind: 'improved',
+        text: 'Use Open workbench on the homepage or bookmark the workbench directly. Your local recovery copy stays in the same browser.',
+        guide: 'saving',
+      },
+    ],
+  },
+  {
     date: '2026-12-13',
     title: 'Reconstruct curves and rims on scans',
     changes: [

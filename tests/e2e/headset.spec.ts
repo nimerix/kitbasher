@@ -50,7 +50,7 @@ async function setup(page: Page, scene: object | null = fixture) {
     device.installRuntime({ forceInstall: true });
     (window as any).xrDevice = device;
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   if (!scene) return;
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
@@ -276,7 +276,7 @@ const span = (a: Vec, b: Vec) => Math.hypot(...a.map((value, i) => value - b[i])
 const hand = async (page: Page, side: Hand) => (await read(page)).hands[side] as Vec;
 
 test('offers the headset only where the browser has one', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await expect(page.locator('.headset-button')).toHaveCount(0);
 });

@@ -20,7 +20,7 @@ try {
     deviceScaleFactor: 1,
   });
   const encoder = await browser.newPage();
-  await page.goto(baseURL);
+  await page.goto(new URL('/workbench/', baseURL).href);
   await page.locator('canvas').first().waitFor();
   await page.locator('.part-select[title="Torso shell"]').waitFor();
   const reset = async () => {

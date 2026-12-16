@@ -13,15 +13,18 @@ async function expectNoOverflow(page: Page) {
 }
 
 test('opens the illustrated manual from both the status bar and help', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   const statusLink = page.getByRole('link', { name: 'Documentation', exact: true }).first();
-  await expect(statusLink).toHaveAttribute('href', './docs/');
+  await expect(statusLink).toHaveAttribute('href', '../docs/');
 
   const statusPopup = page.waitForEvent('popup');
   await statusLink.click();
   const docs = await statusPopup;
-  await expect(docs.getByRole('heading', { level: 1 })).toContainText('Your workbench,');
-  await expect(docs.getByRole('link', { name: 'Open workbench' })).toHaveAttribute('href', '../');
+  await expect(docs.getByRole('heading', { level: 1 })).toContainText('Digital kitbashing');
+  await expect(docs.getByRole('link', { name: 'Open workbench' })).toHaveAttribute(
+    'href',
+    '../workbench/',
+  );
   await docs.close();
 
   await page.getByRole('button', { name: 'Help and keyboard shortcuts', exact: true }).click();
@@ -29,7 +32,7 @@ test('opens the illustrated manual from both the status bar and help', async ({ 
   const helpPopup = page.waitForEvent('popup');
   await help.getByRole('link', { name: 'Open the illustrated documentation' }).click();
   const fromHelp = await helpPopup;
-  await expect(fromHelp.getByRole('heading', { level: 1 })).toContainText('Your workbench,');
+  await expect(fromHelp.getByRole('heading', { level: 1 })).toContainText('Digital kitbashing');
   await fromHelp.close();
 });
 
@@ -46,12 +49,12 @@ test('renders every guide deep link with working illustrations and related-guide
       await expect(
         page.getByRole('heading', { level: 1, name: article.title, exact: true }),
       ).toBeVisible();
-      await expect(page).toHaveTitle(`${article.title} · Kitbasher Docs`);
+      await expect(page).toHaveTitle(`${article.searchTitle ?? article.title} · Kitbasher Docs`);
 
       const expectedImages = [
         article.image,
         ...article.sections.map((section) => section.image),
-      ].filter((image) => image !== undefined);
+      ].flatMap((image) => (image ? [image, ...(image.comparison ? [image.comparison] : [])] : []));
       expect(expectedImages.length, `${article.id} needs an illustration`).toBeGreaterThan(0);
       const images = page
         .locator('main')
@@ -199,7 +202,7 @@ test('keeps section anchors addressable and recovers from an unknown guide', asy
   await expect(page.getByRole('heading', { level: 1 })).toHaveText('This guide isn’t here.');
   await expect(page).toHaveTitle('Guide not found · Kitbasher Docs');
   await page.getByRole('link', { name: 'Back to the overview' }).click();
-  await expect(page.getByRole('heading', { level: 1 })).toContainText('Your workbench,');
+  await expect(page.getByRole('heading', { level: 1 })).toContainText('Digital kitbashing');
   await expect(page).toHaveURL(/\/docs\/$/);
   await page
     .locator('.docs-sidebar')
