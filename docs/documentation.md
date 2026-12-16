@@ -24,7 +24,9 @@ Keep the navigation `title` short. An optional `searchTitle` gives the page a
 more specific H1 and browser title. The `description` is the visible summary,
 search description and social preview. Give each guide its own task and wording.
 Article and section strings are plain text. Use explicit section fields for
-steps, bullets, tables, notes, or code.
+steps, bullets, tables, notes, or code. To link to a step in another guide,
+set the section’s `reference` with the destination `guide` and `section` IDs
+and a clear link `label`. The site tests check every section link in the HTML.
 
 Guide links use `?guide=alignment`, optionally followed by a section fragment such
 as `#pick-a-method`. Preserve these IDs when changing a title. Vite and the hosted

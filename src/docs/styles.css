@@ -820,6 +820,17 @@ tr:last-child td {
   line-height: 1.9;
   color: #d5c2a9;
 }
+.section-reference {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: center;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+.section-reference svg {
+  flex-shrink: 0;
+}
 .section-tutorials {
   display: grid;
   gap: 10px;

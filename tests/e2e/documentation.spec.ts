@@ -139,7 +139,7 @@ test('searches the full guide body with keyboard shortcuts and preserves browser
   await dialog.locator(`a[href="?guide=${target.id}"]`).click();
   await expect(dialog).not.toBeVisible();
   await expect(
-    page.getByRole('heading', { level: 1, name: target.title, exact: true }),
+    page.getByRole('heading', { level: 1, name: target.searchTitle ?? target.title, exact: true }),
   ).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`guide=${target.id}$`));
 
@@ -162,7 +162,7 @@ test('searches the full guide body with keyboard shortcuts and preserves browser
   await expect(result).toBeFocused();
   await result.press('Enter');
   await expect(
-    page.getByRole('heading', { level: 1, name: target.title, exact: true }),
+    page.getByRole('heading', { level: 1, name: target.searchTitle ?? target.title, exact: true }),
   ).toBeVisible();
   await expect(dialog).not.toBeVisible();
 });
@@ -223,7 +223,11 @@ test('keeps section anchors addressable and recovers from an unknown guide', asy
     .getByRole('link', { name: article.title, exact: true })
     .click();
   await expect(
-    page.getByRole('heading', { level: 1, name: article.title, exact: true }),
+    page.getByRole('heading', {
+      level: 1,
+      name: article.searchTitle ?? article.title,
+      exact: true,
+    }),
   ).toBeVisible();
 });
 
@@ -240,7 +244,11 @@ test('supports navigation, long reference tables, and search at 320 pixels witho
   await navigation.getByRole('link', { name: article.title, exact: true }).click();
   await expect(navigation).not.toBeVisible();
   await expect(
-    page.getByRole('heading', { level: 1, name: article.title, exact: true }),
+    page.getByRole('heading', {
+      level: 1,
+      name: article.searchTitle ?? article.title,
+      exact: true,
+    }),
   ).toBeVisible();
   const toc = page.locator('.mobile-toc');
   await toc.getByText('On this page', { exact: true }).click();
@@ -260,7 +268,7 @@ test('supports navigation, long reference tables, and search at 320 pixels witho
   await dialog.locator(`a[href="?guide=${target.id}"]`).click();
   await expect(dialog).not.toBeVisible();
   await expect(
-    page.getByRole('heading', { level: 1, name: target.title, exact: true }),
+    page.getByRole('heading', { level: 1, name: target.searchTitle ?? target.title, exact: true }),
   ).toBeVisible();
   await expectNoOverflow(page);
   await page.getByRole('button', { name: 'Open documentation navigation', exact: true }).click();

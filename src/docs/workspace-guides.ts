@@ -10,14 +10,17 @@ export const workspaceGuides: DocArticle[] = [
   {
     id: 'saving',
     title: 'Save, recover & reopen',
+    searchTitle: 'Save and recover a Kitbasher scene',
     description:
-      'Keep an editable assembly, recover browser work, and move scenes between devices.',
+      'Reopen an assembly from browser recovery, save a portable .kitbash file and move work between browsers or devices without losing editable parts.',
     group: 'Workspace & files',
     icon: 'save',
     intro:
       'A Kitbasher scene keeps the assembly editable: individual meshes, their placement, and the relationships that make them fit. Save a named .kitbash file for a portable checkpoint, or attach the scene to Google Drive for automatic saves.',
     image: {
       src: './images/scene-workflow.svg',
+      width: 1200,
+      height: 420,
       alt: 'A workflow diagram showing import, fit, inspect, and saving an editable Kitbasher scene before export.',
       caption:
         'Keep the .kitbash scene as your editable master; export a separate file for the next application.',
@@ -66,6 +69,11 @@ export const workspaceGuides: DocArticle[] = [
       },
       {
         id: 'local-recovery',
+        reference: {
+          guide: 'google-drive',
+          section: 'save-states',
+          label: 'Check whether a Drive save has finished',
+        },
         title: 'Understand local recovery',
         paragraphs: [
           'The normal editor saves recovery data to IndexedDB as you work. Reloading the same browser and origin can recover that assembly, including a Drive binding and whether its latest recovered snapshot already reached Drive. Meshes are stored separately so ordinary placement edits do not rewrite every triangle.',
@@ -506,8 +514,9 @@ export const workspaceGuides: DocArticle[] = [
   {
     id: 'performance',
     title: 'Dense scans & background work',
+    searchTitle: 'Work with large 3D scans in your browser',
     description:
-      'Keep large assemblies responsive and understand when mesh processing changes geometry.',
+      'Adjust display detail for a smoother view. Compare it with reducing triangles or remeshing a scan, both of which change the geometry you export.',
     group: 'Inspect & finish',
     icon: 'zap',
     intro:
@@ -686,8 +695,9 @@ export const workspaceGuides: DocArticle[] = [
   {
     id: 'automation',
     title: 'Build with an agent',
+    searchTitle: 'Use the local Kitbasher MCP server',
     description:
-      'Connect the local MCP server, create and fit geometry, and edit alongside an agent.',
+      'Set up a local coding agent to create, fit and export parts. Open its live workbench to inspect the assembly and edit the same scene.',
     group: 'Beyond the desktop',
     icon: 'terminal',
     intro:
@@ -775,8 +785,9 @@ export const workspaceGuides: DocArticle[] = [
   {
     id: 'troubleshooting',
     title: 'Troubleshooting & limitations',
+    searchTitle: 'Fix import, fitting and saving problems',
     description:
-      'Find the cause of missing parts, failed fits, save interruptions, and dense-mesh problems.',
+      'Find a missing part, correct the size of an import, diagnose a blocked move or recover a save. Includes checks for large scans and Google Drive conflicts.',
     group: 'Start here',
     icon: 'help',
     intro:
@@ -790,6 +801,11 @@ export const workspaceGuides: DocArticle[] = [
     sections: [
       {
         id: 'missing-model',
+        reference: {
+          guide: 'parts',
+          section: 'visibility-and-locks',
+          label: 'Check whether the part is hidden or locked',
+        },
         title: 'A part is missing or seems far away',
         steps: [
           'Search for it in the Parts panel and select it there.',
@@ -804,6 +820,11 @@ export const workspaceGuides: DocArticle[] = [
       },
       {
         id: 'imports-and-appearance',
+        reference: {
+          guide: 'importing',
+          section: 'units-and-orientation',
+          label: 'Check source units and the up axis',
+        },
         title: 'An import looks wrong',
         paragraphs: [
           'Automatic import uses meters and Y up for glTF, millimeters and Z up for STL/OBJ, and declared 3MF units with Z up. Override source units or up axis when the source application used another convention.',
@@ -813,6 +834,11 @@ export const workspaceGuides: DocArticle[] = [
       },
       {
         id: 'part-will-not-move',
+        reference: {
+          guide: 'transforms',
+          section: 'blocked-movement',
+          label: 'Find what is restricting the move',
+        },
         title: 'A part will not reach the requested position',
         bullets: [
           'Check the fixed lock and whether another selected part is locked.',
@@ -827,6 +853,11 @@ export const workspaceGuides: DocArticle[] = [
       },
       {
         id: 'paint-and-booleans',
+        reference: {
+          guide: 'export',
+          section: 'combine-vs-union',
+          label: 'Compare combining meshes with Boolean union',
+        },
         title: 'Painting or a Boolean operation fails',
         paragraphs: [
           'Contact painting marks whole triangles and follows connected edges. Disconnected surfaces need separate patch pairs; coarse triangles limit brush precision. Contact fitting needs at least three complete pairs. A pending source or unfinished target prevents applying the fit.',
@@ -835,6 +866,11 @@ export const workspaceGuides: DocArticle[] = [
       },
       {
         id: 'saving',
+        reference: {
+          guide: 'google-drive',
+          section: 'conflicts',
+          label: 'Resolve a Google Drive conflict',
+        },
         title: 'A save is pending or Drive reports a conflict',
         paragraphs: [
           'Download a scene copy when you need a portable checkpoint while investigating a cloud problem. Open Drive to read the error, reconnect, or Retry saving. Wait for Saved to Drive before closing; local recovery and a completed cloud upload are separate states.',
@@ -844,6 +880,11 @@ export const workspaceGuides: DocArticle[] = [
       },
       {
         id: 'slow-or-large',
+        reference: {
+          guide: 'performance',
+          section: 'display-only',
+          label: 'Reduce display detail without changing the model',
+        },
         title: 'A dense assembly is slow or will not export',
         paragraphs: [
           'Try Automatic or Fast scan detail first. Watch Background activity while proxies or surface indexes prepare; they do not replace original geometry. Surface tools can still be expensive because they use full detail.',

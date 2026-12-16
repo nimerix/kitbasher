@@ -153,7 +153,7 @@ const pointToPlane = tutorial(
 const planeToPlane = tutorial(
   'plane-to-plane',
   'Plane to plane: seat two faces',
-  'Orient picked face normals and bring the selected face points together.',
+  'Pick two flat faces on the practice blocks and seat them in one move. Compare the result with a mate that holds through later edits.',
   'Use Plane to plane for flat mating interfaces such as a mounting face against a bracket. Unlike Point to plane, it rotates the moving part and seats the picked points. This exercise joins the right face of the orange block to the left face of the teal block.',
   'align',
   [
@@ -205,7 +205,7 @@ const planeToPlane = tutorial(
 const multiPoint = tutorial(
   'multi-point',
   '3+ point fit: match several landmarks',
-  'Build a rigid fit from three or more corresponding point pairs and read the remaining error.',
+  'Align two meshes with three matching pairs of points. Download the practice blocks, pick the landmarks and check the remaining error.',
   'Use 3+ point fit when a single point or normal leaves the interface orientation ambiguous. Each pair describes the same physical landmark on two parts. The solver balances all pairs with translation and rotation, preserving scale and mesh shape.',
   'align',
   [
@@ -258,7 +258,7 @@ const multiPoint = tutorial(
 const contact = tutorial(
   'contact',
   'Contact paint: fit matching patches',
-  'Paint three or more pairs of contact regions and fit the original surfaces together.',
+  'Practice fitting uneven surfaces with Contact paint. Download the scene, paint three pairs of matching patches and check how the blocks fit.',
   'Use contact painting for scanned sockets and uneven mating regions where exact landmark clicks are difficult. Each numbered pair must describe matching areas of the same interface. This exercise paints three separated patches on the opposing side faces of the blocks.',
   'paint',
   [
@@ -445,7 +445,7 @@ const planes = [
     slug: 'mate',
     title: 'Mate planes: keep two faces seated',
     description:
-      'Paint two planar regions, set a signed separation, and retain their mating relationship.',
+      'Keep two faces seated as you move a part. Paint the planes on the practice blocks, set their spacing and see what changes when you suppress the mate.',
     intro:
       'Use Mate planes to keep flat interfaces seated through later edits. Unlike a picked Plane to plane fit, a mate constrains the planes without forcing the two patch centers to coincide. Here the orange right face mates to the teal left face with 0.5 mm clearance.',
     movingFace: 'the orange block’s right face beside the gap',
@@ -676,7 +676,7 @@ const softPins = tutorial(
 const joints = tutorial(
   'joints',
   'Joints: align and keep parts connected',
-  'Pick a child and parent anchor, define rotational freedom, and pose a persistent connection.',
+  'Build a hinge between two practice blocks. Pick parent and child anchors, leave one axis free and rotate the moving block around the joint.',
   'Use a joint when a part should remain attached to another part during posing. This exercise connects the orange block as a child of the teal block, then leaves one rotation axis free to make a hinge-like connection.',
   'link',
   [
@@ -797,13 +797,17 @@ export const alignmentTutorials: DocArticle[] = [
 export const alignmentTutorialDirectory: DocArticle = {
   id: 'alignment-tutorials',
   title: 'Alignment tutorials',
-  description: 'Fifteen animated walkthroughs, with a practice scene and an image at every step.',
+  searchTitle: 'Practice 3D alignment with sample files',
+  description:
+    'Choose a fit for a flat face, a curved socket or a moving joint. Follow 15 animated lessons with downloadable practice scenes and step-by-step images.',
   group: 'Build & assemble',
   icon: 'align',
   intro:
     'Choose the relationship your assembly needs, then follow its illustrated tutorial. Each walkthrough includes a playable animation with step captions, an original downloadable two-block scene, and real workbench screenshots. Pause, replay, or slow the animation to inspect how the part moves. The same source/target choices, picks, painted regions, and constraints apply to your miniature parts.',
   image: {
     src: './images/tutorials/multi-point-4.webp',
+    width: 1440,
+    height: 1000,
     alt: 'A practice assembly with three matching landmark pairs and the rigid-fit RMS visible in the inspector.',
     caption:
       'Each tutorial follows an operation from initial setup to the achieved placement, with an image for every numbered step.',

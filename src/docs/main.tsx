@@ -248,6 +248,15 @@ function Section({ section }: { section: DocSection }) {
         </aside>
       )}
       {section.image && <Figure figure={section.image} />}
+      {section.reference && (
+        <a
+          className="section-reference"
+          href={`${guideHref(section.reference.guide)}#${section.reference.section}`}
+        >
+          {section.reference.label}
+          <ArrowRight size={15} aria-hidden="true" />
+        </a>
+      )}
       {section.tutorials && (
         <div className="section-tutorials">
           {section.tutorials.map((id) => {

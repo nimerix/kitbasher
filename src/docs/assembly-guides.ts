@@ -5,8 +5,9 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'transforms',
     title: 'Move, rotate & scale',
+    searchTitle: 'Move, rotate and scale a mesh',
     description:
-      'Place parts with handles, exact values, fine steps, custom pivots, and free pointer transforms.',
+      'Set an exact position in millimeters, rotate a part around a surface point or use fine steps to line up a seam. Check which axes the inspector uses.',
     group: 'Build & assemble',
     icon: 'move',
     intro:
@@ -51,6 +52,7 @@ export const assemblyGuides: DocArticle[] = [
           'Use the absolute position, rotation, and scale fields when a specific final value is required. Read their coordinate-system label before entering values.',
         ],
         paragraphs: [
+          'To shift a loose part 0.5 mm along world X, set Move step to 0.5 mm and click X + once. If Position X started at 12 mm, check that it now reads 12.5 mm. If it stops short, inspect the next surface and the No clip setting.',
           'The combined Transform tool has separate Move snap and Rotation snap values. Scale snapping uses 10% increments. Each step-button adjustment is one undo step, and one continuous handle drag is one undo step. Undo and redo keep the transform tool active so you can continue refining the pose.',
         ],
       },
@@ -85,6 +87,11 @@ export const assemblyGuides: DocArticle[] = [
       },
       {
         id: 'blocked-movement',
+        reference: {
+          guide: 'no-clip',
+          section: 'enable-and-tolerance',
+          label: 'Check the allowed overlap',
+        },
         title: 'Understand a blocked adjustment',
         bullets: [
           'Locked or hidden parts, exploded view, and active camera or picking modes can make transform controls unavailable. Read the explanation in the inspector.',
@@ -335,11 +342,13 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'warp',
     title: 'Close a gap with Warp',
-    description: 'Bend a scanned part toward its neighbor using a grid and control points.',
+    searchTitle: 'Close a gap between scanned parts with Warp',
+    description:
+      'Bend the edge of one scan toward its neighbor. Paint the area that can move, check the seam for folds and compare the result before applying it.',
     group: 'Build & assemble',
     icon: 'layers',
     intro:
-      'Use Warp when the parts are in position but their surfaces leave a gap. You can bend just the seam or reshape the whole part.',
+      'Use Warp when the parts are in position but their surfaces leave a gap. Applying it changes the mesh. Save an editable copy first, then bend just the seam or reshape the whole part.',
     image: referenceImages.warp,
     sections: [
       {
@@ -362,6 +371,11 @@ export const assemblyGuides: DocArticle[] = [
       },
       {
         id: 'close-gap',
+        reference: {
+          guide: 'inspection',
+          section: 'run-a-check',
+          label: 'Inspect the join after applying Warp',
+        },
         title: 'Fit and apply the seam',
         steps: [
           'Choose Close gap to pull the facing surface toward a nearby visible part. Overlap sets how far the surface enters its neighbor. For a manual fit, turn on Snap to neighbour and drag a point toward the seam.',
@@ -968,8 +982,9 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'flush-fit',
     title: 'Fit surfaces across seams',
+    searchTitle: 'Align the surfaces on either side of a seam',
     description:
-      'Correct height and tilt across several neighboring seams while preserving sideways spacing.',
+      'Paint across a raised seam and adjust the height and tilt of the moving part. Check the surface while keeping the mesh rigid.',
     group: 'Build & assemble',
     icon: 'layers',
     intro:
@@ -1122,8 +1137,9 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'anchors',
     title: 'Rigid anchor fitting',
+    searchTitle: 'Fit a scanned part with multiple anchors',
     description:
-      'Adjust several fixed targets together and see the residual gaps on imperfect scanned interfaces.',
+      'Set several target points on a joint and read the remaining gaps. Adjust an anchor to improve the fit while preserving the shape of the part.',
     group: 'Build & assemble',
     icon: 'crosshair',
     intro:
@@ -1232,6 +1248,11 @@ export const assemblyGuides: DocArticle[] = [
     sections: [
       {
         id: 'head-swap',
+        reference: {
+          guide: 'export',
+          section: 'export-steps',
+          label: 'Export just the visible parts',
+        },
         title: 'Swap Scout’s head and change the pose',
         steps: [
           'Save your work before opening another scene. Download the practice scene above, choose File → Open scene in the workbench and open scout-conversion.kitbash.',
@@ -1340,8 +1361,9 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'planes',
     title: 'Planes & persistent constraints',
+    searchTitle: 'Keep mesh faces aligned as you move parts',
     description:
-      'Align to reference planes or retain mate, parallel, perpendicular, and angle relationships through later edits.',
+      'Choose a one-time placement or keep two planes mated, parallel, perpendicular or at a fixed angle through later edits.',
     group: 'Build & assemble',
     icon: 'grid',
     intro:
@@ -1452,8 +1474,9 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'no-clip',
     title: 'Avoid clipping',
+    searchTitle: 'Avoid overlaps when positioning miniature parts',
     description:
-      'Slide against neighboring surfaces, allow a controlled overlap, and understand collision sampling limits.',
+      'Slide one part along another, set an overlap tolerance and learn what the collision samples can miss. Check the final pose with Interference.',
     group: 'Build & assemble',
     icon: 'shield',
     intro:
@@ -1516,6 +1539,11 @@ export const assemblyGuides: DocArticle[] = [
       },
       {
         id: 'limitations',
+        reference: {
+          guide: 'inspection',
+          section: 'run-a-check',
+          label: 'Check for gaps and overlaps in the final pose',
+        },
         title: 'Inspect the final fit',
         paragraphs: [
           'Contact checks use approximately 3,000 evenly spread original-surface samples per part, plus coarse-mesh edges. During a dense drag a smaller set of roughly 256 samples reduces the work, and releasing checks the placement with the full set. Features much finer than the sample spacing or thinner than twice the allowed overlap can evade detection.',
@@ -1528,8 +1556,9 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'measurement',
     title: 'Measure & read point markers',
+    searchTitle: 'Measure distances on an STL model',
     description:
-      'Measure point-to-point distances and keep alignment, anchor, pivot, and joint markers readable.',
+      'Pick two surface points to check a dimension in millimeters. Learn when to use Interference to find the closest points between parts.',
     group: 'Inspect & finish',
     icon: 'ruler',
     intro:
@@ -1556,6 +1585,11 @@ export const assemblyGuides: DocArticle[] = [
       },
       {
         id: 'what-distance-means',
+        reference: {
+          guide: 'inspection',
+          section: 'read-the-overlays',
+          label: 'Read the closest-point markers',
+        },
         title: 'Know what the value represents',
         paragraphs: [
           'The result is the direct spatial distance between the two picked points. It is not a path length over the surface, a wall-thickness analysis, or an automatic minimum clearance between entire parts.',
