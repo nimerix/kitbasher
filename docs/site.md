@@ -7,16 +7,17 @@ is unavailable, **Open workbench** still works.
 
 ## Public URLs
 
-| URL                                                                            | Expected response                                                                                                  |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
-| `/`                                                                            | Product introduction, Scout comparison, project guides and an ordinary editor link. No 3D engine or Drive request. |
-| `/workbench/`                                                                  | Direct editor entry with `noindex`. Old root links with `?live=` retain their parameters.                          |
-| `/docs/`                                                                       | Manual overview with links to all guides and releases.                                                             |
-| `/docs/?guide=joints#head-swap`                                                | Complete guide HTML. The canonical URL retains the guide and omits the fragment and tracking parameters.           |
-| `/privacy`                                                                     | Privacy policy. The old `/privacy.html` link redirects here.                                                       |
-| `/robots.txt`, `/sitemap.xml`                                                  | Plain text and XML. The sitemap contains the homepage, privacy page, overview, articles and release history.       |
-| `/favicon.ico`, `/favicon-96.png`, `/scout-preview.png`                        | Square icons and a 1200 × 630 preview from the original Scout sample.                                              |
-| Missing page, bad guide, repeated or empty `guide`, direct `/docs/guide-*` URL | HTTP 404. No editor fallback.                                                                                      |
+| URL                                                                                          | Expected response                                                                                                  |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `/`                                                                                          | Product introduction, Scout comparison, project guides and an ordinary editor link. No 3D engine or Drive request. |
+| `/workbench/`                                                                                | Direct editor entry with `noindex`. Old root links with `?live=` retain their parameters.                          |
+| `/docs/`                                                                                     | Manual overview with links to all guides and releases.                                                             |
+| `/docs/?guide=joints#head-swap`                                                              | Complete guide HTML. The canonical URL retains the guide and omits the fragment and tracking parameters.           |
+| `/privacy`                                                                                   | Privacy policy. The old `/privacy.html` link redirects here.                                                       |
+| `/robots.txt`, `/sitemap.xml`                                                                | Plain text and XML. The sitemap contains the homepage, privacy page, overview, articles and release history.       |
+| `/favicon.ico`, `/favicon-96.png`                                                            | Square search and browser icons.                                                                                   |
+| `/scout-preview.png`, `/workflows-preview.png`, `/joints-preview.png`, `/refine-preview.png` | 1200 × 630 previews for the homepage, assembly, conversion and scan cleanup.                                       |
+| Missing page, bad guide, repeated or empty `guide`, direct `/docs/guide-*` URL               | HTTP 404. No editor fallback.                                                                                      |
 
 The [Vite plugin](../scripts/site-plugin.ts) renders [public documents](../src/site/render.tsx)
 from the same [manual](../src/docs/main.tsx) and [metadata](../src/site/metadata.ts)
@@ -61,7 +62,7 @@ the homepage and resumes it. The browser tests use installed Chrome.
 3. Alternate direct requests for `?guide=joints` and `?guide=refine` on `/docs/`.
    Check the title, first heading, canonical and preview on each response.
    Confirm that a copied section link scrolls to the right heading. Check the
-   original Scout image in a shared-link preview.
+   original Scout and simulated scan in shared-link previews.
 4. Verify the domain in Search Console and Bing Webmaster Tools. Submit
    [the sitemap](https://kitbasher.app/sitemap.xml) once it returns XML publicly.
    Inspect the homepage and the assembly, conversion and cleanup guides. Record
@@ -73,7 +74,7 @@ the homepage and resumes it. The browser tests use installed Chrome.
 - Change public identity and origin in [identity.ts](../src/site/identity.ts).
   Review visible names in the HTML entries, manual, privacy page, error page,
   editor, package metadata, README and repository listing. Regenerate the
-  icons and social card. Keep article IDs and section anchors stable.
+  icons and social cards. Keep article IDs and section anchors stable.
 - Keep the [browser keys](../src/core/recovery-keys.ts), preferences,
   [scene format](scene-format.md), `.kitbash` extension, Drive properties and
   Blender export fields compatible. Test old files and a pending Drive save.

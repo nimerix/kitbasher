@@ -548,6 +548,10 @@ export const assemblyGuides: DocArticle[] = [
   },
   {
     id: 'refine',
+    preview: {
+      src: '/refine-preview.png',
+      alt: 'A simulated scan of a six-rivet panel before and after smoothing the surface.',
+    },
     title: 'Refine edges and surfaces on a scan',
     searchTitle: 'Clean up a 3D scan of a miniature',
     description:
@@ -1222,6 +1226,10 @@ export const assemblyGuides: DocArticle[] = [
   },
   {
     id: 'joints',
+    preview: {
+      src: '/joints-preview.png',
+      alt: 'Scout with its original head and lowered arms beside the visor conversion with one arm raised.',
+    },
     title: 'Joints & connected parts',
     searchTitle: 'Kitbash a miniature with a head swap and a new pose',
     description:
