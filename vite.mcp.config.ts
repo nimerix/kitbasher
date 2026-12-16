@@ -6,6 +6,8 @@ export default defineConfig(({ mode }) => {
   const headset = mode === 'headset';
   const compute = mode === 'compute';
   return {
+    // The companion serves ../dist/. Keep the manual and videos out of its Node bundles.
+    publicDir: false,
     ssr: { noExternal: true },
     build: {
       ssr: compute ? 'mcp/compute.worker.ts' : headset ? 'mcp/headset.ts' : 'mcp/server.ts',
@@ -13,7 +15,7 @@ export default defineConfig(({ mode }) => {
       emptyOutDir: false,
       target: 'node22',
       minify: false,
-      rollupOptions: {
+      rolldownOptions: {
         output: {
           entryFileNames: compute
             ? 'kitbasher-compute.js'
@@ -21,7 +23,7 @@ export default defineConfig(({ mode }) => {
               ? 'kitbasher-headset.js'
               : 'kitbasher-mcp.js',
           format: 'es',
-          inlineDynamicImports: true,
+          codeSplitting: false,
         },
       },
     },
