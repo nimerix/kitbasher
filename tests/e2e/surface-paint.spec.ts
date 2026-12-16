@@ -106,7 +106,7 @@ async function paintPair(page: Page, index: number, local: number[]) {
   await page.getByRole('button', { name: 'Finish pair', exact: true }).click();
 }
 async function openFixture(page: Page, scene = fixture) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'paint.kitbash',
@@ -386,7 +386,7 @@ test('clicks a persistent custom pivot used by transforms and actual orbit contr
 
 test('keeps paint controls and pivot picking reachable on a narrow screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByTitle('Paint contact surfaces (B)').click();
   await expect(page.getByRole('spinbutton', { name: 'Brush radius', exact: true })).toBeVisible();

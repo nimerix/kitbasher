@@ -32,6 +32,10 @@ const contentTypes: Record<string, string> = {
   '.woff2': 'font/woff2',
   '.woff': 'font/woff',
   '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.mp4': 'video/mp4',
+  '.vtt': 'text/vtt',
+  '.kitbash': 'application/octet-stream',
   '.json': 'application/json',
 };
 
@@ -354,7 +358,12 @@ export class LiveView {
       response.writeHead(404).end();
       return;
     }
-    const path = decodeURIComponent(url.pathname.slice(prefix.length));
+    // New clients open workbench/ beneath the same session URL. Preserve the
+    // original live API for older tabs and integrations as well.
+    const path = decodeURIComponent(url.pathname.slice(prefix.length)).replace(
+      /^workbench\/live\//,
+      'live/',
+    );
     const post = request.method === 'POST';
     if (post && path === 'live/process') return this.processMesh(request, response);
     if (post && path === 'live/edit') return this.edit(request, response);
@@ -370,7 +379,7 @@ export class LiveView {
     if (path === 'live/compute') return this.reply(response, 200, nativeMeshPolicy());
     if (path.startsWith('live/geometry/'))
       return this.geometry(path.slice('live/geometry/'.length), response);
-    this.file(path || 'index.html', response);
+    this.file(path.endsWith('/') || !path ? path + 'index.html' : path, response);
   }
 
   /** Trades the code a person typed for the address of the scene. */

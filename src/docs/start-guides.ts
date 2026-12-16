@@ -6,11 +6,11 @@ export const startGuides: DocArticle[] = [
     id: 'introduction',
     title: 'Meet Kitbasher',
     description:
-      'An editable workbench for multipart models, miniature assemblies, and scanned parts.',
+      'A browser workbench for digital kitbashing, miniature assembly and 3D scan cleanup.',
     group: 'Start here',
     icon: 'BookOpen',
     intro:
-      'Kitbasher brings separate 3D parts into one precise assembly. Position and pose the pieces, fit their contact surfaces, inspect the joins, and keep an editable scene before exporting to your next tool.',
+      'Bring your own parts or try Scout, the included robot miniature. Fit and pose the pieces, smooth a scan or sculpt a join, then save an editable scene before exporting for printing. You can work locally without an account.',
     image: {
       src: './images/workbench.webp',
       alt: 'Kitbasher workbench with the Scout robot, searchable Parts panel, and properties inspector.',
@@ -481,28 +481,38 @@ export const startGuides: DocArticle[] = [
   {
     id: 'workflows',
     title: 'Assembly workflows',
+    searchTitle: 'Assemble a multipart STL miniature before printing',
     description:
-      'Practical approaches for miniatures, scanned interfaces, variants, and print preparation.',
+      'Fit a miniature’s head and arms to the torso, inspect the joins and export the parts to a slicer. Keep a copy you can pose again.',
     group: 'Start here',
     icon: 'Workflow',
     intro:
-      'Choose the simplest operation that describes the relationship you need. A coarse placement, a well-chosen fit, and a careful inspection usually work better than repeatedly nudging an entire assembly.',
+      'Start with a base, torso, head and two arms. Place the torso first. If each piece is a separate object, you can try a different head later without cutting the original mesh.',
     image: {
-      src: './images/scene-workflow.svg',
-      alt: 'Assembly workflow from importing separate parts through fitting, inspection, saving, and export.',
-      caption: 'Keep an editable scene throughout the import, fit, inspect, and export cycle.',
+      src: './images/scout-parts.webp',
+      preview640: './images/scout-parts-640.webp',
+      alt: 'Scout with the head, shoulders and arms separated from the body.',
+      width: 1320,
+      height: 1320,
+      comparison: {
+        src: './images/scout-assembled.webp',
+        preview640: './images/scout-assembled-640.webp',
+        alt: 'Scout with the head and arms seated, viewed from the same angle.',
+      },
+      caption:
+        'Scout before and after assembly. Check the neck and both shoulders from the back as well.',
     },
     sections: [
       {
         id: 'miniature-from-parts',
         title: 'Assemble a miniature from separate parts',
         steps: [
-          'Start an Empty assembly and import the required parts using a consistent unit interpretation.',
-          'Rename ambiguous pieces and lock the base or main body that should remain stationary.',
-          'Use Move and Rotate for rough positioning. Frame the next interface and isolate with nearby surfaces if needed.',
-          'Choose an alignment method that matches the geometry: a plane for a flat seat, several point pairs for a keyed join, or painted contacts for irregular mating areas.',
-          'Inspect the silhouette and connection from front, side, rear, and underneath. Add a joint or retained plane relationship where later editing should preserve it.',
-          'Save a named .kitbash scene before preparing the export.',
+          'Save your current scene. Choose File → New assembly → Empty assembly and import the STL files. Check the units and measure a known dimension, such as the base diameter, before fitting parts from different kits.',
+          'Place the torso and lock it. Move the head close to the neck and rotate it to face forward.',
+          'Use Plane to plane on flat seats. For a keyed neck, pick three corresponding points around the join with 3+ point fit. Spread the points out so the head cannot twist around a line.',
+          'Seat each arm against its shoulder. Use a joint at the shoulder if you want to change the pose later. Orbit behind the figure and check that the arms clear the back and collar.',
+          'Select the arm and torso together. Run Interference on Selected parts (2+) and look at both the gap and any overlap. Repeat on the other side.',
+          'Save the fitted scene as a .kitbash file. Export a multipart 3MF to keep the pieces separate, then open it in your slicer and inspect the layers through the neck and shoulders.',
         ],
       },
       {
@@ -537,6 +547,11 @@ export const startGuides: DocArticle[] = [
       {
         id: 'print-preparation',
         title: 'Prepare the result for a slicer',
+        image: {
+          src: './images/scene-workflow.svg',
+          alt: 'Assembly workflow from importing separate parts through fitting, inspection, saving, and export.',
+          caption: 'Keep an editable scene throughout the import, fit, inspect, and export cycle.',
+        },
         steps: [
           'Reset exploded view and inspect the assembly in its actual placement.',
           'Use Measure to check important distances and Interference to inspect gaps and overlapping pairs.',
@@ -549,17 +564,26 @@ export const startGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['alignment', 'contact-paint', 'anchors', 'inspection', 'export'],
+    related: [
+      'importing',
+      'alignment',
+      'joints',
+      'refine',
+      'contact-paint',
+      'inspection',
+      'export',
+    ],
   },
   {
     id: 'inspection',
     title: 'Inspect contact and interference',
+    searchTitle: 'Check gaps and overlaps between STL parts',
     description:
-      'Read overlap volumes, near-surface bands, gaps, and analysis warnings before combining parts.',
+      'Use Interference to check a posed miniature for gaps and collisions. Read the distance and overlap results and spot warnings for open scans.',
     group: 'Inspect & finish',
     icon: 'ScanEye',
     intro:
-      'Interference helps you judge how parts meet at their actual assembled positions. It overlays solid overlaps and nearby surfaces while leaving the source meshes editable.',
+      'After posing an arm, select the shoulder and torso. A small overlap inside the socket may be intentional. A shoulder poking through the collar changes the silhouette. Inspect the location as well as the volume before adjusting the pose.',
     image: {
       src: './images/inspection.webp',
       alt: 'Interference inspection controls with solid-overlap and nearby-surface options.',
@@ -631,6 +655,6 @@ export const startGuides: DocArticle[] = [
         },
       },
     ],
-    related: ['measurement', 'no-clip', 'performance', 'export'],
+    related: ['workflows', 'joints', 'measurement', 'no-clip', 'performance', 'export'],
   },
 ];

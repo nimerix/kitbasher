@@ -27,7 +27,7 @@ try {
     const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
     const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
-    await page.goto(baseURL);
+    await page.goto(new URL('/workbench/', baseURL).href);
     await page.locator('.part-select[title="Torso shell"]').waitFor();
     await page.evaluate(async (id) => {
       const urls = performance.getEntriesByType('resource').map((entry) => entry.name);

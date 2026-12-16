@@ -63,7 +63,7 @@ export async function layGrid(
   others: ReturnType<typeof fixturePart>[] = [],
   density = 3,
 ) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const scene = {
     format: 'kitbasher',

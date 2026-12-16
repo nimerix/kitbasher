@@ -40,7 +40,7 @@ test.beforeEach(async ({ page }) => {
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text());
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
 });
 
@@ -518,7 +518,7 @@ test('the editor works where crypto.randomUUID is unavailable', async ({ page })
   await page.addInitScript(() => {
     delete (Crypto.prototype as Partial<Crypto>).randomUUID;
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.locator('.part-select[title="Torso shell"]').click();
   await page.keyboard.press('ControlOrMeta+d');

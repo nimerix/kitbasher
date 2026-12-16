@@ -89,7 +89,7 @@ try {
   const encoder = await browser.newPage();
   if (animations) animation = await createAnimationCapture(page, `${root}animations`);
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto(baseURL);
+  await page.goto(new URL('/workbench/', baseURL).href);
   await page.locator('.part-select[title="Torso shell"]').waitFor();
   const act = async (fn, arg) =>
     page.evaluate(

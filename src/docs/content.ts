@@ -127,7 +127,7 @@ export function searchDocs(query: string) {
   if (!terms.length) return [];
   return articles
     .map((article) => {
-      const title = article.title.toLowerCase();
+      const title = [article.title, article.searchTitle].join(' ').toLowerCase();
       const description = `${article.description} ${article.intro}`.toLowerCase();
       const body = JSON.stringify(article.sections).toLowerCase();
       const score = terms.every((term) => `${title} ${description} ${body}`.includes(term))

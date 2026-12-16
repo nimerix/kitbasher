@@ -660,7 +660,7 @@ function HelpDialog() {
     >
       <a
         className="button secondary help-docs-link"
-        href="./docs/"
+        href="../docs/"
         target="_blank"
         rel="noopener noreferrer"
       >
@@ -752,10 +752,10 @@ function HelpDialog() {
       <footer className="site-footer">
         <span>© 2026 Michael Pearce</span>
         <nav aria-label="Project links">
-          <a href="./docs/" target="_blank" rel="noopener noreferrer">
+          <a href="../docs/" target="_blank" rel="noopener noreferrer">
             Documentation
           </a>
-          <a href="./privacy.html" target="_blank" rel="noopener noreferrer">
+          <a href="../privacy.html" target="_blank" rel="noopener noreferrer">
             Privacy Policy
           </a>
           <a href="https://github.com/nimerix/kitbasher" target="_blank" rel="noopener noreferrer">

@@ -99,12 +99,13 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'alignment',
     title: 'Align parts',
+    searchTitle: 'Align two STL files by points or faces',
     description:
-      'Match points and planes, build a multi-point rigid fit, and inspect the achieved error.',
+      'Match flat faces, pick three landmarks or paint contact areas to fit two STL parts. Check the alignment error before applying the fit.',
     group: 'Build & assemble',
     icon: 'align',
     intro:
-      'Alignment places one moving part against a stationary target using picked surface points and normals. Choose a simple relationship for a clear mechanical interface, or a rigid multi-point fit when several landmarks should agree. Fitting preserves the part’s scale and shape.',
+      'Use Plane to plane for a flat foot and base. For a keyed shoulder, mark three matching landmarks. If a rough scan makes the landmarks hard to pick, paint matching patches instead. Alignment moves the part without changing its shape or scale.',
     image: {
       src: './images/alignment.webp',
       alt: 'Kitbasher alignment inspector showing alignment methods and moving and target part selectors.',
@@ -213,6 +214,8 @@ export const assemblyGuides: DocArticle[] = [
       },
     ],
     related: [
+      'workflows',
+      'importing',
       'alignment-tutorials',
       'tutorial-point-to-point',
       'tutorial-point-to-plane',
@@ -227,12 +230,13 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'contact-paint',
     title: 'Paint contact surfaces',
+    searchTitle: 'Fit scanned miniature parts with contact paint',
     description:
-      'Paint matching contact patches and fit irregular interfaces without deforming the source mesh.',
+      'Mark matching patches on a scanned arm and shoulder socket, preview the fit and check the join without deforming either part.',
     group: 'Build & assemble',
     icon: 'paint',
     intro:
-      'Contact paint describes where two parts belong together by marking regions on their actual triangles. It is useful for scanned sockets, uneven interfaces, and surfaces where a single picked point is ambiguous. A contact fit balances several matching patch pairs in one rigid placement.',
+      'A scan can leave the edges of a shoulder socket too soft to pick an exact point. Mark small matching patches near the front, back and top of the socket and on the corresponding faces of the arm. Avoid a single ring of paint around the whole socket. Separate pairs tell the fitter which way the arm should face.',
     image: {
       src: './images/contact-paint.webp',
       alt: 'Kitbasher contact-paint tool with surface relationship, painted pairs, and brush controls.',
@@ -316,7 +320,15 @@ export const assemblyGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['tutorial-contact', 'alignment', 'flush-fit', 'planes', 'no-clip'],
+    related: [
+      'tutorial-contact',
+      'workflows',
+      'refine',
+      'alignment',
+      'flush-fit',
+      'planes',
+      'no-clip',
+    ],
   },
   {
     id: 'warp',
@@ -361,12 +373,13 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'sculpt',
     title: 'Sculpt a part',
+    searchTitle: 'Sculpt details on a miniature STL in your browser',
     description:
-      'Shape a surface with a mouse or pen, protect fine details with a mask, and undo individual strokes.',
+      'Mask raised trim, shape the surface beside it and undo individual strokes. Compare the effects of Draw, Smooth, Crease and other brushes.',
     group: 'Build & assemble',
     icon: 'paint',
     intro:
-      'Select one visible, unlocked part and choose Sculpt in the toolbar. Start with Draw and drag on the part. Release to keep the stroke, or press Escape while dragging to discard it.',
+      'Select one visible, unlocked part and choose Sculpt. To smooth a shoulder pad without rounding its trim, paint the trim with Mask. Switch to Smooth and drag once across the rough face. Release, turn the part sideways and check the edge. Undo the stroke if the rim changed shape.',
     image: referenceImages.sculpt,
     sections: [
       {
@@ -515,22 +528,47 @@ export const assemblyGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['warp', 'refine', 'saving'],
+    related: ['joints', 'warp', 'refine', 'saving'],
   },
   {
     id: 'refine',
     title: 'Refine edges and surfaces on a scan',
+    searchTitle: 'Clean up a 3D scan of a miniature',
     description:
-      'Recover smooth curves and defined rims, brush out scan seams or clean up the whole part.',
+      'Smooth a rough panel, sharpen a soft rim and compare the result with the original. Practice on a simulated scan and check the rivets before applying changes.',
     group: 'Build & assemble',
     icon: 'zap',
     intro:
-      'Start with Clean to reduce surface ripple and sharpen rounded edges. Compare the result with the original, then use a guide for a particular edge or a painted region for a single face. Refine works on the full mesh and leaves the part unchanged until you choose Apply.',
-    image: referenceImages.refine,
+      'Start on one part. Pick a broad face where ripples are easy to see and a nearby detail you want to keep. Refine lets you compare both at the same zoom before you commit the edit.',
+    practiceScene: './examples/riveted-plate.kitbash',
+    image: {
+      src: './images/plate-before.webp',
+      alt: 'A practice plate with surface noise around six raised rivets.',
+      width: 1320,
+      height: 990,
+      comparison: {
+        src: './images/plate-after.webp',
+        alt: 'The same plate after smoothing, with the raised rivets still visible.',
+      },
+      caption:
+        'A simulated scan before and after one Clean surface pass at the same magnification. Compare the flat areas between the rivets and the edges of the rivets themselves.',
+    },
     sections: [
+      {
+        id: 'practice-plate',
+        title: 'Clean the riveted practice plate',
+        steps: [
+          'Save your work first. Download the practice scene and choose File → Open scene in the workbench. The plate has simulated scan noise so you can repeat this comparison.',
+          'Select Riveted plate, press E and choose Clean → Filters. Set Area to Whole part and leave Size on Automatic.',
+          'For this example set Smooth to 85% and Sharpen to 30%. Leave Polish, Depth and Square at zero and Repair folds off. Choose Clean surface.',
+          'Zoom in on a rivet and use Hold for original. Look for a smoother face with the same rivet shape. On your own scan, lower Smooth or limit the pass to a painted area if the edge starts to disappear.',
+          'Choose Apply when you are satisfied and save the result under a new name. Keep the original scan for comparison.',
+        ],
+      },
       {
         id: 'start',
         title: 'Start a Refine session',
+        image: referenceImages.refine,
         paragraphs: [
           'Refine works on one part at a time. Until you choose Apply, its changes stay in the session and the part itself is unchanged.',
         ],
@@ -915,7 +953,15 @@ export const assemblyGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['sculpt', 'warp', 'contact-paint', 'parts', 'inspection', 'keyboard-shortcuts'],
+    related: [
+      'workflows',
+      'sculpt',
+      'warp',
+      'contact-paint',
+      'parts',
+      'inspection',
+      'keyboard-shortcuts',
+    ],
   },
   {
     id: 'flush-fit',
@@ -1151,22 +1197,53 @@ export const assemblyGuides: DocArticle[] = [
   {
     id: 'joints',
     title: 'Joints & connected parts',
+    searchTitle: 'Kitbash a miniature with a head swap and a new pose',
     description:
-      'Create parent-child connections, choose hinge axes, and pose an assembly without separating its anchors.',
+      'Try two heads on the same miniature, pose an arm around a shoulder joint and export the visible parts. Download the editable Scout conversion.',
     group: 'Build & assemble',
     icon: 'link',
     intro:
-      'A joint describes a connection between a moving child part and its parent. Connected anchors stay together as you pose the assembly, and per-axis rotation locks define the available motion. Use joints for hinges, fixed attachments, and groups of parts that should follow a parent.',
+      'A joint keeps two points together while you turn a part. In this conversion, both heads have their own neck pivot. A hinge lets the right arm swing at the shoulder. You can switch between the builds without deleting either head.',
+    practiceScene: './examples/scout-conversion.kitbash',
     image: {
-      src: './images/joints.webp',
-      alt: 'Kitbasher joint creation inspector with moving and target anchors, Keep connected, and axis locks.',
+      src: './images/scout-assembled.webp',
+      preview640: './images/scout-assembled-640.webp',
+      alt: 'Scout with a single blue lens, one antenna and both arms down.',
+      width: 1320,
+      height: 1320,
+      comparison: {
+        src: './images/scout-converted.webp',
+        preview640: './images/scout-converted-640.webp',
+        alt: 'The same robot with a twin-antenna visor head and its right arm raised.',
+      },
       caption:
-        'Pick both anchors, then choose connectivity and rotational freedom before creating the joint.',
+        'Two builds from one kit. The practice scene opens with the visor fitted and the original head hidden.',
     },
     sections: [
       {
+        id: 'head-swap',
+        title: 'Swap Scout’s head and change the pose',
+        steps: [
+          'Save your work before opening another scene. Download the practice scene above, choose File → Open scene in the workbench and open scout-conversion.kitbash.',
+          'In Parts, hide Visor head and show Optics & head. Turn the figure around and check where the neck sits against the torso.',
+          'Select Right arm. Use Rotate to lower it around its free Z axis. The joint keeps the top of the arm at the shoulder. Save this pose as a separate .kitbash file.',
+          'Hide Optics & head, show Visor head and turn the arm back up. Rotate the visor around its free Y axis to change where Scout looks.',
+          'Check the pose from behind and run Interference on the parts around the join. Save the second build. For a print export choose Visible parts and check the count. All parts would include both heads.',
+        ],
+        note: {
+          title: 'Try it with your own STLs',
+          text: 'Import the two heads as separate parts. For each one, create a joint from the base of the neck to the same spot on the torso. Leave the axis along the neck free. For an arm, pick the shoulder pivot and leave just the hinge axis free.',
+        },
+      },
+      {
         id: 'create-joint',
         title: 'Connect two parts',
+        image: {
+          src: './images/joints.webp',
+          alt: 'Kitbasher joint creation inspector with moving and target anchors, Keep connected, and axis locks.',
+          caption:
+            'Pick both anchors, then choose connectivity and rotational freedom before creating the joint.',
+        },
         steps: [
           'Select the moving part and choose Joint in the toolbar, or press J.',
           'Confirm the Moving part and the target part in the Joint anchors section.',
@@ -1240,7 +1317,15 @@ export const assemblyGuides: DocArticle[] = [
         },
       },
     ],
-    related: ['tutorial-joints', 'transforms', 'alignment', 'planes', 'no-clip'],
+    related: [
+      'tutorial-joints',
+      'workflows',
+      'transforms',
+      'alignment',
+      'sculpt',
+      'inspection',
+      'export',
+    ],
   },
   {
     id: 'planes',

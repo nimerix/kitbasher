@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test';
 
 for (const tool of ['Sculpt', 'Warp', 'Refine']) {
   test(`right-click and shortcuts resize the active ${tool} brush`, async ({ page }) => {
-    await page.goto('/');
+    await page.goto('/workbench/');
     const canvas = page.locator('canvas');
     await expect(canvas).toBeVisible();
     await page

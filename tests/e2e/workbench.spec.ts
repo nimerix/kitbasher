@@ -8,7 +8,7 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { serializeGeometry } from '../../src/core/geometry';
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.locator('.part-select[title="Torso shell"]').click();
   await expect(page.getByRole('spinbutton', { name: 'Position Y', exact: true })).toHaveValue('76');

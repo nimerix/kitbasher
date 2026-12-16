@@ -3,7 +3,7 @@ import { expect, test, type Page } from '@playwright/test';
 test('combines through a real worker while retaining indexed vertices and source data', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const result = await page.evaluate(async () => {
     const storeUrl = '/src/core/store.ts',
@@ -50,7 +50,7 @@ test('combines through a real worker while retaining indexed vertices and source
 });
 
 async function startControlledMerge(page: Page) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.evaluate(async () => {
     const storeUrl = '/src/core/store.ts';

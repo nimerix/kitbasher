@@ -38,7 +38,7 @@ async function fixture(page: Page, open = false, thirdX = 40) {
       source: 'inspection fixture',
     })),
   };
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await expect(page).toHaveTitle('Kitbasher - Assembly workbench');
   await page.getByLabel('Open Kitbasher scene').setInputFiles({

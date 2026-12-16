@@ -209,11 +209,13 @@ export const workspaceGuides: DocArticle[] = [
   {
     id: 'export',
     title: 'Export & hand off',
-    description: 'Choose the right model format for printing, Blender, and future editing.',
+    searchTitle: 'Combine STL meshes or use Boolean union?',
+    description:
+      'Choose separate 3MF objects, a combined mesh or a Boolean union for a miniature. Check the export scope and inspect the layers in your slicer.',
     group: 'Inspect & finish',
     icon: 'download',
     intro:
-      'Export the parts you need in the format the next application expects. Keep an editable .kitbash master as well: a print mesh and a complete assembly preserve different information.',
+      'Keep a .kitbash copy before merging anything. For a miniature with two head options, hide the spare head and export Visible parts. Use 3MF to keep the pieces separate or STL to send the selected triangles in a single file.',
     image: {
       src: './images/export.webp',
       alt: 'Export dialog showing GLB, Blender with joints, 3MF, STL, and Kitbasher scene options.',
@@ -296,6 +298,8 @@ export const workspaceGuides: DocArticle[] = [
         id: 'combine-vs-union',
         title: 'Decide whether parts need merging',
         paragraphs: [
+          'Take an arm that overlaps the torso. Export a multipart 3MF if you want to adjust the arm separately in the slicer. Combine meshes keeps both internal surfaces. To remove the shared interior, use Boolean union on closed, overlapping solids. If the shoulder has a gap, adjust the fit first.',
+          'After slicing, step through the layers above and below the shoulder. Look for a detached island, a missing wall or an unintended gap at the joint.',
           'Combine meshes puts original triangles in one mesh object. It is fast and preserves the source surfaces, including internal overlaps. Boolean union calculates an outer combined solid and needs suitable closed, consistently oriented input geometry.',
           'An STL export does not automatically union intersecting parts or repair holes. Use Boolean union first when you need a continuous union, then inspect the result. Failed Boolean preparation leaves the original scene intact, and active merge jobs can be cancelled.',
         ],
@@ -314,7 +318,7 @@ export const workspaceGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['saving', 'performance', 'display', 'joints'],
+    related: ['workflows', 'inspection', 'saving', 'performance', 'display', 'joints'],
   },
   {
     id: 'display',

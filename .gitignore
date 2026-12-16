@@ -8,3 +8,4 @@ test-results-acceleration/
 test-results-lighting/
 .DS_Store
 *.local
+.wrangler/

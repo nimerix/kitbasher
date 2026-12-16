@@ -64,7 +64,7 @@ async function handle(page: Page) {
 }
 
 async function setup(page: Page, scene = fixture) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'clipping.kitbash',

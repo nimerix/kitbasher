@@ -35,7 +35,7 @@ async function brushes(page: Page) {
 
 test("Warp's brush is fitted to the part and has its own radius", async ({ page }) => {
   // The sample opens with its 31 mm torso selected.
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas[data-engine]')).toBeVisible();
   await page.keyboard.press('w');
   const radius = page.getByRole('spinbutton', { name: 'Brush radius', exact: true }),
@@ -72,7 +72,7 @@ test("Warp's brush is fitted to the part and has its own radius", async ({ page 
 });
 
 test("each key press moves Warp's brush slider and radius one step", async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   // The canvas can be visible before the renderer and the store read by brushes exist.
   await expect(page.locator('canvas[data-engine]')).toBeVisible();
   await page.keyboard.press('w');
@@ -101,7 +101,7 @@ test("each key press moves Warp's brush slider and radius one step", async ({ pa
 });
 
 test("Warp's radius stays with each part when switching between them", async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const radius = page.getByRole('spinbutton', { name: 'Brush radius', exact: true });
   const warpOn = async (name: string) => {
@@ -135,7 +135,7 @@ async function leaveWarp(page: Page) {
 test('an opened scene starts every part at its fitted Warp radius, whatever its id', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const radius = page.getByRole('spinbutton', { name: 'Brush radius', exact: true });
   await page.keyboard.press('w');

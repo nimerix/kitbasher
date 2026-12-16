@@ -72,7 +72,7 @@ function meshChecksum(page: Page, id: string) {
 
 test('saves and reopens a scene far past the browser text limit', async ({ page }, testInfo) => {
   test.setTimeout(240000);
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const triangles = 3_000_000;
   await addDensePart(page, triangles);
@@ -142,7 +142,7 @@ const saved = (page: Page) =>
 
 test('autosave writes each mesh once, however many edits follow', async ({ page }) => {
   await page.addInitScript(countPuts);
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await expect.poll(async () => (await puts(page)).geometries).toBe(15);
   await saved(page);
@@ -179,7 +179,7 @@ test('autosave writes each mesh once, however many edits follow', async ({ page 
 });
 
 test('a failed mesh write keeps the previous save and recovers later', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await saved(page);
   const before = await storedRecovery(page);
@@ -245,7 +245,7 @@ test('a failed mesh write keeps the previous save and recovers later', async ({ 
 });
 
 test('never stores or downloads a file the browser cannot read back', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await saved(page);
   const before = await storedRecovery(page);
@@ -326,7 +326,7 @@ test('upgrades an autosave left by the previous version', async ({ page }) => {
   );
   // The bare SVG page's missing favicon is not an app error.
   browserErrors.get(page)!.length = 0;
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.getByText('Recovered your local assembly')).toBeVisible();
   await expect(page.locator('.part-select[title="Old part"]')).toBeVisible();
   await expect
@@ -335,7 +335,7 @@ test('upgrades an autosave left by the previous version', async ({ page }) => {
 });
 
 test('explains a truncated scene file', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   const download = page.waitForEvent('download');
   await page.getByRole('button', { name: 'Save scene', exact: true }).click();

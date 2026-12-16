@@ -192,7 +192,7 @@ export function StatusBar() {
       <div className="status-actions">
         <a
           className="icon-button"
-          href="./docs/"
+          href="../docs/"
           target="_blank"
           rel="noopener noreferrer"
           aria-label="Documentation"

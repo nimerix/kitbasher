@@ -37,7 +37,7 @@ test.beforeEach(async ({ page }) => {
   page.on('console', (message) => {
     if (message.type() === 'error') messages.push(message.text());
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await openScene(page, Buffer.from(JSON.stringify(fixture)));
   await frontView(page);

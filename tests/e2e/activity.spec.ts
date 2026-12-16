@@ -10,7 +10,7 @@ async function resetActivity(page: Page) {
 }
 
 test.beforeEach(async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await resetActivity(page);
 });

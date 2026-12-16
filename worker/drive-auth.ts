@@ -1,3 +1,5 @@
+import { serveSite } from './site';
+
 /** Optional same-origin OAuth session for the Cloudflare-hosted workbench. */
 export interface DriveAuthEnv {
   ASSETS: { fetch(request: Request): Promise<Response> };
@@ -102,7 +104,7 @@ async function exchange(env: DriveAuthEnv, params: Record<string, string>) {
 export default {
   async fetch(request: Request, env: DriveAuthEnv): Promise<Response> {
     const url = new URL(request.url);
-    if (!url.pathname.startsWith('/api/drive/')) return env.ASSETS.fetch(request);
+    if (!url.pathname.startsWith('/api/drive/')) return serveSite(request, env.ASSETS);
     // GIS popup codes are sent by our own page. A custom header and exact Origin
     // reject cross-site login/logout/refresh requests, including form submissions.
     if (

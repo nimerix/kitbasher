@@ -52,7 +52,7 @@ async function parts(page: Page) {
 test('reuses worker preparation across reductions and remeshing without detaching cached data', async ({
   page,
 }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await seed(page);
   const result = await page.evaluate(async () => {
@@ -102,7 +102,7 @@ test('decimates in a worker, keeps the original, saves both, and restores with u
 }, testInfo) => {
   const errors: string[] = [];
   page.on('pageerror', (error) => errors.push(error.message));
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await seed(page);
   const original = await parts(page);
@@ -129,7 +129,7 @@ test('decimates in a worker, keeps the original, saves both, and restores with u
 });
 
 test('remeshes and cancels without modifying the scene', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   // Translation makes the sphere's tiny pole/seam differences round to identical Float32 positions.
   await seed(page);
@@ -152,7 +152,7 @@ test('draws a proxy in Fast mode while retaining full geometry for tools and sce
   page,
 }) => {
   test.setTimeout(60_000);
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await seed(page, true);
   const original = await parts(page);

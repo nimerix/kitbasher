@@ -61,7 +61,7 @@ function* gridTextStl(side: number) {
 }
 
 async function openWorkbench(page: Page) {
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
 }
 

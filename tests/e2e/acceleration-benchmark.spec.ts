@@ -3,7 +3,7 @@ import { writeFileSync } from 'node:fs';
 
 test('profiles worker field construction including GPU readback', async ({ page }) => {
   test.skip(!process.env.KITBASHER_ACCELERATION_BENCH, 'Opt-in timing diagnostic.');
-  await page.goto('/');
+  await page.goto('/workbench/');
   const result = await page.evaluate(async () => {
     const threeUrl = '/node_modules/three/build/three.module.js',
       jobUrl = '/src/core/proximity-job.ts';

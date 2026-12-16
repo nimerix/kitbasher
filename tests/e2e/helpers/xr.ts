@@ -39,7 +39,7 @@ export async function setup(page: Page) {
     device.installRuntime({ forceInstall: true });
     (window as any).xrDevice = device;
   });
-  await page.goto('/');
+  await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'xr-controls.kitbash',

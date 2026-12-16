@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createRoot } from 'react-dom/client';
+import { guideHref, guideId, site, whatsNewId } from '../site/identity';
+import { docsPage, setMetadata } from '../site/metadata';
 import {
   ArrowDownToLine,
   ArrowLeft,
@@ -41,7 +42,6 @@ import type { ChangeKind } from './changelog';
 import { articleById, articles, groups, searchDocs } from './content';
 import type { DocArticle, DocImage, DocSection } from './types';
 import { TutorialAnimation } from './TutorialAnimation';
-import './styles.css';
 
 const icons: Record<string, LucideIcon> = {
   bookopen: BookOpen,
@@ -71,6 +71,7 @@ const icons: Record<string, LucideIcon> = {
   pin: Pin,
   joint: Link2,
   joints: Link2,
+  link: Link2,
   ruler: Ruler,
   measure: Ruler,
   inspection: ScanLine,
@@ -94,21 +95,13 @@ function ArticleIcon({ article, size = 16 }: { article: DocArticle; size?: numbe
         : BookOpen);
   return <Icon size={size} strokeWidth={1.6} aria-hidden="true" />;
 }
-const guideHref = (id: string) => `?guide=${encodeURIComponent(id)}`;
-const currentGuide = () => new URLSearchParams(window.location.search).get('guide');
-const whatsNewId = 'whats-new';
+const currentGuide = () => guideId(new URLSearchParams(window.location.search));
 
 function Brand() {
   return (
-    <a className="docs-brand" href="./" aria-label="Kitbasher documentation home">
-      <svg width="28" height="32" viewBox="0 0 30 34" fill="none" aria-hidden="true">
-        <path d="M15 1 28 8.5v16L15 32 2 24.5v-16L15 1Z" stroke="currentColor" strokeWidth="1.8" />
-        <path d="m2 8.5 13 7.6 13-7.6M15 16v16" stroke="currentColor" strokeWidth="1.8" />
-        <path d="m9 5.2 13 7.5v7.1l-7 4.1-7-4.1V12.7" stroke="currentColor" strokeWidth="1.8" />
-      </svg>
-      <span>
-        kitbasher<span className="brand-period">.</span>
-      </span>
+    <a className="docs-brand" href="../" aria-label={site.name + ' home'}>
+      <img src="../favicon-96.png" width="31" height="31" alt="" />
+      <span>{site.name}</span>
     </a>
   );
 }
@@ -116,24 +109,38 @@ function Brand() {
 function Figure({ figure, priority = false }: { figure: DocImage; priority?: boolean }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [enlarged, setEnlarged] = useState(false);
+  const picture = ({ src, alt, preview640 }: Pick<DocImage, 'src' | 'alt' | 'preview640'>) => (
+    <img
+      src={src}
+      srcSet={preview640 ? `${preview640} 640w, ${src} ${figure.width}w` : undefined}
+      sizes={preview640 ? (enlarged ? '50vw' : '(max-width: 840px) 45vw, 400px') : undefined}
+      alt={alt}
+      width={figure.width ?? 1440}
+      height={figure.height ?? 960}
+      loading={priority ? 'eager' : 'lazy'}
+      fetchPriority={priority ? 'high' : undefined}
+    />
+  );
+  const illustration = figure.comparison ? (
+    <span className="figure-comparison">
+      {picture(figure)}
+      {picture(figure.comparison)}
+    </span>
+  ) : (
+    picture(figure)
+  );
   return (
     <figure className="docs-figure">
       <button
         type="button"
         className="figure-trigger"
-        aria-label={`Enlarge image: ${figure.alt}`}
+        aria-label={`Enlarge image: ${figure.comparison ? figure.caption : figure.alt}`}
         onClick={() => {
           setEnlarged(true);
           dialog.current?.showModal();
         }}
       >
-        <img
-          src={figure.src}
-          alt={figure.alt}
-          width={figure.width ?? 1440}
-          height={figure.height ?? 960}
-          loading={priority ? 'eager' : 'lazy'}
-        />
+        {illustration}
         <span className="figure-expand">
           <Maximize2 size={13} /> Enlarge image
         </span>
@@ -158,7 +165,7 @@ function Figure({ figure, priority = false }: { figure: DocImage; priority?: boo
         </button>
         {enlarged && (
           <div className="image-lightbox-content">
-            <img src={figure.src} alt={figure.alt} />
+            {illustration}
             <p className="image-lightbox-caption">{figure.caption}</p>
           </div>
         )}
@@ -343,25 +350,25 @@ function Navigation({ active, onNavigate }: { active: string | null; onNavigate?
 function Home() {
   const paths = [
     {
-      id: 'quick-start',
+      id: 'workflows',
       number: '01',
-      title: 'Build your first assembly',
-      text: 'From your first selection to a saved, editable scene.',
+      title: 'Assemble a miniature',
+      text: 'Fit parts from separate STL files and check the result in your slicer.',
       icon: Box,
     },
     {
-      id: 'alignment',
+      id: 'joints',
       number: '02',
-      title: 'Find the right fit',
-      text: 'Match points, paint contact areas, and refine imperfect scans.',
-      icon: Crosshair,
+      title: 'Swap a head and pose an arm',
+      text: 'Try two builds with the same Scout miniature and a shoulder joint.',
+      icon: Link2,
     },
     {
-      id: 'export',
+      id: 'refine',
       number: '03',
-      title: 'Take it to the next step',
-      text: 'Prepare separate parts for a slicer, Blender, or another session.',
-      icon: ArrowDownToLine,
+      title: 'Clean up a scan',
+      text: 'Smooth a rough panel while keeping the rivets and rim in view.',
+      icon: Sparkles,
     },
   ];
   return (
@@ -373,14 +380,13 @@ function Home() {
           <ChevronRight size={14} aria-hidden="true" />
         </a>
         <h1 tabIndex={-1}>
-          Your workbench,
+          Digital kitbashing
           <br />
-          <span>explained.</span>
+          <span>guides</span>
         </h1>
         <p>
-          A practical guide to assembling multipart models.
-          <br className="desktop-break" /> Learn the tools, get a precise fit, and bring your next
-          build together.
+          Assemble tabletop miniatures, change a pose or clean up a 3D scan. Follow along with your
+          own files or download a practice scene.
         </p>
         <div className="home-actions">
           <a className="primary-link" href={guideHref('quick-start')}>
@@ -407,14 +413,13 @@ function Home() {
             src: './images/workbench.webp',
             alt: 'Kitbasher with the 15-part Scout robot in a 3D viewport, searchable parts on the left, assembly tools above, and the transform inspector on the right.',
             caption:
-              'The workbench: your parts on the left, a real 3D canvas in the middle, and precise controls on the right.',
+              'Select parts on the left, check the fit in the center and adjust the placement on the right.',
           }}
         />
       </div>
       <section className="home-section">
         <div className="section-heading">
-          <h2>A good place to start</h2>
-          <span>Learn by doing</span>
+          <h2>Miniature projects</h2>
         </div>
         <div className="learning-paths">
           {paths.map(({ id, number, title, text, icon: Icon }) => (
@@ -501,17 +506,15 @@ function Article({ article }: { article: DocArticle }) {
         <div className="breadcrumbs">
           <a href="./">Docs</a>
           <ChevronRight size={12} />
-          <span>{article.group}</span>
+          <span>{article.title}</span>
         </div>
         <h1 tabIndex={-1}>{article.title}</h1>
         <p className="article-description">{article.description}</p>
         <p className="article-intro">{article.intro}</p>
         {article.practiceScene && (
-          <p>
-            <a href={article.practiceScene} download>
-              Download practice scene (.kitbash)
-            </a>
-          </p>
+          <a className="practice-download" href={article.practiceScene} download>
+            <ArrowDownToLine size={16} aria-hidden="true" /> Download practice scene (.kitbash)
+          </a>
         )}
         {article.animation && (
           <TutorialAnimation key={article.animation.src} animation={article.animation} />
@@ -607,7 +610,7 @@ function WhatsNew() {
         <div className="breadcrumbs">
           <a href="./">Docs</a>
           <ChevronRight size={12} />
-          <span>Release notes</span>
+          <span>What’s new</span>
         </div>
         <h1 tabIndex={-1}>What’s new</h1>
         <p className="article-description">
@@ -801,12 +804,12 @@ function SearchDialog({
   );
 }
 
-function App() {
-  const [guide, setGuide] = useState(currentGuide);
+export function Docs({ initialGuide }: { initialGuide: string | null }) {
+  const [guide, setGuide] = useState(initialGuide);
   const search = useRef<HTMLDialogElement>(null),
     mobile = useRef<HTMLDialogElement>(null);
   const whatsNew = guide === whatsNewId;
-  const article = guide && !whatsNew ? articleById.get(guide) : undefined;
+  const article = guide !== null ? articleById.get(guide) : undefined;
   const closeDialogs = () => {
     search.current?.close();
     mobile.current?.close();
@@ -867,7 +870,7 @@ function App() {
     };
   }, []);
   useEffect(() => {
-    document.title = `${article?.title ?? (whatsNew ? 'What’s new' : guide ? 'Guide not found' : 'Your workbench, explained')} · Kitbasher Docs`;
+    setMetadata(document, docsPage(guide, article));
     const sidebar = document.querySelector<HTMLElement>('.docs-sidebar');
     const active = sidebar?.querySelector<HTMLElement>('[aria-current="page"]');
     if (sidebar && active) {
@@ -875,20 +878,11 @@ function App() {
       else if (active.offsetTop + active.offsetHeight > sidebar.scrollTop + sidebar.clientHeight)
         sidebar.scrollTop = active.offsetTop + active.offsetHeight - sidebar.clientHeight + 20;
     }
-    document
-      .querySelector('meta[name="description"]')
-      ?.setAttribute(
-        'content',
-        article?.description ??
-          (whatsNew
-            ? 'New features, improvements, and fixes in Kitbasher.'
-            : 'The illustrated Kitbasher manual. Learn every tool and build your next assembly.'),
-      );
     if (location.hash)
       requestAnimationFrame(() =>
         document.getElementById(location.hash.slice(1))?.scrollIntoView(),
       );
-  }, [article, guide, whatsNew]);
+  }, [article, guide]);
   return (
     <>
       <a className="skip-link" href="#main-content">
@@ -923,7 +917,7 @@ function App() {
         >
           GitHub <ExternalLink size={12} />
         </a>
-        <a className="open-workbench" href="../">
+        <a className="open-workbench" href="../workbench/">
           Open workbench <ArrowUpRight />
         </a>
       </header>
@@ -935,12 +929,12 @@ function App() {
         </button>
         <Navigation active={guide} />
       </aside>
-      <main id="main-content" className={`docs-main ${guide ? 'has-article' : ''}`}>
+      <main id="main-content" className={`docs-main ${guide !== null ? 'has-article' : ''}`}>
         {whatsNew ? (
           <WhatsNew />
         ) : article ? (
           <Article article={article} />
-        ) : guide ? (
+        ) : guide !== null ? (
           <div className="not-found">
             <CircleHelp size={32} />
             <h1 tabIndex={-1}>This guide isn’t here.</h1>
@@ -953,7 +947,7 @@ function App() {
           <Home />
         )}
         <footer className="docs-footer">
-          <span>Made for your next assembly.</span>
+          <a href="../">Kitbasher home</a>
           <div>
             <a href="../privacy.html">Privacy</a>
             <a
@@ -993,8 +987,3 @@ function ArrowUpRight() {
     </svg>
   );
 }
-createRoot(document.getElementById('root')!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>,
-);

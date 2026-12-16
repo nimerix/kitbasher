@@ -28,6 +28,7 @@ import {
   Ungroup,
   X,
 } from 'lucide-react';
+import { site } from '../site/identity';
 import { partColorModes } from '../core/appearance';
 import {
   downloadCurrentScene,
@@ -104,7 +105,7 @@ export function Header({ openScene }: { openScene: () => void }) {
   return (
     <header className="topbar">
       <div className="brand">
-        <Logo /> Kitbasher
+        <Logo /> {site.name}
       </div>
       <div className="header-divider" />
       <nav

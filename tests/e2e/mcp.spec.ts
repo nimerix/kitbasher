@@ -201,7 +201,7 @@ test('a scene saved through MCP opens in the app', async ({ page }) => {
   const file = join(folder, 'agent.kitbash');
   await call('save_scene', { path: file });
 
-  await page.goto('/');
+  await page.goto('/workbench/');
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'agent.kitbash',
     mimeType: 'application/octet-stream',
