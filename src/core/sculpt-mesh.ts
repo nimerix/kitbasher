@@ -16,7 +16,6 @@ import {
   type Raycaster,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import { sculptFaceLimits } from './sculpt-history';
 import type { SculptBrush } from './types';
 
 export type { SculptBrush } from './types';
@@ -91,8 +90,8 @@ function rememberIncidence(source: BufferGeometry, incidence: Incidence) {
 const batchMask = 511;
 
 const maxSplitsPerDab = 192;
-/** Source meshes larger than this remain brushable at their available density. */
-const maxRefinedFaceCount = 1_200_000;
+/** Strokes add detail up to this size. A larger mesh stays brushable at its own density. */
+export const sculptFaceLimit = 1_200_000;
 
 const maskName = 'sculptMask';
 
@@ -357,7 +356,6 @@ export class SculptMesh {
   private readonly source: BufferGeometry;
   private readonly initialVertices: number;
   private readonly initialFaces: number;
-  private readonly faceLimit: number;
   private vertexCount: number;
   private faceCount: number;
   private weldCount = 0;
@@ -383,10 +381,6 @@ export class SculptMesh {
     this.orientation = Math.sign(matrixWorld.determinant());
     this.initialVertices = this.vertexCount = source.getAttribute('position').count;
     this.initialFaces = this.faceCount = Math.floor((source.index?.count ?? this.vertexCount) / 3);
-    const localBudget = Math.min(65_536, Math.max(4096, Math.ceil(this.initialFaces * 0.2)));
-    this.faceLimit =
-      sculptFaceLimits.get(source) ??
-      Math.min(maxRefinedFaceCount, this.initialFaces + localBudget);
     this.geometry.name = source.name;
     this.geometry.userData = { ...source.userData };
     for (const [name, attribute] of Object.entries(source.attributes))
@@ -934,7 +928,7 @@ export class SculptMesh {
         choice = { a, b, faces };
       }
       if (!choice) continue;
-      if (this.faceCount + choice.faces.length > this.faceLimit) {
+      if (this.faceCount + choice.faces.length > sculptFaceLimit) {
         this.detailLimited = true;
         break;
       }
@@ -1444,7 +1438,6 @@ export class SculptMesh {
       geometry.boundingSphere = new Sphere(bounds.center.clone(), bounds.radius);
     }
     this.refitPicking(geometry);
-    sculptFaceLimits.set(geometry, this.faceLimit);
     if (this.faceStart.length)
       rememberIncidence(geometry, {
         weldOf:

@@ -11,7 +11,7 @@ import {
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { describe, expect, it } from 'vitest';
-import { SculptMesh, type SculptDab } from '../../src/core/sculpt-mesh';
+import { SculptMesh, sculptFaceLimit, type SculptDab } from '../../src/core/sculpt-mesh';
 
 const identity = new Matrix4();
 const dab = (point: Vector3, settings: Partial<SculptDab> = {}): SculptDab => ({
@@ -324,7 +324,7 @@ describe('sculpt mesh', () => {
     expect(draft.geometry.index!.count / 3).toBeLessThanOrEqual(1 + 2 * 192);
   });
 
-  it('keeps the original growth budget across committed strokes', () => {
+  it('keeps adding detail to a small mesh across committed strokes', () => {
     const positions: number[] = [];
     const faces: number[] = [];
     for (let i = 0; i < 60; i++) {
@@ -333,8 +333,7 @@ describe('sculpt mesh', () => {
       faces.push(i * 3, i * 3 + 1, i * 3 + 2);
     }
     let source = mesh(positions, faces);
-    let limited = false;
-    for (let i = 0; i < 60 && !limited; i++) {
+    for (let i = 0; i < 60; i++) {
       const draft = new SculptMesh(source, identity);
       draft.dab(
         dab(new Vector3(i * 100, 0, 0), {
@@ -345,11 +344,30 @@ describe('sculpt mesh', () => {
           minEdge: 0.01,
         }),
       );
-      const committed = draft.finish();
-      if (committed) source = committed;
-      limited = draft.detailLimited;
+      expect(draft.detailLimited).toBe(false);
+      source = draft.finish()!;
     }
-    expect(limited).toBe(true);
-    expect(source.index!.count / 3).toBeLessThanOrEqual(60 + 4096);
+    // Each stroke splits 192 edges of its own triangle, and every split adds a face.
+    expect(source.index!.count / 3).toBeGreaterThanOrEqual(60 + 60 * 192);
   });
+
+  it('stops adding detail at the face limit and keeps brushing', () => {
+    // A ribbon of 0.01 mm quads, two across, that is four triangles short of the limit.
+    const rows = sculptFaceLimit / 4 - 1;
+    const source = new PlaneGeometry(0.02, rows * 0.01, 2, rows);
+    const draft = new SculptMesh(source, identity);
+    const changed = draft.dab(
+      dab(new Vector3(0.002, 0.002, 0), {
+        face: 2 * (((rows - 1) / 2) * 2 + 1),
+        radius: 0.02,
+        detail: 1,
+        minEdge: 0.0001,
+      }),
+    );
+    const faces = draft.geometry.index!.count / 3;
+    expect(changed).toBe(true);
+    expect(draft.detailLimited).toBe(true);
+    expect(faces).toBeGreaterThan(sculptFaceLimit - 4);
+    expect(faces).toBeLessThanOrEqual(sculptFaceLimit);
+  }, 30_000);
 });
