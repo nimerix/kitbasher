@@ -5,8 +5,9 @@ export const startGuides: DocArticle[] = [
   {
     id: 'introduction',
     title: 'Meet Kitbasher',
+    searchTitle: 'What can you build in Kitbasher?',
     description:
-      'A browser workbench for digital kitbashing, miniature assembly and 3D scan cleanup.',
+      'Try the editable Scout miniature or import STL, OBJ, 3MF or glTF parts. Assemble a model, sculpt a join and clean a scan in your browser.',
     group: 'Start here',
     icon: 'BookOpen',
     intro:
@@ -19,6 +20,11 @@ export const startGuides: DocArticle[] = [
     sections: [
       {
         id: 'what-you-can-build',
+        reference: {
+          guide: 'importing',
+          section: 'supported-formats',
+          label: 'Check supported formats and units',
+        },
         title: 'What you can build',
         paragraphs: [
           'Use Kitbasher to assemble scanned miniatures, try alternative limbs or equipment, pose connected components, arrange multipart models, or prepare named mesh objects for Blender and a slicer. Every visible piece in the sample is actual geometry you can select and edit.',
@@ -83,7 +89,9 @@ export const startGuides: DocArticle[] = [
   {
     id: 'quick-start',
     title: 'Your first assembly',
-    description: 'Learn the editing loop with Scout, then save and export your first scene.',
+    searchTitle: 'Make your first miniature assembly with Scout',
+    description:
+      'Open the sample miniature, move a part and undo the change. Save a .kitbash scene you can edit again, then export a copy for printing.',
     group: 'Start here',
     icon: 'Rocket',
     intro:
@@ -145,6 +153,11 @@ export const startGuides: DocArticle[] = [
       },
       {
         id: 'save-and-export',
+        reference: {
+          guide: 'saving',
+          section: 'save-a-scene',
+          label: 'Save an editable copy of Scout',
+        },
         title: '5. Save the scene and make an export',
         steps: [
           'Give the assembly a useful name in the header.',
@@ -241,7 +254,9 @@ export const startGuides: DocArticle[] = [
   {
     id: 'importing',
     title: 'Import models and scans',
-    description: 'Choose formats, units, orientation, and placement before bringing in geometry.',
+    searchTitle: 'Import STL and 3MF parts at the right scale',
+    description:
+      'Check source units, orientation and one known dimension before fitting parts from different kits. See how Kitbasher reads STL, OBJ, glTF and 3MF.',
     group: 'Start here',
     icon: 'Import',
     intro:
@@ -281,6 +296,11 @@ export const startGuides: DocArticle[] = [
       },
       {
         id: 'units-and-orientation',
+        reference: {
+          guide: 'workflows',
+          section: 'miniature-from-parts',
+          label: 'Assemble a miniature from separate parts',
+        },
         title: 'Get size and orientation right',
         paragraphs: [
           'The workbench expresses distances in millimeters. You can override source units with millimeters, centimeters, meters, or inches. For example, an STL authored in inches needs Inches selected because STL does not declare its units.',
@@ -394,7 +414,9 @@ export const startGuides: DocArticle[] = [
   {
     id: 'parts',
     title: 'Manage parts and selections',
-    description: 'Select, name, duplicate, lock, hide, and reuse the components of an assembly.',
+    searchTitle: 'Organize parts in a miniature assembly',
+    description:
+      'Group related pieces, lock a torso in place and keep spare heads hidden. Copy parts between scenes or duplicate a piece to try a different pose.',
     group: 'Build & assemble',
     icon: 'Boxes',
     intro:
@@ -437,6 +459,7 @@ export const startGuides: DocArticle[] = [
       },
       {
         id: 'visibility-and-locks',
+        reference: { guide: 'joints', section: 'head-swap', label: 'Try a second head on Scout' },
         title: 'Visibility and locks have different jobs',
         image: referenceImages.partsControls,
         paragraphs: [
@@ -525,6 +548,11 @@ export const startGuides: DocArticle[] = [
       },
       {
         id: 'scanned-parts',
+        reference: {
+          guide: 'refine',
+          section: 'clean',
+          label: 'Clean a rough surface before fitting it',
+        },
         title: 'Fit imperfect scanned interfaces',
         tutorials: ['tutorial-multi-point', 'tutorial-flush'],
         paragraphs: [
@@ -538,6 +566,11 @@ export const startGuides: DocArticle[] = [
       },
       {
         id: 'variants',
+        reference: {
+          guide: 'joints',
+          section: 'head-swap',
+          label: 'Try the editable head swap and shoulder joint',
+        },
         title: 'Explore alternative poses and builds',
         paragraphs: [
           'Save separate, clearly named scene files for configurations you want to preserve. Duplicate or copy a set of components to explore an alternative, remembering that copied relationships only include selected parts.',

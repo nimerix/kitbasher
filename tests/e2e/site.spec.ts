@@ -197,6 +197,9 @@ test('the comparison and linked guides work without JavaScript on a small phone'
     await expect(page.locator('main a[download]')).toBeVisible();
     await expect(page.locator('.docs-sidebar')).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+    await page.getByRole('link', { name: 'Export just the visible parts' }).click();
+    await expect(page).toHaveURL(/guide=export#export-steps$/);
+    await expect(page.locator('#export-steps h2')).toBeInViewport();
   } finally {
     await page.close();
   }

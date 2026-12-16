@@ -37,6 +37,7 @@ export interface DocSection {
   note?: { title: string; text: string; tone?: 'tip' | 'warning' };
   image?: DocImage;
   tutorials?: string[];
+  reference?: { guide: string; section: string; label: string };
 }
 
 export interface DocArticle {
