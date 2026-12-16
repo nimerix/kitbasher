@@ -8,6 +8,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 630 } });
   await page.goto(url.href);
   await page.locator('.studio .parts').waitFor({ state: 'visible' });
+  await page.locator('.studio .parts').evaluate((img) => img.removeAttribute('srcset'));
   await page.addStyleTag({
     content: `
       header nav, .intro p, .actions, figcaption, .guides, footer { display: none; }

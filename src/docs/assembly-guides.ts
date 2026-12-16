@@ -1236,8 +1236,8 @@ export const assemblyGuides: DocArticle[] = [
         steps: [
           'Save your work before opening another scene. Download the practice scene above, choose File → Open scene in the workbench and open scout-conversion.kitbash.',
           'In Parts, hide Visor head and show Optics & head. Turn the figure around and check where the neck sits against the torso.',
-          'Select Right arm. Use Rotate to lower it around its free Z axis. The joint keeps the top of the arm at the shoulder. Save this pose as a separate .kitbash file.',
-          'Hide Optics & head, show Visor head and turn the arm back up. Rotate the visor around its free Y axis to change where Scout looks.',
+          'Select Right arm. In the inspector change Rotation Z from 119° to 0° and press Enter. The arm swings down while the shoulder joint stays connected. Save this pose as a separate .kitbash file.',
+          'Hide Optics & head, show Visor head and set the arm’s Rotation Z back to 119°. Select the visor and adjust Rotation Y to change where Scout looks.',
           'Check the pose from behind and run Interference on the parts around the join. Save the second build. For a print export choose Visible parts and check the count. All parts would include both heads.',
         ],
         note: {
