@@ -47,7 +47,11 @@ test('renders every guide deep link with working illustrations and related-guide
     await test.step(article.title, async () => {
       await page.goto(guideUrl(article.id));
       await expect(
-        page.getByRole('heading', { level: 1, name: article.title, exact: true }),
+        page.getByRole('heading', {
+          level: 1,
+          name: article.searchTitle ?? article.title,
+          exact: true,
+        }),
       ).toBeVisible();
       await expect(page).toHaveTitle(`${article.searchTitle ?? article.title} · Kitbasher Docs`);
 
@@ -69,7 +73,13 @@ test('renders every guide deep link with working illustrations and related-guide
           images.evaluateAll((elements) =>
             elements.every((element) => {
               const image = element as HTMLImageElement;
-              return image.complete && image.naturalWidth > 0 && image.alt.trim().length > 0;
+              return (
+                image.complete &&
+                image.naturalWidth > 0 &&
+                image.alt.trim().length > 0 &&
+                image.naturalWidth * Number(image.getAttribute('height')) ===
+                  image.naturalHeight * Number(image.getAttribute('width'))
+              );
             }),
           ),
         )
@@ -135,7 +145,11 @@ test('searches the full guide body with keyboard shortcuts and preserves browser
 
   await page.goBack();
   await expect(
-    page.getByRole('heading', { level: 1, name: initial.title, exact: true }),
+    page.getByRole('heading', {
+      level: 1,
+      name: initial.searchTitle ?? initial.title,
+      exact: true,
+    }),
   ).toBeVisible();
   await expect(dialog).not.toBeVisible();
 

@@ -112,7 +112,7 @@ function Figure({ figure, priority = false }: { figure: DocImage; priority?: boo
   const picture = ({ src, alt, preview640 }: Pick<DocImage, 'src' | 'alt' | 'preview640'>) => (
     <img
       src={src}
-      srcSet={preview640 ? `${preview640} 640w, ${src} ${figure.width}w` : undefined}
+      srcSet={preview640 ? `${preview640} 640w, ${src} ${figure.width ?? 1440}w` : undefined}
       sizes={preview640 ? (enlarged ? '50vw' : '(max-width: 840px) 45vw, 400px') : undefined}
       alt={alt}
       width={figure.width ?? 1440}
@@ -380,8 +380,7 @@ function Home() {
           <ChevronRight size={14} aria-hidden="true" />
         </a>
         <h1 tabIndex={-1}>
-          Digital kitbashing
-          <br />
+          Digital kitbashing <br />
           <span>guides</span>
         </h1>
         <p>
@@ -508,7 +507,7 @@ function Article({ article }: { article: DocArticle }) {
           <ChevronRight size={12} />
           <span>{article.title}</span>
         </div>
-        <h1 tabIndex={-1}>{article.title}</h1>
+        <h1 tabIndex={-1}>{article.searchTitle ?? article.title}</h1>
         <p className="article-description">{article.description}</p>
         <p className="article-intro">{article.intro}</p>
         {article.practiceScene && (
@@ -917,8 +916,11 @@ export function Docs({ initialGuide }: { initialGuide: string | null }) {
         >
           GitHub <ExternalLink size={12} />
         </a>
-        <a className="open-workbench" href="../workbench/">
-          Open workbench <ArrowUpRight />
+        <a className="open-workbench" href="../workbench/" aria-label="Open workbench">
+          <span>
+            Open<span> workbench</span>
+          </span>{' '}
+          <ArrowUpRight />
         </a>
       </header>
       <aside className="docs-sidebar">

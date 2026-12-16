@@ -2,7 +2,6 @@ import { StrictMode } from 'react';
 import { createRoot, hydrateRoot } from 'react-dom/client';
 import { guideId } from '../site/identity';
 import { Docs } from './main';
-import './styles.css';
 
 const root = document.getElementById('root')!;
 const guide = guideId(new URLSearchParams(location.search));

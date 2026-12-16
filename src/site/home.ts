@@ -1,5 +1,4 @@
 import { currentScene, databaseName, scenes } from '../core/recovery-keys';
-import './home.css';
 
 // Check for a key only. Never create a database, read model bytes, start the
 // editor or request a Drive session just to show the resume link.

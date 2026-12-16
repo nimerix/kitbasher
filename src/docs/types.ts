@@ -40,7 +40,7 @@ export interface DocSection {
 }
 
 export interface DocArticle {
-  /** More specific wording for search results when the navigation label is short. */
+  /** Task heading and search title when the navigation label is short. */
   searchTitle?: string;
   id: string;
   title: string;

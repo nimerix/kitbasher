@@ -1460,7 +1460,7 @@ body:has(dialog[open]) {
     padding-left: 9px;
   }
   .open-workbench {
-    font-size: 0;
+    font-size: 12px;
     border: 0;
     padding: 5px;
   }
@@ -1468,9 +1468,8 @@ body:has(dialog[open]) {
     width: 19px;
     height: 19px;
   }
-  .open-workbench::before {
-    content: 'Open app';
-    font-size: 10px;
+  .open-workbench > span > span {
+    display: none;
   }
   .docs-main {
     padding: 30px 20px 0;
