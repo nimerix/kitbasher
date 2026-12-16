@@ -1,0 +1,36 @@
+candidate,source,checked_utc,url,http_status,result
+Fettlebench,archive_app,2026-12-16T00:01:03Z,https://archive.org/wayback/available?url=fettlebench.app,200,No closest snapshot returned
+Fettlebench,archive_com,2026-12-16T00:01:02Z,https://archive.org/wayback/available?url=fettlebench.com,200,No closest snapshot returned
+Fettlebench,github_user,2026-12-16T00:01:00Z,https://api.github.com/users/fettlebench,404,No public record returned
+Fettlebench,npm,2026-12-16T00:01:01Z,https://registry.npmjs.org/fettlebench,404,No public record returned
+Fettlebench,pypi,2026-12-16T00:01:01Z,https://pypi.org/pypi/fettlebench/json,404,No public record returned
+BeforeGlue,archive_app,2026-12-16T00:01:07Z,https://archive.org/wayback/available?url=beforeglue.app,200,No closest snapshot returned
+BeforeGlue,archive_com,2026-12-16T00:01:07Z,https://archive.org/wayback/available?url=beforeglue.com,200,No closest snapshot returned
+BeforeGlue,github_user,2026-12-16T00:01:04Z,https://api.github.com/users/beforeglue,404,No public record returned
+BeforeGlue,npm,2026-12-16T00:01:05Z,https://registry.npmjs.org/beforeglue,404,No public record returned
+BeforeGlue,pypi,2026-12-16T00:01:06Z,https://pypi.org/pypi/beforeglue/json,404,No public record returned
+SprueFox,archive_app,2026-12-16T00:01:15Z,https://archive.org/wayback/available?url=spruefox.app,200,No closest snapshot returned
+SprueFox,archive_com,2026-12-16T00:01:14Z,https://archive.org/wayback/available?url=spruefox.com,200,No closest snapshot returned
+SprueFox,github_user,2026-12-16T00:01:12Z,https://api.github.com/users/spruefox,404,No public record returned
+SprueFox,npm,2026-12-16T00:01:13Z,https://registry.npmjs.org/spruefox,404,No public record returned
+SprueFox,pypi,2026-12-16T00:01:13Z,https://pypi.org/pypi/spruefox/json,404,No public record returned
+MeshMagpie,archive_app,2026-12-16T00:01:20Z,https://archive.org/wayback/available?url=meshmagpie.app,200,No closest snapshot returned
+MeshMagpie,archive_com,2026-12-16T00:01:19Z,https://archive.org/wayback/available?url=meshmagpie.com,200,No closest snapshot returned
+MeshMagpie,github_user,2026-12-16T00:01:17Z,https://api.github.com/users/meshmagpie,404,No public record returned
+MeshMagpie,npm,2026-12-16T00:01:18Z,https://registry.npmjs.org/meshmagpie,404,No public record returned
+MeshMagpie,pypi,2026-12-16T00:01:18Z,https://pypi.org/pypi/meshmagpie/json,404,No public record returned
+Kitbasher,archive_app,2026-12-16T00:01:28Z,https://archive.org/wayback/available?url=kitbasher.app,200,Snapshot 20261109024421 UTC
+Kitbasher,archive_com,2026-12-16T00:01:27Z,https://archive.org/wayback/available?url=kitbasher.com,200,Snapshot 20170921185044 UTC
+Kitbasher,github_user,2026-12-16T00:01:25Z,https://api.github.com/users/kitbasher,200,Identifier in use
+Kitbasher,npm,2026-12-16T00:01:26Z,https://registry.npmjs.org/kitbasher,404,No public record returned
+Kitbasher,pypi,2026-12-16T00:01:26Z,https://pypi.org/pypi/kitbasher/json,404,No public record returned
+SnugMesh,archive_app,2026-12-16T00:00:59Z,https://archive.org/wayback/available?url=snugmesh.app,200,No closest snapshot returned
+SnugMesh,archive_com,2026-12-16T00:00:58Z,https://archive.org/wayback/available?url=snugmesh.com,200,No closest snapshot returned
+SnugMesh,github_user,2026-12-16T00:00:56Z,https://api.github.com/users/snugmesh,404,No public record returned
+SnugMesh,npm,2026-12-16T00:00:56Z,https://registry.npmjs.org/snugmesh,404,No public record returned
+SnugMesh,pypi,2026-12-16T00:00:57Z,https://pypi.org/pypi/snugmesh/json,404,No public record returned
+PartLatch,archive_app,2026-12-16T00:01:24Z,https://archive.org/wayback/available?url=partlatch.app,200,No closest snapshot returned
+PartLatch,archive_com,2026-12-16T00:01:23Z,https://archive.org/wayback/available?url=partlatch.com,200,No closest snapshot returned
+PartLatch,github_user,2026-12-16T00:01:21Z,https://api.github.com/users/partlatch,404,No public record returned
+PartLatch,npm,2026-12-16T00:01:21Z,https://registry.npmjs.org/partlatch,404,No public record returned
+PartLatch,pypi,2026-12-16T00:01:22Z,https://pypi.org/pypi/partlatch/json,404,No public record returned

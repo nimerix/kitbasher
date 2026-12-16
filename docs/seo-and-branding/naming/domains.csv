@@ -1,0 +1,119 @@
+name,purpose,domain,registrable,registration_usd,renewal_usd,tier,unavailable_reason,first_check_utc,last_check_utc,checks
+Fettlebench,Shortlist,fettlebench.com,Yes,11.17,11.17,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:43Z,2
+Fettlebench,Shortlist,fettlebench.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:43Z,2
+BeforeGlue,Shortlist,beforeglue.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,3
+BeforeGlue,Shortlist,beforeglue.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,3
+SprueFox,Shortlist,spruefox.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+SprueFox,Shortlist,spruefox.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+MeshMagpie,Shortlist,meshmagpie.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+MeshMagpie,Shortlist,meshmagpie.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+Kitbasher,Current name,kitbasher.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Kitbasher,Current name,kitbasher.app,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+SnugMesh,Alternative,snugmesh.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
+SnugMesh,Alternative,snugmesh.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
+PartLatch,Alternative,partlatch.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+PartLatch,Alternative,partlatch.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+MeshWren,Alternative,meshwren.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
+MeshWren,Alternative,meshwren.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
+DryMeld,Alternative,drymeld.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
+DryMeld,Alternative,drymeld.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:43Z,2
+MeshFitter,Alternative,meshfitter.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:45Z,2
+MeshFitter,Alternative,meshfitter.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-16T00:04:45Z,2
+MeshCradle,Alternative,meshcradle.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+MeshCradle,Alternative,meshcradle.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+PartJig,Alternative,partjig.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+PartJig,Alternative,partjig.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+GhostJig,Alternative,ghostjig.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+GhostJig,Alternative,ghostjig.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:43Z,2
+GlueLater,Alternative,gluelater.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+GlueLater,Alternative,gluelater.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+Spruekin,Alternative,spruekin.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+Spruekin,Alternative,spruekin.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+Meldlet,Alternative,meldlet.com,Yes,11.17,11.17,standard,,2026-12-15T23:55:17Z,2026-12-16T00:04:45Z,2
+Meldlet,Alternative,meldlet.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-16T00:04:45Z,2
+Fettle3D,Alternative,fettle3d.com,Yes,11.17,11.17,standard,,2026-12-15T23:55:17Z,2026-12-16T00:04:45Z,2
+Fettle3D,Alternative,fettle3d.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-16T00:04:45Z,2
+SprueMint,Alternative,spruemint.com,Yes,11.17,11.17,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+SprueMint,Alternative,spruemint.app,Yes,8.20,14.20,standard,,2026-12-15T23:54:40Z,2026-12-16T00:04:45Z,2
+MeshFettle,Alternative,meshfettle.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+MeshFettle,Alternative,meshfettle.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+MeshSnug,Alternative,meshsnug.com,Yes,11.17,11.17,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+MeshSnug,Alternative,meshsnug.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+Jigkin,Alternative,jigkin.com,Yes,11.17,11.17,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Jigkin,Alternative,jigkin.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Fettlekit,Alternative,fettlekit.com,Yes,11.17,11.17,standard,,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Fettlekit,Alternative,fettlekit.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+MeshMender,Alternative,meshmender.com,Yes,11.17,11.17,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:45Z,2
+MeshMender,Alternative,meshmender.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:45Z,2
+DryFit,Alternative,dryfit.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+DryFit,Alternative,dryfit.app,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Tackfit,Alternative,tackfit.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-16T00:04:45Z,2
+Tackfit,Alternative,tackfit.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:45Z,2
+Greeble,Alternative,greeble.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Greeble,Alternative,greeble.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Pinvise,Alternative,pinvise.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Pinvise,Alternative,pinvise.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-15T23:58:08Z,1
+Karigumi,Alternative,karigumi.com,No,,,,domain_unavailable,2026-12-15T23:58:08Z,2026-12-16T00:04:45Z,2
+Karigumi,Alternative,karigumi.app,Yes,8.20,14.20,standard,,2026-12-15T23:58:08Z,2026-12-16T00:04:45Z,2
+Kitnook,Alternative,kitnook.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Kitnook,Alternative,kitnook.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Meshling,Alternative,meshling.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Meshling,Alternative,meshling.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Tesslet,Alternative,tesslet.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Tesslet,Alternative,tesslet.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Benchkin,Alternative,benchkin.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Benchkin,Alternative,benchkin.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+FormLatch,Alternative,formlatch.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+FormLatch,Alternative,formlatch.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Partnest,Alternative,partnest.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Partnest,Alternative,partnest.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Kitstitch,Alternative,kitstitch.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Kitstitch,Alternative,kitstitch.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+PartMeld,Alternative,partmeld.com,No,,,,domain_unavailable,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+PartMeld,Alternative,partmeld.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+MeshTinker,Alternative,meshtinker.com,No,,,,domain_unavailable,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+MeshTinker,Alternative,meshtinker.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+SeatMesh,Alternative,seatmesh.com,No,,,,domain_unavailable,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+SeatMesh,Alternative,seatmesh.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+Kittern,Alternative,kittern.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Kittern,Alternative,kittern.app,Yes,8.20,14.20,standard,,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Pegling,Alternative,pegling.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Pegling,Alternative,pegling.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Latchkin,Alternative,latchkin.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Latchkin,Alternative,latchkin.app,Yes,8.20,14.20,standard,,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Fitling,Alternative,fitling.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Fitling,Alternative,fitling.app,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Jigsmith,Alternative,jigsmith.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Jigsmith,Alternative,jigsmith.app,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Joinfold,Alternative,joinfold.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Joinfold,Alternative,joinfold.app,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Kitkin,Alternative,kitkin.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Kitkin,Alternative,kitkin.app,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Meshkin,Alternative,meshkin.com,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+Meshkin,Alternative,meshkin.app,No,,,,domain_unavailable,2026-12-15T23:59:05Z,2026-12-15T23:59:05Z,1
+MeshMates,Alternative,meshmates.com,No,,,,domain_unavailable,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+MeshMates,Alternative,meshmates.app,No,,,,domain_unavailable,2026-12-15T23:59:03Z,2026-12-15T23:59:03Z,1
+Notchling,Alternative,notchling.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Notchling,Alternative,notchling.app,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Partlet,Alternative,partlet.com,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+Partlet,Alternative,partlet.app,No,,,,domain_unavailable,2026-12-15T23:55:17Z,2026-12-15T23:55:17Z,1
+SnuggMesh,Spelling comparison,snuggmesh.com,Yes,11.17,11.17,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SnuggMesh,Spelling comparison,snuggmesh.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SnagMesh,Spelling comparison,snagmesh.com,Yes,11.17,11.17,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SnagMesh,Spelling comparison,snagmesh.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+Kettlebench,Spelling comparison,kettlebench.com,No,,,,domain_unavailable,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+Kettlebench,Spelling comparison,kettlebench.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+Metalbench,Spelling comparison,metalbench.com,No,,,,domain_unavailable,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+Metalbench,Spelling comparison,metalbench.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+FettleBench3D,Spelling comparison,fettlebench3d.com,Yes,11.17,11.17,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+FettleBench3D,Spelling comparison,fettlebench3d.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+BeforeTheGlue,Spelling comparison,beforetheglue.com,Yes,11.17,11.17,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+BeforeTheGlue,Spelling comparison,beforetheglue.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SpruFox,Spelling comparison,sprufox.com,Yes,11.17,11.17,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SpruFox,Spelling comparison,sprufox.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SpryFox,Spelling comparison,spryfox.com,No,,,,domain_unavailable,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+SpryFox,Spelling comparison,spryfox.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+MagpieMesh,Spelling comparison,magpiemesh.com,Yes,11.17,11.17,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+MagpieMesh,Spelling comparison,magpiemesh.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+PartMatch,Spelling comparison,partmatch.com,No,,,,domain_unavailable,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
+PartMatch,Spelling comparison,partmatch.app,Yes,8.20,14.20,standard,,2026-12-16T00:01:41Z,2026-12-16T00:01:41Z,1
