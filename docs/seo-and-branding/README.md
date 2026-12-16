@@ -2,19 +2,19 @@
 
 15 December 2026 · Public site and build `cc76e93` · English-language research
 
-[Download the illustrated report with its audit data](../../output/pdf/kitbasher-seo-and-brand-strategy.pdf) · [Second naming round](naming/second-round.md) · [First naming round](naming/README.md)
+[Revised report and audit data](../../output/pdf/kitbasher-seo-and-brand-strategy.pdf) · [Miniature naming study](naming/tabletop.md) · [Name test](naming/miniature-test.html) · [Second naming round](naming/second-round.md) · [First naming round](naming/README.md)
 
-**Keep [kitbasher.app](https://kitbasher.app/) for now. Use Kitbasher with the description “STL assembly for miniatures and scanned parts.”** Test a distinct name before investing in a larger launch. Buying another address with the same name would leave the main source of confusion intact.
+**Keep [Kitbasher](https://kitbasher.app/). Lead with “Digital kitbashing for tabletop miniatures.”** Warhammer and other tabletop hobbyists can assemble their own parts, convert a miniature and clean up a rough scan. Show all three on the same figure.
 
-The strongest reason to reconsider the name is [another 3D editing tool called Kitbasher](https://studiotakuetsu.itch.io/kitbasher). There is also a cost to moving. In a [local test](recovery-test.csv), a scene edit survived a path change. On another domain, the edit appeared only after I transferred a saved file.
+The strongest reason to reconsider is [another 3D editor called Kitbasher](https://studiotakuetsu.itch.io/kitbasher). Test **Pewter** with **pewter3d.com** in a mockup. Keep the current address while testing. In a [local browser test](recovery-test.csv), moving to a different host left an unsaved edit behind.
 
 ### The first three decisions
 
-1. **Fix discovery.** The site returns editor HTML for its [robots file](https://kitbasher.app/robots.txt) and [sitemap](https://kitbasher.app/sitemap.xml). Publish a product page and the existing manual as readable HTML. A local test preserved the content of all 48 manual pages with JavaScript disabled.
-2. **Lead with a task.** Show how to fit two parts and inspect the join. None of the 48 manual pages mentions STL or 3MF in its title or description. Eight pages already cover the most useful steps.
-3. **Protect trust.** Check why the live site sends Cloudflare performance data despite its [no-analytics commitment](https://kitbasher.app/privacy). Review related US marks before spending on the name.
+1. **Show a conversion.** Put two builds from one kit side by side. Show how the second got a new head, a different pose and a cleaned-up shoulder pad. Use an original miniature.
+2. **Make those jobs findable.** Publish the manual as readable HTML, starting with assembly, conversions and scan cleanup. A local test preserved all 48 pages with scripts off. Fix the [robots file](https://kitbasher.app/robots.txt) and [sitemap](https://kitbasher.app/sitemap.xml). Both returned editor HTML.
+3. **Protect trust.** Check why the live site sends performance data despite its [privacy commitment](https://kitbasher.app/privacy). Review related marks before spending on a name.
 
-Fable 5.2 independently favored keeping the address provisionally. I checked its key findings against live responses, public registration records and the code. The [audit methods](methods.md) explain the evidence limits. Traffic and brand equity are unknown. The name still needs legal review.
+Fable 5.2 reviewed the original strategy. Gemini 4 Neon reconsidered the names for miniature builders. The [methods](methods.md) separate observed results from proposals. Traffic and recall are unknown.
 
 ## Why the name is hard to find
 
@@ -57,12 +57,12 @@ Google says [domain keywords and general-purpose domain endings have little rank
 
 | Choice | Benefit | Cost or constraint | Decision |
 | --- | --- | --- | --- |
-| Kitbasher at kitbasher.app | Short, already live, matches the name. | The name is shared. The category is unclear. | Keep the address and add the descriptor now. |
+| Kitbasher at kitbasher.app | Short, already live, matches the name. | Other tools share the name. Scan cleanup needs a visible example. | Keep the address and add the descriptor now. |
 | Kitbasher at kitbasher.com | Could capture people who type .com from memory. | [Registered since 2018](https://rdap.verisign.com/com/v1/domain/kitbasher.com). It redirected to [HugeDomains](https://www.hugedomains.com/domain_profile.cfm?d=kitbasher.com). Price unverified. | Do not bid for SEO. Consider a redirect only if mistyped visits have demonstrable value. |
 | Kitbasher 3D | Gives a category hint. | [kitbasher3d.com is registered](https://rdap.verisign.com/com/v1/domain/kitbasher3d.com). The wording is close to KitBash3D and still fits the other editor. | Reject as a name. If already controlled, a defensive address needs no separate site. |
 | A prefix or new suffix | A prefix such as “get” keeps the name in the URL. | Still spoken as Kitbasher. A move creates new browser storage and sign-in work. | Skip. Avoid duplicate sites. |
 | A different name on the current host | Tests recognition while preserving recovery. | Brand and address diverge. | Useful for a short transition after clearance. |
-| A new name and matching host | Can resolve a persistent collision and support a broader product. | Requires clearance, launch work, redirects, project recovery and reauthorization. | Wait for a naming review or a clear test result. |
+| A new name and matching host | Could help hobbyists find the right editor again. | Requires clearance, launch work, redirects, project recovery and reauthorization. | Wait for a naming review or a clear test result. |
 
 The [current .app registration](https://pubapi.registry.google/rdap/domain/kitbasher.app) dates to 7 November 2026. The short public history makes early testing timely. It tells us little about active users, backlinks or the value of unsaved work. The [23-domain screen](domain-screen.csv) records registry responses without guessing ownership or prices.
 
@@ -70,30 +70,30 @@ The [current .app registration](https://pubapi.registry.google/rdap/domain/kitba
 
 ## Who needs Kitbasher
 
-**Start with people who have the model files and need to fit them together.** That gives both miniature builders and scan users a reason to try the workbench. The order below is a proposed editorial priority. It reflects observed questions and product fit. Actual audience size is unknown.
+**Design for people who assemble and convert Warhammer and other tabletop miniatures.** A hobbyist might start with a multipart kit, bring in a head from another set and clean up a scan of a hand-sculpted shoulder pad. These are three tasks for the same person. Each deserves a direct route from the homepage.
 
-| Audience and question | Evidence of the problem | What the page should deliver |
+| Hobby question | Evidence of the problem | What the page should deliver |
 | --- | --- | --- |
-| Miniature builders. Can I assemble separate STLs before printing? | A [2022 discussion](https://www.reddit.com/r/PrintedMinis/comments/xsujn1/groupcombining_multi_part_minis_before_printing/) and [a later question](https://www.reddit.com/r/PrintedMinis/comments/1t2iwz8/do_you_pre_join_stl_parts_in_a_program_or_just/) describe the trade-off between assembly before printing and gluing small parts later. | A worked example with separate parts, a fitted pose and an explicit choice about keeping parts separate. Include the slicer check. |
-| Digital kitbashers. Can I mix parts I already own? | [Wargames Atlantic](https://wargamesatlantic.com/blogs/news/a-guide-to-digital-kitbashing) teaches the process using pieces from multiple STL sets. | Show two imported sets with known units. Seat the parts, change the pose and retain an editable copy. |
-| Makers. Why did my STLs lose their positions? | A [PrusaSlicer discussion](https://forum.prusa3d.com/forum/prusaslicer/multiple-stls-lose-relative-positions/?language=en) describes relative placement problems. [Prusa's own instructions](https://help.prusa3d.com/article/importing-multi-material-model_121191) cover importing a multipart object. | First check whether the export already preserves placement. Show when a slicer suffices and when the geometry needs a new fit. |
-| Scan users. How do I fit uneven mesh surfaces? | [CloudCompare](https://www.cloudcompare.org/doc/wiki/index.php?title=Alignment_and_Registration) documents landmark registration. [Kitbasher](https://kitbasher.app/docs/?guide=contact-paint) also fits painted contact areas. | Distinguish fitting two meshed parts from registering raw point clouds. Show the remaining error on a known example. |
+| Can I put my STL parts together before printing? | [Miniature builders](https://www.reddit.com/r/PrintedMinis/comments/xsujn1/groupcombining_multi_part_minis_before_printing/) discuss [when to assemble](https://www.reddit.com/r/PrintedMinis/comments/1t2iwz8/do_you_pre_join_stl_parts_in_a_program_or_just/) a figure. | Start with separate parts. Seat the arms and head, check the join, then explain when to export parts separately. |
+| Can I give two models from one kit different poses? | [Warhammer Community](https://www.warhammer-community.com/en-gb/articles/Q1ElYkxY/cadian-kitbashes-part-ii-creating-loyalist-regiments/) shows head swaps and conversions. [Wargames Atlantic](https://wargamesatlantic.com/blogs/news/a-guide-to-digital-kitbashing) mixes parts from different STL sets. | Bring in a second head, rotate an arm and sculpt the join. Show [both variants](https://kitbasher.app/docs/?guide=workflows#variants) and save separate scenes. |
+| Can I smooth the scan without losing the rivets? | [Zealot Miniatures](https://zealotminiatures.com/3d-scan/) describes digitizing sculpts into STL or OBJ files. [Refine](https://kitbasher.app/docs/?guide=refine#treat-a-region) can smooth a selected patch. | Show a rough panel and the adjusted surface at the same angle. Inspect the rivets and rim against the original before applying. |
 
-### The promise to test
+### Speak the language of the hobby
 
-“Bring the parts you already have. Fit them together and check the join before you print.” This gives a miniature builder a concrete result and leaves room for rough scans. It also sets an expectation that the visitor supplies the files. The editable 15-part [Scout scene](../../README.md#assemble) gives a new visitor a way to try it without finding a model first.
+Use “digital kitbashing” for the category and “conversion” for the change a hobbyist makes to a model. Pair “conversion” with a specific action like a head swap so visitors understand it means changing a figure. Keep the brand independent of any one game.
 
-### What to leave off the homepage
+### Set expectations
 
-The first screen should answer whether someone can bring their own model, whether it leaves the device by default and what comes out. Keep headset sessions, automation and advanced sculpting in the manual. Avoid promising a catalog of parts, raw point-cloud fusion, automatic repair or a guaranteed printable solid. The [import guide](https://kitbasher.app/docs/?guide=importing) and [export limits](https://kitbasher.app/docs/?guide=export#combine-vs-union) explain the boundaries.
+The visitor supplies miniature files or a meshed scan. [Scout](../../README.md#assemble) is the editable practice scene. Explain that the app can edit a scan from another tool. Avoid promising a scanner, a built-in parts catalog or a guaranteed printable solid. The [import](https://kitbasher.app/docs/?guide=importing) and [export](https://kitbasher.app/docs/?guide=export#combine-vs-union) guides set those limits.
 
 ## The competition for each task
 
-“Browser-based,” “local” and “no account” are useful assurances. Other tools already make similar promises. **Show the full sequence from rough placement to a checked join.** The comparison below describes what each supplier publicly emphasizes. It does not establish which product performs best.
+**A browser and local processing are useful, but other miniature editors have them too.** Show what happens when a scanned piece needs cleanup before it fits a conversion. The comparison describes published features. No performance comparison was conducted.
 
 | Alternative | What it offers | How Kitbasher should answer |
 | --- | --- | --- |
-| [Chromatory Assembly](https://spiffcow.github.io/chromatory-light-studio/assembly/) | Loads multipart STLs locally, snaps pieces together and exports a merged file. The closest direct comparison. | Show a difficult join where the user picks matching landmarks or paints surfaces, checks the result and keeps parts editable. |
+| [Minibased](https://www.patreon.com/minibased/posts/minibased-is-now-170436640) | Local browser editing, posing and assembly. Its [Autokit update](https://www.patreon.com/minibased/posts/minibased-update-173448298) describes automatic assembly for compatible parts. | Show a hand-adjusted conversion using a part from another kit and a rough scan. Check the surface before and after fitting. |
+| [Chromatory Assembly](https://spiffcow.github.io/chromatory-light-studio/assembly/) | Loads multipart STLs locally, snaps pieces together and exports a merged file. | Fit an awkward join with painted regions. Keep the pieces editable while trying two poses. |
 | [Mini-Paint-Oh](https://nicholasjriley.itch.io/mini-paint-oh) | Imports users' models, snaps parts, merges and paints miniatures in a browser. | Explain that contact paint marks mating surfaces. It has a different purpose from painting colors. |
 | [TitanCraft](https://titancraft.com/about/) and [Autodesk Project Falcon](https://www.autodesk.com/blogs/media-and-entertainment/project-falcon-faq/) | Build a custom miniature or concept from reusable assets. | Lead with “Bring your own parts.” Give visitors without files the editable Scout sample. |
 | [AlignScan](https://alignscan.app/align-stl/) and [CloudCompare](https://www.cloudcompare.org/doc/wiki/index.php?title=Alignment_and_Registration) | Orient a scan to world axes or register data using corresponding points. | Specify the relationship between two parts, such as seating one face on another or fitting a socket. |
@@ -106,16 +106,15 @@ The [seven-page HTML comparison](peer-pages.csv) found an H1, ordinary links and
 
 ## Which searches to pursue
 
-The [14 task searches](search-sample.csv) returned 70 sampled sources. None pointed directly to kitbasher.app. Many results answered a related question. Use that difference to write more useful pages. These are editorial priorities. The sample cannot measure search volume or ranking difficulty.
+The [original sample](search-sample.csv) included 14 task searches. A [follow-up](naming/tabletop-searches.csv) added 12 on miniatures, including five about scans. None of the first five sources per query led directly to kitbasher.app. Several results were off topic. The priorities below reflect the intended audience and what the editor can demonstrate. Search volume is unknown.
 
-| Search intent | What appeared | How to approach it |
+| Search intent | What appeared | What to publish |
 | --- | --- | --- |
-| Assemble a multipart STL miniature | [Chromatory](https://spiffcow.github.io/chromatory-light-studio/assembly/) appeared in two searches. Other sites offered splitting or a library of assets. | **Lead.** Use “assemble” and “your own STL files.” Show the imported pieces before showing the finished miniature. |
-| Align two STLs by points | [AlignScan](https://alignscan.app/align-stl/) emphasizes orientation. [CloudCompare](https://www.cloudcompare.org/doc/wiki/index.php?title=Alignment_and_Registration) explains registration. | **Lead.** Put two separate meshes and matching landmarks in the first image. Say when to align to a plane instead. |
-| Check for interference | Results included [model revision comparison](https://open3d.app/compare-3d-models) and [Boolean tools](https://mint.gg/stl-boolean). A related gap query surfaced [print tolerances](https://www.makelab.com/design-guidelines). | **Lead.** Distinguish gaps between two objects, holes in one mesh and intentional print clearance. Explain the units and limits of the check. |
-| Fix scale or missing placement | [Units](https://3dfiles.app/guides/stl-units-and-scale/) and [format comparisons](https://3dfiles.app/guides/stl-vs-3mf/) have dedicated explainers. | **Support.** Show the size check at import and a round trip through a slicer. Answer each question in its relevant guide. |
-| Clean up a scan | [Mesh tool suites](https://www.tesselform.com/en-us/tools/mesh) and tutorials address repair and conversion. | **Support.** Focus on one difficult seam. Show what happened to edge detail and where to stop. |
-| Merge STL files or find kitbashing software | The sample mixes [one-step operations](https://mint.gg/stl-boolean), part libraries and entire editors. | **Defer broad terms.** Explain combine versus union on Export. Keep digital kitbashing in the assembly example. |
+| Assemble a multipart STL miniature | [Chromatory](https://spiffcow.github.io/chromatory-light-studio/assembly/) handles assembly. [Hobby Armory](https://www.hobbyarmory.com/) tracks collections and army lists. | **Lead with assembly.** Show separate parts and a fitted figure so visitors can see the site edits geometry. |
+| Kitbash a miniature or swap a head | [A hobbyist tutorial](https://iron-repositorium.blogspot.com/2024/11/digital-kitbashing-101-kitbash-corner.html) uses Blender. [TitanCraft](https://titancraft.com/about/) offers a library of parts. | **Lead with conversions.** Use two heads from different STL sets. Let the reader compare the silhouette before and after. |
+| Clean up a 3D scan of a miniature | Results included [scanning services](https://zealotminiatures.com/3d-scan/) and [general cleanup tutorials](https://www.digitalrealitylab.com/blog/how-to-clean-up-a-3d-scan/). | **Lead with scan cleanup.** Start with an existing mesh. Show the effect on a raised rim or rivets at the same zoom. |
+| Change the pose of an STL | [SpliceSTL](https://splicestl.com/pose-model/) describes bending a model around joints. | Show a separate arm rotating around its shoulder. Explain the difference between moving parts and changing a surface. |
+| Align and inspect a join | [AlignScan](https://alignscan.app/align-stl/) emphasizes orientation. [Fit Check](https://github.com/IIINouRIII/fit-check) covers gaps and overlap. | Link to fitting and inspection inside the conversion. Explain scale and export choices at the step where they matter. |
 
 ### How to check these choices
 
@@ -131,12 +130,12 @@ The [workbench](https://kitbasher.app/) uses an orange geometric cube and **Kitb
 
 - **Mark and spelling.** Use the [filled orange mark](../../assets/kitbasher.svg) and “Kitbasher” everywhere. Put “Docs” beside the name as a section label. Keep the product name visible on the mobile landing page. The narrow editor can retain an icon to conserve working space.
 - **Type and colors.** Reuse [Inter, graphite and orange](../design.md). Keep orange for the main action and for the part being moved. Label the moving and target parts in words as well as color.
-- **Recognizable subject.** Use Scout for the product introduction. Use the orange and teal blocks for instructions. Add one original miniature or scanned join with documented permission before relying on that subject in a campaign.
+- **Recognizable subject.** Lead with two versions of one original or authorized tabletop figure. Keep Scout as a practice scene and the blocks for close-up alignment instruction.
 - **Voice.** Use a verb, an object and a visible result. “Pick three matching points and check the gap” gives the reader something to try. Reserve terms like root mean square error for the point where the number appears.
 
 ### Align the public listings
 
-The [GitHub description](https://github.com/nimerix/kitbasher) mentions kitbashing and miniature assembly and already points to the app. The [README](../../README.md) describes local processing and scanned miniatures but leads into installation. Add **Open the workbench** and **Try an alignment lesson** above the development commands. Use the same sample image and descriptor in the repository preview, documentation header and site cards. A short “Maintained by Michael Pearce” line with a project link would match the [privacy page](https://kitbasher.app/privacy) and distinguish the publisher.
+The [GitHub description](https://github.com/nimerix/kitbasher) mentions kitbashing and miniature assembly and already points to the app. The [README](../../README.md) describes local processing and scanned miniatures but leads into installation. Add **Open the workbench** and **See a miniature conversion** above the development commands. Use the same sample image and descriptor in the repository preview, documentation header and site cards. A short “Maintained by Michael Pearce” line with a project link would match the [privacy page](https://kitbasher.app/privacy) and distinguish the publisher.
 
 ## What a first visitor should see
 
@@ -144,19 +143,19 @@ The [GitHub description](https://github.com/nimerix/kitbasher) mentions kitbashi
 
 > **Kitbasher**
 >
-> **Fit your miniature parts together before you print.**
+> **Digital kitbashing for tabletop miniatures**
 >
-> Bring your own STL or 3MF files. Align the surfaces, check for gaps and overlaps, then export to your slicer. Work locally in your browser without an account.
+> Assemble your own STL parts, swap a head or change a pose. Clean up a rough 3D scan and check the fit in your browser.
 >
-> **Open workbench** · **See how to align two parts**
+> **Open Kitbasher** · **See a miniature conversion**
 
 | Element | Recommended treatment |
 | --- | --- |
-| Search title | Kitbasher - Assemble STL parts and fit 3D scans |
-| Description | Assemble STL miniatures and fit scanned parts in your browser. Align surfaces, check gaps and overlaps, and export STL, 3MF or GLB. No account required. |
-| Visual proof | Show the same two parts before and after fitting, then the inspection overlay. Explain what the colors show. Use an original example with a known result. |
+| Search title | Kitbasher - Miniature assembly, conversions and scan cleanup |
+| Description | Assemble and pose tabletop miniatures in your browser. Swap parts between STL kits, sculpt the joins and clean up 3D scans. Work locally without an account. |
+| Visual proof | Show two versions of one figure and a close-up of the scan. Let the reader compare the raised trim before and after cleanup at the same angle. |
 | Trust line | Local editing by default. Drive and shared sessions are optional. Link to the [privacy policy](https://kitbasher.app/privacy) and [MIT-licensed source](../../LICENSE). |
-| Scan route | Place **Fit scanned parts** next to the miniature example. Link to [three-point fitting](https://kitbasher.app/docs/?guide=tutorial-multi-point) and [scan cleanup](https://kitbasher.app/docs/?guide=refine). |
+| Task links | Offer three links below the example. [Assemble a kit](https://kitbasher.app/docs/?guide=workflows), [change a pose](https://kitbasher.app/docs/?guide=joints) and [clean up a scan](https://kitbasher.app/docs/?guide=refine). |
 | Handoff | Explain when to use an editable .kitbash file, separate 3MF objects, STL triangles or named GLB meshes. [Show the export comparison](https://kitbasher.app/docs/?guide=export#choose-a-format). |
 
 ### Protect the next visit
@@ -206,56 +205,53 @@ This verifies [static readability](methods.md). Client interaction, production r
 
 ## Eight pages to improve first
 
-Rework existing pages before creating a new set of landing pages. Each reference should answer one question. Each tutorial should let someone try the operation on a provided file. Keep the in-app labels recognizable while making the search title more specific.
+Start with the existing manual. The first three pages should each answer a hobby question with one complete example. The remaining five should explain the operations that make those examples possible. The proposed titles describe the content after revision.
 
 | Current guide | Proposed search title before the brand | What earns the click |
 | --- | --- | --- |
-| [Assembly workflows](https://kitbasher.app/docs/?guide=workflows#miniature-from-parts) | Assemble a multipart STL miniature before printing | One build from separate files to slicer handoff. Include when separate printing makes sense. |
-| [Align parts](https://kitbasher.app/docs/?guide=alignment) | Align two STL files by points or faces | A choice between flat faces, visible landmarks and uneven surfaces. |
-| [Interference](https://kitbasher.app/docs/?guide=inspection) | Check gaps and overlaps between STL parts | Show a gap and an overlap on the same pair. Explain where a solid-volume result is unavailable. |
-| [Import](https://kitbasher.app/docs/?guide=importing) | Import STL and 3MF parts at the right scale | Compare units, up axis and the effect of centering on two pieces. |
-| [3+ point fit](https://kitbasher.app/docs/?guide=tutorial-multi-point) | Align two meshes with three point pairs | A practice download, labeled matching points and a reading of the remaining error. |
-| [Contact paint](https://kitbasher.app/docs/?guide=contact-paint) | Fit irregular scan surfaces with contact paint | Explain why corresponding regions help when landmarks are hard to pick. |
-| [Refine](https://kitbasher.app/docs/?guide=refine#repair-scan-seams) | Clean up 3D scan seams and rounded edges | Put the original and preview at the same zoom. Explain which steps change geometry. |
-| [Export](https://kitbasher.app/docs/?guide=export#combine-vs-union) | Combine STL meshes or use Boolean union? | Compare retaining parts, grouping triangles and creating a solid. Require a slicer check. |
+| [Assembly workflows](https://kitbasher.app/docs/?guide=workflows#miniature-from-parts) | Assemble a multipart STL miniature before printing | Show the parts, fitted figure and handoff to a slicer. |
+| [Joints](https://kitbasher.app/docs/?guide=joints) | Kitbash a miniature with a head swap and a new pose | Add a conversion with two separate heads. Put a pivot on the shoulder and try a second pose. |
+| [Refine](https://kitbasher.app/docs/?guide=refine#clean) | Clean up a 3D scan of a miniature | Show a rough shoulder pad and an adjusted one at the same zoom. Inspect nearby rivets. |
+| [Sculpt](https://kitbasher.app/docs/?guide=sculpt) | Sculpt details on a miniature STL in your browser | Mask trim before changing the shape. Show the effect of an individual stroke. |
+| [Align parts](https://kitbasher.app/docs/?guide=alignment) | Align two STL files by points or faces | Choose a method for a flat face, visible landmark or uneven surface. |
+| [Contact paint](https://kitbasher.app/docs/?guide=contact-paint) | Fit scanned miniature parts with contact paint | Mark matching patches on a scanned shoulder joint that has few clear landmarks. |
+| [Interference](https://kitbasher.app/docs/?guide=inspection) | Check gaps and overlaps between STL parts | Inspect a shoulder and collar after posing. Show the limits with open meshes. |
+| [Export](https://kitbasher.app/docs/?guide=export#combine-vs-union) | Combine STL meshes or use Boolean union? | Compare separate objects, a combined mesh and a solid. Inspect the slice. |
 
 ### Connect the pages
 
-Link the homepage to assembly, alignment and inspection. From alignment, offer one lesson per method, then return to inspection and export. Link to the editor where the reader has enough information to act. Leave shortcuts and settings focused on support.
+Link to assembly, conversion and scan cleanup directly from the homepage. Lead from each to the relevant operation and back to the example. Keep [import units](https://kitbasher.app/docs/?guide=importing) and [three-point alignment](https://kitbasher.app/docs/?guide=tutorial-multi-point) within reach when two kits differ in scale or orientation.
 
-The [48-page inventory](guide-inventory.csv) includes draft titles and descriptions for these eight pages, supporting roles for 21 others and 19 to retain. These priorities are based on demonstrated workflow fit. Search volume and conversion data could change their order.
+The [48-page inventory](guide-inventory.csv) includes proposed titles and descriptions for eight priority guides, 21 supporting pages and 19 to retain. Audience fit guided the selection. Search Console data can refine the order.
 
 ## A walkthrough worth sharing
 
-**Show how to fit two surfaces when there is no obvious point to click.** Use the existing [contact lesson](https://kitbasher.app/docs/?guide=tutorial-contact) as the first worked example. The current block exercise makes the geometry easy to read. A future miniature example should show the same operation on a real join.
+**Can one kit produce two different figures?** Use an original tabletop miniature with separate heads and arms, plus a scan of a hand-sculpted shoulder pad. The proposed demonstration brings together two techniques shown separately in the manual, [posing connected parts](https://kitbasher.app/docs/?guide=joints) and [marking a seam on a scan](https://kitbasher.app/docs/?guide=refine#repair-scan-seams).
 
-### What the reader should learn
+### From one kit to two builds
 
-1. Roughly position the moving part. On each part, paint three matching regions spread over the contact area. Show both sides of one pair before showing all three.
-2. Apply the rigid fit. Explain the remaining error in everyday language and show the result from a second angle. An apparently good fit can still hide an overlap.
-3. Run [Interference](https://kitbasher.app/docs/?guide=inspection#run-a-check), save the editable scene and choose an export. Explain how fitting, changing the shape and joining meshes differ.
+1. **Assemble.** Seat the head and arms on the torso. Inspect both shoulders and save an editable .kitbash scene. Keep it as the first version.
+2. **Convert.** Try a second head and turn one arm around a [shoulder joint](https://kitbasher.app/docs/?guide=joints). Check the pose from behind. Use [Sculpt](https://kitbasher.app/docs/?guide=sculpt#mask) to adjust a join while protecting the trim.
+3. **Clean the scan.** Smooth just the rough panel with [Refine](https://kitbasher.app/docs/?guide=refine#treat-a-region). Compare it with the original. Inspect the rivets and rim. If detail fades, narrow the region or reduce the strength.
+4. **Finish.** Fit the pad and [check for overlap](https://kitbasher.app/docs/?guide=inspection#run-a-check). Save a second scene. Show both versions side by side and confirm the export excludes unused parts.
 
-Link the [practice scene](https://kitbasher.app/docs/examples/contact.kitbash), [short MP4](https://kitbasher.app/docs/animations/contact.mp4) and [captions](https://kitbasher.app/docs/animations/contact.vtt) from the illustrated instructions. Keep the written steps available without playback. Warn readers to save their current work before opening a scene.
+### What can go live first
 
-### Where the example belongs
+Link the existing [contact lesson](https://kitbasher.app/docs/?guide=tutorial-contact), [scene](https://kitbasher.app/docs/examples/contact.kitbash), [video](https://kitbasher.app/docs/animations/contact.mp4) and [captions](https://kitbasher.app/docs/animations/contact.vtt). Label them as practice blocks. Offer [scan seam cleanup](https://kitbasher.app/docs/?guide=refine#repair-scan-seams) for a single part. Warn readers to save work before opening another scene.
 
-- **GitHub and the manual.** Link the same canonical lesson from the README and release notes. Give it a static preview showing the colored patches, then the seated parts.
-- **Maker communities.** When a question calls for this technique, explain the steps in the post itself. Disclose the project relationship, respect the community's rules and link to the example if allowed.
-- **Model creators.** Offer one creator with a multipart kit a version using authorized geometry and instructions for their specific join. Let them decide whether to link it from their assembly guide. Track resulting references manually.
-
-Start with this example before producing more videos. The project already has [15 captioned lessons and 79 step images](../documentation.md). Use questions from readers to choose the next worked example.
+For the full example, use geometry cleared for sharing. Put a still image and a direct link in the README. When a community question calls for the technique, explain it in the post, disclose the project relationship and follow the community’s linking rules.
 
 ## Search results and shared links
 
 The same guide should make sense when it appears in search, in a community link or in the manual. Put identity and preview information in the initial response. A crawler may never execute the code that currently [updates the title and description](../../src/docs/main.tsx).
 
-### Example for the alignment page
+### Example for the scan cleanup page
 
-> **Align two STL files by points or faces | Kitbasher**
+> **Clean up a 3D scan of a miniature | Kitbasher**
 >
-> Line up two STL parts in your browser. Pick matching points, seat flat faces or fit irregular surfaces, then check the remaining gap.
+> Smooth a rough shoulder pad, sharpen a soft rim and compare the scan with the original. Check nearby rivets before applying the change.
 
-Use the [existing alignment URL](https://kitbasher.app/docs/?guide=alignment) as the absolute canonical and the share URL. Put the same task in the visible heading and answer it in the opening paragraph. Google can choose different [title links](https://developers.google.com/search/docs/appearance/title-link) and [snippets](https://developers.google.com/search/docs/appearance/snippet).
+Use the [existing Refine URL](https://kitbasher.app/docs/?guide=refine) as the absolute canonical and share URL. Add the worked example before publishing the new title. Google can choose different [title links](https://developers.google.com/search/docs/appearance/title-link) and [snippets](https://developers.google.com/search/docs/appearance/snippet).
 
 | Surface | Implementation and check |
 | --- | --- |
@@ -303,32 +299,30 @@ Check the zone's Web Analytics and Observatory settings. To honor the current po
 | Question | Measurement | How to use it |
 | --- | --- | --- |
 | Can search engines read the intended URL? | Verify a [Search Console domain property via DNS](https://support.google.com/webmasters/answer/9008080?hl=en). Submit the sitemap there and in [Bing Webmaster Tools](https://blogs.bing.com/webmaster/2025/7/Keeping-Content-Discoverable-with-Sitemaps-in-AI-Powered-Search/). | Inspect the root, manual and eight priority guides. Compare live HTML, indexed status and the [Google-selected canonical](https://support.google.com/webmasters/answer/9012289?hl=en). |
-| Which tasks attract visits? | Export [impressions, clicks and click-through rate](https://support.google.com/webmasters/answer/7576553?hl=en) by page, query and device. Save a baseline and compare consecutive 28-day windows. | Separate name variants from alignment, assembly, scan cleanup and export. Compare titles at similar positions. Report counts alongside rates. |
+| Which tasks attract visits? | Export [impressions, clicks and click-through rate](https://support.google.com/webmasters/answer/7576553?hl=en) by page, query and device. Save a baseline and compare consecutive 28-day windows. | Separate name variants from assembly, conversions, scan cleanup and export. Compare titles at similar positions. Report counts alongside rates. |
 | Are these the right visitors? | Review the actual query text and voluntary reports of mistaken identity. Use observed usability tasks for first import, fit and save. | Search Console cannot reveal visits to competitors or successful edits. [Filtering omits some queries](https://support.google.com/webmasters/answer/17011165?hl=en). Keep the two evidence sources separate. |
 
 No baseline was available for organic traffic, activated users or backlinks. Keep missing figures blank. A privacy-compatible rollout can measure discovery while leaving people's projects and activity private.
 
 ## When a rename becomes worthwhile
 
-A new identity is worth **testing now**. A public switch is justified if a review identifies a material naming problem, or a distinct candidate repeatedly helps people recognize and find the right tool after the site is discoverable. A future paid product, trademark filing or app-store release would bring that decision forward.
+**Keep Kitbasher and test Pewter with hobbyists.** The [new study](naming/tabletop.md) centers on Warhammer and other tabletop miniatures. Keyway describes a fitting operation. It misses the fun of turning one kit into a squad of different figures.
 
-### A preliminary naming screen
+### Which names hold up?
 
-| Working name | Reason to test or reject | Evidence |
+| Name | Why it fits | What works against it |
 | --- | --- | --- |
-| Kitbasher with the STL descriptor | Control. Uses familiar hobby language, but still shares its spoken name. | Test the full presentation before concluding that the word itself is the problem. |
-| SprueFit | Test with miniature builders. “Sprue” signals model kits, but spelling and relevance to scan users are uncertain. | Exact-string searches returned no clear matching product. [The .app lookup](https://pubapi.registry.google/rdap/domain/spruefit.app) returned no record. |
-| MeshClasp | Second option to test if scans matter as much as miniatures. “Mesh” signals the material. “Clasp” suggests fitting. | [No .app record returned](https://pubapi.registry.google/rdap/domain/meshclasp.app). Searches also surfaced jewelry. Check whether people hear one word or two. |
-| FitCheck3D | Expresses inspection. Risks implying that fitting and editing are secondary. | An existing [STL Fit Check tool](https://github.com/IIINouRIII/fit-check) already uses similar language. Deprioritize. |
-| MeshJig or PoseBench | Both initially look plausible for a technical tool. | [Mesh-jig](https://github.com/Joe975/mesh-jig) is already used for Blender tooling and [PoseBench](https://arxiv.org/abs/2611.10347) for research. Drop both from the shortlist. |
+| Kitbasher · kitbasher.app | Hobbyists already call this [digital kitbashing](https://wargamesatlantic.com/blogs/news/a-guide-to-digital-kitbashing). Add scan cleanup to the description. | The [other editor](https://studiotakuetsu.itch.io/kitbasher) appeared in all four new name searches. The site itself appeared in none of the four. |
+| Pewter · pewter3d.com | [Reaper](https://www.reapermini.com/FAQ) casts metal miniatures in pewter. The name can cover the whole project. | It could be a line of metal figures. [Pewter](https://pewter.app/) logs device repairs and [Puter](https://puter.com/) sounds similar. Use Pewter 3D in listings. |
+| Refit · refit3d.app | Gemini 4 Neon’s new pick suggests adjusting parts for a different build. | [ReFit](https://github.com/Orbiters-cc/ReFit) fits clothing to 3D avatars. A [3D reconstruction project](https://yufu-wang.github.io/refit_humans/) also uses the name. The matching .com was unavailable. |
 
-A registry 404 cannot establish availability, renewal price or rights. For example, MeshLatch had no .app record, yet [a software service](https://www.meshlatch.com/help/meshlink/) uses that name. Check the [registry evidence](domain-screen.csv), registrar terms, history, handles and trademark advice before adoption.
+[Cloudflare](https://developers.cloudflare.com/api/registrar/registrations/methods/check/) offered pewter3d.com at $11.17 to register or renew. Both shortlisted .app alternatives, pewter3d.app and refit3d.app, were $8.20 initially and $14.20 to renew. These [quotes](naming/tabletop-domains.csv) are in US dollars before taxes and can change. No names were purchased or legally cleared.
 
-### A proposed decision test
+### Test whether hobbyists can find the editor
 
-Randomly show one version to each of 24 people, half miniature builders and half scan or mesh users. Balance both audiences across two groups. Keep the image, descriptor and task identical. Compare Kitbasher with one screened challenger. After five seconds, ask what the tool does and whose files it uses. A day later, ask for the name and web address. Have people choose the right result from a shuffled set of realistic listings that includes the other Kitbasher products.
+The [offline comparison](naming/miniature-test.html) shows the same miniature and copy with either name. The [blank pilot sheet](naming/miniature-pilot.csv) assigns 12 hobbyists per version, including six with scan cleanup experience. After five seconds ask what they could do with their files. The next day ask for the name and address, then have them pick the correct editor from shuffled listings.
 
-Advance a challenger if at least three more people out of 12 choose correctly, category understanding holds up and neither audience fares worse. Repeat with a fresh group before a move. This rule helps decide what to test next. It cannot establish statistical significance. Weak indexing alone calls for better page delivery.
+Advance Pewter if at least three more people pick correctly with no drop in understanding the three jobs. Repeat with fresh participants before moving. This is a proposed pilot rule. No one has taken the test. A material concern from trademark review would bring the decision forward.
 
 ## How to move without stranding projects
 
@@ -359,7 +353,7 @@ Start with changes that retain their value under any future name. The timetable 
 | --- | --- | --- |
 | Days 1-7. Hosting and product | Verify search properties, save a baseline, resolve the beacon, publish real robots and sitemap responses, fix missing routes. Start the naming review. | Plain GETs and clean browser profiles agree on public content. XML parses. Unknown pages and IDs return 404. No unexpected analytics requests. |
 | Days 8-21. Engineering | Generate the manual from the typed articles, preserve links, add canonical and social metadata, and test direct URLs through the cache. | All 48 destinations have unique initial titles, descriptions and headings. A no-script visit shows readable content. History, downloads and video controls work with scripts. |
-| Days 22-35. Product and design | Unify the mark. Pilot the homepage, editor route and three lead pages on assembly, alignment and inspection. Update GitHub. | A first-time visitor can describe the job and reach the example. A returning visitor can resume a saved test project. No 3D bundles load on the introduction. |
+| Days 22-35. Product and design | Unify the mark. Pilot the homepage, editor route and three lead pages on assembly, conversion and scan cleanup. Update GitHub. | A first-time visitor can describe the job and reach the example. A returning visitor can resume a saved test project. No 3D bundles load on the introduction. |
 | Days 36-60. Documentation | Improve the other five priority guides. Distribute one worked example through the README and appropriate creator channels. Run the first name test. | Each page answers a distinct question and points to a working next step. Record the chosen result, recall and reasons for confusion. |
 | Days 61-90. Product and search | Compare complete 28-day windows when available, review indexing and referring pages, repeat a promising name test, then decide on the identity. | Keep, revise or rebrand for a documented reason. If coverage or sample size is too small, report the uncertainty and avoid an irreversible move. |
 
@@ -371,7 +365,7 @@ Start with changes that retain their value under any future name. The timetable 
 
 ## Evidence and scope
 
-This review covers the app, its manual, a local build at [cc76e93](https://github.com/nimerix/kitbasher/tree/cc76e93588724e37c99f0754702ce6a37b196b79), English-language search results, competing products, domain records and selected trademark records. It assumes the aim is to attract people who will assemble their own models in the browser. No revenue model or target country was assumed.
+This review covers the app, its manual, a local build at [cc76e93](https://github.com/nimerix/kitbasher/tree/cc76e93588724e37c99f0754702ce6a37b196b79), English-language search results, competing products, domain records and selected trademark records. The revision focuses on Warhammer and tabletop hobbyists assembling and modifying miniatures, including cleaning up scans. No launch territory or revenue model was assumed.
 
 ### Research record
 
@@ -382,13 +376,12 @@ This review covers the app, its manual, a local build at [cc76e93](https://githu
 | [HTTP checks](http-checks.csv) and [render checks](render-checks.csv) | Nineteen HTTP checks plus five live pages with JavaScript on and off. Compare hashes within each client. |
 | [Peer pages](peer-pages.csv) | Initial HTML from seven comparison pages and two Kitbasher pages. |
 | [Lighthouse tests](lighthouse.csv) | Sixteen live lab runs. The PageSpeed API returned a quota error. |
-| [Domain screen](domain-screen.csv) | Twenty-three registry responses. Retail availability remains unverified. |
+| [Domain screen](domain-screen.csv) | Twenty-three registry responses from the initial audit. |
+| [Miniature study](naming/tabletop.md) | [24 follow-up searches](naming/tabletop-searches.csv), [40 registrar checks](naming/tabletop-domains.csv) and [36 software catalog queries](naming/tabletop-catalogs.csv). |
 | [Tutorial branding](tutorial-branding.csv) | Logo areas in 79 images and 15 opening video frames. |
 | [Recovery test](recovery-test.csv) | Local scene recovery across four test URLs and a file transfer. |
 | [Methods](methods.md) | Test conditions, reproduction steps and limits. |
 
 ### Independent assessment
 
-Fable 5.2 supplied an independent review of name collisions, positioning and migration costs. Its strongest case for renaming now was the cost of accumulating more projects and references under a shared name. I verified the primary US records and found an additional same-name 3D editor. I also found competing browser tools for fitting and inspection, so the recommendation rests on the combined workflow.
-
-A sparse public presence cannot establish low usage, low brand equity or the cause of limited discovery. No owner-verified Search Console data, complete backlink index, paid keyword volumes or customer interviews were available. No changes were made to the live application, domains or search properties.
+Fable 5.2 flagged the cost of accumulating projects under a shared name. Gemini 4 Neon dropped Keyway for this audience. It favored keeping Kitbasher for familiarity, Refit as a new name and Pewter for its hobby association. I would test Pewter first because Refit overlaps with other 3D tools. The attached naming study covers six further options and their limitations.
