@@ -78,8 +78,11 @@ The optional `preview640` is a smaller WebP for a 640-pixel-wide slot.
   Sharpen 30% and the other filter defaults. Keep the angle and zoom fixed.
 
 The Scout and plate images are renders of the practice geometry. The page
-never loads a scene file automatically. To recapture the 1200 × 630 sharing
-image from the public homepage, run `npm run site:capture` with Vite running.
+never loads a scene file automatically. With Vite running, use `npm run site:capture`
+to recapture the 1200 × 630 homepage and guide previews. The assembly,
+conversion and scan cleanup guides each use their own `preview` image and alt
+text. Keep the heading and comparison images visible in the captured frame.
+Other pages use the default preview in `src/site/identity.ts`.
 
 To recapture the screenshots, start the development server and run:
 

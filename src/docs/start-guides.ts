@@ -503,6 +503,10 @@ export const startGuides: DocArticle[] = [
   },
   {
     id: 'workflows',
+    preview: {
+      src: '/workflows-preview.png',
+      alt: 'The parts of the Scout miniature separated and then fitted together.',
+    },
     title: 'Assembly workflows',
     searchTitle: 'Assemble a multipart STL miniature before printing',
     description:

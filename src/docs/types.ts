@@ -43,6 +43,8 @@ export interface DocSection {
 export interface DocArticle {
   /** Task heading and search title when the navigation label is short. */
   searchTitle?: string;
+  /** Optional 1200 × 630 link preview for a worked example. */
+  preview?: Pick<Picture, 'src' | 'alt'>;
   id: string;
   title: string;
   description: string;

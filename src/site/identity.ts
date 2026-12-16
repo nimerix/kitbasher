@@ -2,8 +2,10 @@
 export const site = {
   name: 'Kitbasher',
   origin: 'https://kitbasher.app',
-  image: '/scout-preview.png',
-  imageAlt: 'Scout, the orange and ivory robot miniature, with its head and arms ready to fit.',
+  preview: {
+    src: '/scout-preview.png',
+    alt: 'Scout, the orange and ivory robot miniature, with its head and arms ready to fit.',
+  },
 };
 
 export const whatsNewId = 'whats-new';

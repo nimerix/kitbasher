@@ -1,7 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { expect, test } from '@playwright/test';
 import { parseHTML, DOMParser } from 'linkedom';
-import { articles } from '../../src/docs/content';
+import { articleById, articles } from '../../src/docs/content';
 import { guideHref, site, whatsNewId } from '../../src/site/identity';
 
 // Exercise the same public behavior against Vite, preview or the local Worker.
@@ -51,7 +51,11 @@ test('each sitemap URL serves its own complete document without running JavaScri
     expect(meta('og:url')).toBe(url);
     expect(meta('og:title')).toBe(title);
     expect(meta('og:description')).toBe(description);
-    expect(meta('og:image')).toBe(site.origin + site.image);
+    const id = new URL(url).searchParams.get('guide');
+    const preview = articleById.get(id ?? '')?.preview ?? site.preview;
+    expect(meta('og:image')).toBe(site.origin + preview.src);
+    expect(meta('og:image:alt')).toBe(preview.alt);
+    expect(meta('twitter:image:alt')).toBe(preview.alt);
     expect(meta('twitter:card')).toBe('summary_large_image');
     expect(meta('twitter:image')).toBe(meta('og:image'));
     if (path === '/' || path.includes('?guide=')) {
@@ -105,7 +109,10 @@ test('keeps malformed and private URLs out of search and preserves old links', a
   expect(editor.title).toBe(`${site.name} - Assembly workbench`);
   expect(editor.querySelector('meta[name="robots"]')?.getAttribute('content')).toContain('noindex');
   for (const [path, side, height] of [
-    [site.image, 1200, 630],
+    [site.preview.src, 1200, 630],
+    ['/workflows-preview.png', 1200, 630],
+    ['/joints-preview.png', 1200, 630],
+    ['/refine-preview.png', 1200, 630],
     ['/favicon-96.png', 96, 96],
   ] as const) {
     const image = await request.get(path);
@@ -244,6 +251,11 @@ test('history updates the canonical URL, description and preview with the guide'
   await page.goto('/docs/?guide=joints&utm_medium=manual');
   const verify = async (id: string, description: string) => {
     const url = site.origin + '/docs/' + guideHref(id);
+    const preview = articleById.get(id)?.preview ?? site.preview;
+    await expect(page.locator('meta[property="og:image"]')).toHaveAttribute(
+      'content',
+      site.origin + preview.src,
+    );
     await expect(page.locator('link[rel="canonical"]')).toHaveAttribute('href', url);
     await expect(page.locator('meta[property="og:url"]')).toHaveAttribute('content', url);
     await expect(page.locator('meta[name="description"]')).toHaveAttribute('content', description);

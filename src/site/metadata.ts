@@ -7,6 +7,7 @@ interface Page {
   path?: string;
   article?: string;
   noindex?: boolean;
+  preview?: DocArticle['preview'];
 }
 
 export const homePage: Page = {
@@ -54,6 +55,7 @@ export function docsPage(guide: string | null, article?: DocArticle): Page {
     description: article.description,
     path: '/docs/' + guideHref(guide),
     article: article.title,
+    preview: article.preview,
   };
 }
 
@@ -89,21 +91,22 @@ export function setMetadata(doc: Document, page: Page) {
   meta('description', page.description);
   if (page.noindex) meta('robots', 'noindex, follow');
   if (!canonical) return;
+  const preview = page.preview ?? site.preview;
   add('link', { rel: 'canonical', href: canonical });
   meta('og:site_name', site.name);
   meta('og:type', page.article ? 'article' : 'website');
   meta('og:url', canonical);
   meta('og:title', page.title);
   meta('og:description', page.description);
-  meta('og:image', site.origin + site.image);
+  meta('og:image', site.origin + preview.src);
   meta('og:image:width', '1200');
   meta('og:image:height', '630');
-  meta('og:image:alt', site.imageAlt);
+  meta('og:image:alt', preview.alt);
   meta('twitter:card', 'summary_large_image');
   meta('twitter:title', page.title);
   meta('twitter:description', page.description);
-  meta('twitter:image', site.origin + site.image);
-  meta('twitter:image:alt', site.imageAlt);
+  meta('twitter:image', site.origin + preview.src);
+  meta('twitter:image:alt', preview.alt);
   const schema = structuredData(page);
   if (schema)
     add('script', { type: 'application/ld+json' }).textContent = JSON.stringify(schema).replaceAll(
