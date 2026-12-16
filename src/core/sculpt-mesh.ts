@@ -61,7 +61,8 @@ interface Incidence {
   faceStart: Uint32Array<ArrayBuffer>;
   incidentFaces: Uint32Array<ArrayBuffer>;
   adjacent: Int32Array<ArrayBuffer>;
-  edits: ReadonlyMap<number, ReadonlySet<number>>;
+  /** Welds whose faces an earlier stroke split, where `adjacent` no longer applies. */
+  splitWelds: Uint8Array<ArrayBuffer>;
 }
 
 let latestIncidence:
@@ -364,7 +365,7 @@ export class SculptMesh {
   private faceStart = new Uint32Array(0);
   private incidentFaces = new Uint32Array(0);
   private adjacent = new Int32Array(0);
-  private baseEdits: ReadonlyMap<number, ReadonlySet<number>> = new Map();
+  private splitWelds = new Uint8Array(0);
   private incidentEdits = new Map<number, Set<number>>();
   private readonly editedFaces = new Set<number>();
   private readonly editedFaceBuckets = new Map<number, { bounds: Box3; faces: number[] }>();
@@ -422,7 +423,7 @@ export class SculptMesh {
       cached.position === this.source.getAttribute('position') &&
       cached.index === this.source.index
     ) {
-      const { weldOf, representative, faceStart, incidentFaces, adjacent, edits } =
+      const { weldOf, representative, faceStart, incidentFaces, adjacent, splitWelds } =
         cached.incidence;
       this.weldOf = weldOf;
       this.representative = representative;
@@ -430,7 +431,7 @@ export class SculptMesh {
       this.faceStart = faceStart;
       this.incidentFaces = incidentFaces;
       this.adjacent = adjacent;
-      this.baseEdits = edits;
+      this.splitWelds = splitWelds;
       return;
     }
     this.buildIncidence();
@@ -441,7 +442,7 @@ export class SculptMesh {
       faceStart: this.faceStart,
       incidentFaces: this.incidentFaces,
       adjacent: this.adjacent,
-      edits: this.baseEdits,
+      splitWelds: this.splitWelds,
     });
   }
 
@@ -603,7 +604,7 @@ export class SculptMesh {
   }
 
   private incidence(weld: number): Iterable<number> {
-    const edited = this.incidentEdits.get(weld) ?? this.baseEdits.get(weld);
+    const edited = this.incidentEdits.get(weld);
     if (edited) return edited;
     if (weld + 1 >= this.faceStart.length) return [];
     return this.incidentFaces.subarray(this.faceStart[weld], this.faceStart[weld + 1]);
@@ -728,8 +729,8 @@ export class SculptMesh {
         if (
           reverse === undefined ||
           reverse === -2 ||
-          this.incidentEdits.has(a) ||
-          this.baseEdits.has(a)
+          this.splitWelds[a] ||
+          this.incidentEdits.has(a)
         ) {
           const incidents = this.splittableFaces(a, b);
           if (incidents.length === 2) enqueue(incidents[0] === face ? incidents[1] : incidents[0]);
@@ -1438,24 +1439,36 @@ export class SculptMesh {
       geometry.boundingSphere = new Sphere(bounds.center.clone(), bounds.radius);
     }
     this.refitPicking(geometry);
-    if (this.faceStart.length)
+    if (this.faceStart.length) {
+      const weldOf =
+        this.weldOf.length === this.vertexCount
+          ? this.weldOf
+          : this.weldOf.slice(0, this.vertexCount);
+      let { faceStart, incidentFaces, splitWelds } = this;
+      if (this.incidentEdits.size) {
+        // Fold this stroke's splits into the compact tables, so a long session carries no
+        // per-vertex sets from one stroke to the next.
+        ({ faceStart, incidentFaces } = buildFaceIncidence(
+          weldOf,
+          this.weldCount,
+          this.geometry.index!.array.subarray(0, this.faceCount * 3),
+        ));
+        splitWelds = new Uint8Array(this.weldCount);
+        splitWelds.set(this.splitWelds);
+        for (const weld of this.incidentEdits.keys()) splitWelds[weld] = 1;
+      }
       rememberIncidence(geometry, {
-        weldOf:
-          this.weldOf.length === this.vertexCount
-            ? this.weldOf
-            : this.weldOf.slice(0, this.vertexCount),
+        weldOf,
         representative:
           this.representative.length === this.weldCount
             ? this.representative
             : this.representative.slice(0, this.weldCount),
-        faceStart: this.faceStart,
-        incidentFaces: this.incidentFaces,
+        faceStart,
+        incidentFaces,
         adjacent: this.adjacent,
-        edits: new Map([
-          ...this.baseEdits,
-          ...Array.from(this.incidentEdits, ([vertex, faces]) => [vertex, new Set(faces)] as const),
-        ]),
+        splitWelds,
       });
+    }
     return geometry;
   }
 }
