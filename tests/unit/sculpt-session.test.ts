@@ -1,6 +1,7 @@
 import { BoxGeometry } from 'three';
 import { afterEach, describe, expect, it } from 'vitest';
 import { EditConflict, SharedDocument } from '../../mcp/document';
+import { useActivity } from '../../src/core/activity';
 import type { SculptStrokeCommit } from '../../src/core/sculpt-session';
 import {
   restoreSculptAfterRefusal,
@@ -50,6 +51,8 @@ function stroke(patch: Partial<SculptStrokeCommit>): SculptStrokeCommit {
     ...patch,
   };
 }
+
+const notices = () => useActivity.getState().notifications.length;
 
 afterEach(() => {
   useSharedHistory(null);
@@ -123,6 +126,28 @@ describe('sculpt session', () => {
     expect(store().scene).toBe(scene);
     expect(store().sculpt).toBe(session);
     expect(store().toast?.message).toMatch(/pending sculpt strokes/);
+  });
+
+  it('reports the detail limit once in a sculpt session', () => {
+    const { part } = openSculpt();
+    const store = useEditor.getState;
+    const before = notices();
+    store().reportSculptDetailLimit();
+    expect(notices()).toBe(before + 1);
+    expect(store().commitSculpt(stroke({ geometry: part.geometry.clone() }))).toBe(true);
+    store().reportSculptDetailLimit();
+    expect(notices()).toBe(before + 1);
+  });
+
+  it('reports the detail limit again in a new sculpt session', () => {
+    openSculpt();
+    const store = useEditor.getState;
+    store().reportSculptDetailLimit();
+    const before = notices();
+    store().setTool('select');
+    expect(store().startSculpt()).toBe(true);
+    store().reportSculptDetailLimit();
+    expect(notices()).toBe(before + 1);
   });
 
   it('restores the appropriate weights on shared undo, redo, and refusal', () => {

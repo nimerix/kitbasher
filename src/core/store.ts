@@ -737,6 +737,8 @@ interface EditorState {
   resetSculptBrush: () => void;
   cancelSculptStroke: () => void;
   commitSculpt: (stroke: SculptStrokeCommit) => boolean;
+  /** Tells the sculptor, once per session, that strokes no longer add detail. */
+  reportSculptDetailLimit: () => void;
   changeSculptMask: (operation: 'invert' | 'clear') => void;
   startRefine: () => boolean;
   /** Ends the session without changing the part. It leaves the tool as it is. */
@@ -3601,6 +3603,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         byBrush: {},
         defaultRadius,
         mask: null,
+        detailLimitNoticed: false,
         revision: nextSculptRevision(),
         past: [],
         future: [],
@@ -3710,6 +3713,13 @@ export const useEditor = create<EditorState>((set, get) => ({
       },
     });
     return true;
+  },
+  reportSculptDetailLimit: () => {
+    const { sculpt, notify } = get();
+    // Every later stroke on a mesh at the limit would repeat this.
+    if (!sculpt || sculpt.detailLimitNoticed) return;
+    set({ sculpt: { ...sculpt, detailLimitNoticed: true } });
+    notify('Sculpt detail reached its limit. You can keep brushing at this density.', 'info');
   },
   changeSculptMask: (operation) => {
     if (afterReleasedSculpt(() => get().changeSculptMask(operation))) return;
