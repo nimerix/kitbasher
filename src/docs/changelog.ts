@@ -30,7 +30,7 @@ export const releases: Release[] = [
       },
       {
         kind: 'new',
-        text: 'Choose One STL per part in Export to download separate files together in a ZIP.',
+        text: 'In Export, space the pieces apart for printing in one 3MF or download a ZIP with one STL per part.',
         guide: 'export',
       },
     ],

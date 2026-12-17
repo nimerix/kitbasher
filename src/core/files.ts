@@ -406,6 +406,53 @@ export function exportStlArchive(parts: Part[]): Uint8Array {
   return zipSync(entries, { level: bytes > 2 ** 28 ? 0 : 1 });
 }
 
+export const printSpacing = 10;
+
+/** Place copies in rows for a multipart 3MF. Measure transformed vertices so
+ * a tilted part rests on its actual lowest point. The bed axes are X and -Z
+ * in the editor. Keep object order, scale and orientation unchanged. */
+export function arrangeForPrint(parts: Part[]) {
+  const point = new Vector3();
+  const footprints = parts.map((part, index) => {
+    const matrix = partMatrix(part).setPosition(0, 0, 0);
+    const position = part.geometry.getAttribute('position');
+    const triangles = part.geometry.index;
+    const box = new Box3();
+    // An unused vertex left in an indexed mesh must not lift the part
+    // off the bed. The 3MF writer only includes referenced vertices.
+    const count = triangles?.count ?? position.count;
+    for (let i = 0; i < count; i++) {
+      const vertex = triangles ? triangles.getX(i) : i;
+      box.expandByPoint(point.fromBufferAttribute(position, vertex).applyMatrix4(matrix));
+    }
+    return { index, box, size: box.getSize(new Vector3()) };
+  });
+  const gap = printSpacing;
+  const area = footprints.reduce((sum, { size }) => sum + (size.x + gap) * (size.z + gap), 0);
+  const width = footprints.reduce((max, { size }) => Math.max(max, size.x), Math.sqrt(area));
+  const arranged = parts.slice();
+  const dimensions = new Vector3();
+  let x = 0,
+    y = 0,
+    rowDepth = 0;
+  for (const { index, box, size } of footprints.sort((a, b) => b.size.z - a.size.z)) {
+    if (box.isEmpty()) continue;
+    if (x && x + size.x > width) {
+      x = 0;
+      y += rowDepth + gap;
+      rowDepth = 0;
+    }
+    arranged[index] = {
+      ...parts[index],
+      position: [gap + x - box.min.x, -box.min.y, -gap - y - box.max.z],
+    };
+    dimensions.max(point.set(x + size.x, y + size.z, size.y));
+    x += size.x + gap;
+    rowDepth = Math.max(rowDepth, size.z);
+  }
+  return { parts: arranged, dimensions };
+}
+
 export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
   // The shortest possible text for each element. Building past the limit takes 24 s to fail.
   const shortestText = parts.reduce(

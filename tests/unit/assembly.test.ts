@@ -1,5 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { BoxGeometry, Euler, Matrix4, PlaneGeometry, Quaternion, Vector3 } from 'three';
+import {
+  Box3,
+  BoxGeometry,
+  Euler,
+  Matrix4,
+  PlaneGeometry,
+  Quaternion,
+  SphereGeometry,
+  Vector3,
+} from 'three';
 import { strFromU8, unzipSync } from 'fflate';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import {
@@ -24,7 +33,14 @@ import {
 } from '../../src/core/constraints';
 import { parseScene } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
-import { export3mf, exportStl, exportStlArchive, importModels } from '../../src/core/files';
+import {
+  arrangeForPrint,
+  export3mf,
+  exportStl,
+  exportStlArchive,
+  importModels,
+  printSpacing,
+} from '../../src/core/files';
 import { solveAlignment } from '../../src/core/alignment';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { Mesh } from 'three';
@@ -297,6 +313,45 @@ describe('durable scene and mesh operations', () => {
     const xml = strFromU8(unzipSync(export3mf(scene, scene.parts))['3D/3dmodel.model']);
     expect(xml.match(/<vertex /g)).toHaveLength(8);
     expect(xml.match(/<triangle /g)).toHaveLength(12);
+  });
+  it('lays out tilted print copies without moving or rescaling their originals', () => {
+    const originals = Array.from({ length: 6 }, (_, i): Part => ({
+      ...part('piece-' + i),
+      position: [120, -34, 27],
+      geometry: new SphereGeometry(3 + i, 16, 12).translate(5, 3, -7),
+      quaternion: new Quaternion().setFromEuler(new Euler(0.4, 0.1 * i, 0.7)).toArray(),
+      scale: [-1, 0.9, 1.5],
+    }));
+    const { parts, dimensions } = arrangeForPrint(originals);
+    const boxes = parts.map((p, i) => {
+      expect(originals[i].position).toEqual([120, -34, 27]);
+      expect(p).toEqual({ ...originals[i], position: p.position });
+      const placed = p.geometry.clone().applyMatrix4(partMatrix(p));
+      placed.computeBoundingBox();
+      const box = placed.boundingBox!;
+      expect(box.min.y).toBeCloseTo(0, 5);
+      expect(box.min.x).toBeGreaterThanOrEqual(0);
+      expect(box.max.z).toBeLessThanOrEqual(0);
+      return box;
+    });
+    for (const [i, a] of boxes.entries())
+      for (const b of boxes.slice(i + 1))
+        expect(
+          Math.max(a.min.x - b.max.x, b.min.x - a.max.x, a.min.z - b.max.z, b.min.z - a.max.z),
+        ).toBeGreaterThanOrEqual(printSpacing - 1e-5);
+    const full = boxes
+      .reduce((result, box) => result.union(box), new Box3())
+      .getSize(new Vector3());
+    expect(dimensions.distanceTo(new Vector3(full.x, full.z, full.y))).toBeLessThan(1e-5);
+  });
+  it('ignores unreferenced points below the printed surface', () => {
+    const geometry = deserializeGeometry({
+      positions: [0, 0, 0, 5, 0, 0, 0, 4, 0, 0, 0, 3, -40, -90, -60],
+      indices: [0, 2, 1, 0, 1, 3, 0, 3, 2, 1, 2, 3],
+    });
+    const { parts, dimensions } = arrangeForPrint([{ ...part(), geometry }]);
+    expect(parts[0].position[1]).toBeCloseTo(0);
+    expect(dimensions.toArray()).toEqual([5, 3, 4]);
   });
   it('exports STL geometry with Z up at millimeter scale', () => {
     const a = { ...part(), position: [0, 50, 0] as [number, number, number] },

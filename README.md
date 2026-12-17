@@ -309,7 +309,9 @@ Select one visible, unlocked solid and choose **Cut**. On a phone, open **More t
    selects both pieces in their original positions. Select either piece to cut it again.
    Undo restores the original. A linked original stays hidden with its assembly links.
 4. Choose **Export → Print-ready geometry → Selected parts → One STL per part (ZIP)**.
-   Unzip the STLs and check each piece in your slicer.
+   Unzip the STLs and check each piece in your slicer. For one 3MF, use **Multipart
+   model → Selected parts → Space parts apart for printing**. This puts copies on
+   the bed with at least 10 mm between them and keeps the scene assembled.
 
 Cut model needs a closed, consistently oriented mesh. It checks for overlapping
 sockets and keys that would break through a surface. Check wall thickness and test the
