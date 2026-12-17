@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { BoxGeometry, Quaternion } from 'three';
+import { BoxGeometry, PlaneGeometry, Quaternion } from 'three';
 import { anchorError } from '../../src/core/constraints';
 import { partMatrix, quat, vec } from '../../src/core/geometry';
+import { applyPatch, diffScenes, mergeScenes } from '../../src/core/sync';
 import { committedScene, useEditor } from '../../src/core/store';
 import { transformSelection } from '../../src/core/transform-selection';
 import { projectSnap } from '../../src/core/snapping';
@@ -312,5 +313,52 @@ describe('sliding along a target', () => {
     const bad = serializeScene(scene());
     bad.parts[1].snaps = [];
     expect(() => parseScene(bad)).toThrow(/snap/i);
+  });
+});
+
+describe('snap connections across edits', () => {
+  it('duplicates both parts and lets the copy release independently', () => {
+    move([2.9, 0, 0]);
+    const original = joint();
+    state().selectParts(['child', 'parent']);
+    state().duplicateSelected();
+    const [copy, other] = scene().parts.slice(2);
+    const connection = scene().joints[1];
+    expect(connection).toMatchObject({ parentId: other.id, childId: copy.id, snap: original.snap });
+    expect(anchorError(scene().parts, connection)).toBeLessThan(1e-7);
+    state().setTool('snaps');
+    state().removeSnap(copy.id, connection.snap!.pointId);
+    expect(scene().joints).toEqual([original]);
+    expect(child().snaps).toHaveLength(1);
+    expect(() => parseScene(serializeScene(scene()))).not.toThrow();
+  });
+  it.each(['parent', 'child'])(
+    'drops a connection when another editor removes the %s guide',
+    (id) => {
+      const start = scene();
+      move([2.9, 0, 0]);
+      const removed = {
+        ...start,
+        parts: start.parts.map((p) => (p.id === id ? { ...p, snaps: [] } : p)),
+      };
+      const merged = mergeScenes(start, scene(), removed);
+      expect(merged.joints).toEqual([]);
+      expect(merged.parts[0].position).toEqual(child().position);
+      expect(applyPatch(removed, diffScenes(start, scene()), 'redo').scene.joints).toEqual([]);
+      expect(() => parseScene(serializeScene(merged))).not.toThrow();
+    },
+  );
+  it('does not merge face numbers onto a replacement mesh missing those triangles', () => {
+    setup({ kind: 'area', id: 'mask', faces: [2, 3] });
+    const start = { ...scene(), parts: [child(), { ...parent(), snaps: [] }] };
+    move([2.9, 0, 0]);
+    const replaced = {
+      ...start,
+      parts: [child(), { ...start.parts[1], geometry: new PlaneGeometry(1, 1) }],
+    };
+    const merged = mergeScenes(start, scene(), replaced);
+    expect(merged.parts[1].snaps).toEqual([]);
+    expect(merged.joints).toEqual([]);
+    expect(() => parseScene(serializeScene(merged))).not.toThrow();
   });
 });

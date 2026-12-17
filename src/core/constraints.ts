@@ -20,6 +20,18 @@ export function validateJoint(joints: Joint[], parentId: string, childId: string
   if (descendants.has(parentId)) throw new Error('This joint would create a circular assembly.');
 }
 
+/** Snap guide ids are scoped to their own part, including in a duplicated assembly. */
+export function validSnapReferences(joint: Joint, parent: Part, child: Part) {
+  const { snap } = joint;
+  if (!snap) return false;
+  const tip = child.snaps?.find((g) => g.id === snap.pointId);
+  return (
+    tip?.kind === 'point' &&
+    tip.point.every((v, i) => v === joint.childAnchor[i]) &&
+    (snap.guideId === null || !!parent.snaps?.some((g) => g.id === snap.guideId))
+  );
+}
+
 /** Missing flags in older in-memory documents retain the original anchored behavior. */
 export const isJointConnected = (joint: Joint) => joint.keepConnected !== false;
 
