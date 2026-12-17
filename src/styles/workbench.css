@@ -491,15 +491,6 @@
     clip-path: inset(50%);
   }
 }
-@container tools (max-width: 600px) {
-  :is(.operation-tools, .more-operations) > button.align-tool span {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-  }
-}
 @media (max-width: 1400px) {
   .toolbar {
     gap: 5px;
@@ -752,6 +743,14 @@
     white-space: nowrap;
   }
 }
+@media (min-width: 671px) and (max-width: 730px) {
+  .operation-tools {
+    gap: 2px;
+  }
+  :is(.operation-tools, .more-operations) > button {
+    min-width: 36px;
+  }
+}
 @media (max-width: 670px) {
   .operation-tools {
     overflow: visible;
@@ -806,7 +805,7 @@
     height: auto;
     clip-path: none;
   }
-  @container tools (min-width: 235px) {
+  @container tools (min-width: 265px) {
     .operation-tools > button.more-trigger span {
       position: static;
       width: auto;
