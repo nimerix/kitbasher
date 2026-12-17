@@ -1,5 +1,5 @@
 import type { BufferGeometry } from 'three';
-import { binaryGeometry, deserializeGeometry } from './geometry';
+import { binaryGeometry, deserializeGeometry, triangleCount } from './geometry';
 import { validateJoint } from './constraints';
 import { hexColor } from './appearance';
 import { sanitizeLighting } from './lighting';
@@ -390,6 +390,41 @@ export function parseSceneDocument(
         pinIds.add(pin.id);
       }
     }
+    const geometry = geometryOf(p.geometry);
+    if (p.snaps !== undefined) {
+      const invalid = () => new Error('The scene contains invalid snap guides.');
+      if (!Array.isArray(p.snaps)) throw invalid();
+      const seen = new Set<string>();
+      for (const guide of p.snaps) {
+        if (!guide || typeof guide.id !== 'string' || !guide.id || seen.has(guide.id))
+          throw invalid();
+        seen.add(guide.id);
+        if (guide.kind === 'point') {
+          if (!finiteTuple(guide.point, 3)) throw invalid();
+        } else if (guide.kind === 'line' || guide.kind === 'curve') {
+          const points = guide.points;
+          if (
+            !Array.isArray(points) ||
+            (guide.kind === 'line' ? points.length !== 2 : points.length < 3) ||
+            !points.every(
+              (point, i) =>
+                finiteTuple(point, 3) && (!i || point.some((v, k) => v !== points[i - 1][k])),
+            )
+          )
+            throw invalid();
+        } else if (guide.kind === 'area') {
+          const faces = guide.faces,
+            count = triangleCount(geometry);
+          if (
+            !Array.isArray(faces) ||
+            !faces.length ||
+            !faces.every((face) => Number.isInteger(face) && face >= 0 && face < count) ||
+            new Set(faces).size !== faces.length
+          )
+            throw invalid();
+        } else throw invalid();
+      }
+    }
     ids.add(p.id);
     const { displayColor, groupId, ...rest } = p;
     return {
@@ -398,7 +433,7 @@ export function parseSceneDocument(
       ...(typeof displayColor === 'string' && hexColor.test(displayColor) ? { displayColor } : {}),
       ...(typeof groupId === 'string' && groupIds.has(groupId) ? { groupId } : {}),
       source: typeof p.source === 'string' ? p.source : 'Scene',
-      geometry: geometryOf(p.geometry),
+      geometry,
     };
   });
   const jointIds = new Set<string>(),

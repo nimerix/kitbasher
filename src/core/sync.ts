@@ -43,6 +43,7 @@ const fieldGroups: Record<Kind, string[][]> = {
     ['geometry', 'source'],
     ['pins'],
     ['groupId'],
+    ['snaps'],
   ],
   joints: [
     ['parentId', 'childId', 'parentAnchor', 'childAnchor'],

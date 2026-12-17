@@ -1,9 +1,9 @@
 import { Box3, Matrix3, Matrix4, Triangle, Vector3 } from 'three';
-import type { MeshBVH } from 'three-mesh-bvh';
+import { nearestSurface, type IndexedSurface, type SurfaceHit } from './nearest-surface';
 import { treeOf } from './clipping';
 import { partMatrix } from './geometry';
 import { readFace } from './surfaces';
-import type { Part, SceneDocument, Vec3 } from './types';
+import type { SceneDocument, Vec3 } from './types';
 import { writtenLocalPositions, writtenNodePositions, type WarpOutput } from './warp-evaluate';
 import type { WarpDetail } from './warp-handles';
 import { isPaintedNode, type WarpModel } from './warp-model';
@@ -18,12 +18,7 @@ export const warpNeighbourRange = 5;
  */
 export const warpFacingCosine = 0.5;
 
-export interface WarpNeighbour {
-  part: Part;
-  tree: MeshBVH;
-  matrix: Matrix4;
-  inverse: Matrix4;
-}
+export type WarpNeighbour = IndexedSurface;
 
 export function warpNeighbours(
   scene: SceneDocument,
@@ -49,18 +44,9 @@ export function warpNeighbours(
   return { neighbours, indexing };
 }
 
-interface Hit {
-  owner: WarpNeighbour;
-  face: number;
-  point: Vector3;
-  normal: Vector3;
-}
-
 const local = new Vector3();
 const triangle = new Triangle();
 const normalMatrix = new Matrix3();
-const worldTriangle = new Triangle();
-const worldHit = new Vector3();
 const separation = new Vector3();
 
 const featureTolerance = 1e-5;
@@ -75,7 +61,7 @@ const edgeB = new Vector3();
 const sameVertex = (a: Vector3, b: Vector3) => a.distanceToSquared(b) <= featureToleranceSquared;
 
 /** The signed side of a shared edge or a closed vertex fan. Open boundaries have no inside. */
-function featureSide(hit: Hit, difference: Vector3, faceSide: number) {
+function featureSide(hit: SurfaceHit, difference: Vector3, faceSide: number) {
   const { owner } = hit;
   local.copy(hit.point).applyMatrix4(owner.inverse);
   readFace(owner.part.geometry, hit.face, triangle);
@@ -133,112 +119,12 @@ function featureSide(hit: Hit, difference: Vector3, faceSide: number) {
   return shared ? featureNormal.normalize().dot(difference) : 0;
 }
 
-function surfaceGap(point: Vector3, hit: Hit) {
+function surfaceGap(point: Vector3, hit: SurfaceHit) {
   separation.subVectors(point, hit.point);
   const depth = separation.dot(hit.normal);
   const distanceSquared = separation.lengthSq();
   const side = distanceSquared - depth ** 2 <= 1e-12 ? depth : featureSide(hit, separation, depth);
   return (side < -1e-7 ? -1 : 1) * Math.sqrt(distanceSquared);
-}
-
-/** Squared distance to a world AABB enclosing the affine image of a local BVH box. */
-function worldBoundsDistanceSquared(box: Box3, m: number[], px: number, py: number, pz: number) {
-  const x = (box.min.x + box.max.x) / 2,
-    hx = box.max.x - x;
-  const y = (box.min.y + box.max.y) / 2,
-    hy = box.max.y - y;
-  const z = (box.min.z + box.max.z) / 2,
-    hz = box.max.z - z;
-  const dx = Math.max(
-    0,
-    Math.abs(px - (m[0] * x + m[4] * y + m[8] * z)) -
-      (Math.abs(m[0]) * hx + Math.abs(m[4]) * hy + Math.abs(m[8]) * hz),
-  );
-  const dy = Math.max(
-    0,
-    Math.abs(py - (m[1] * x + m[5] * y + m[9] * z)) -
-      (Math.abs(m[1]) * hx + Math.abs(m[5]) * hy + Math.abs(m[9]) * hz),
-  );
-  const dz = Math.max(
-    0,
-    Math.abs(pz - (m[2] * x + m[6] * y + m[10] * z)) -
-      (Math.abs(m[2]) * hx + Math.abs(m[6]) * hy + Math.abs(m[10]) * hz),
-  );
-  return dx * dx + dy * dy + dz * dz;
-}
-
-/** Orthogonal transform axes make this exact even for a rotated, non-uniformly scaled box. */
-function scaledBoundsDistanceSquared(
-  box: Box3,
-  point: Vector3,
-  sx: number,
-  sy: number,
-  sz: number,
-) {
-  const dx = sx * Math.max(0, box.min.x - point.x, point.x - box.max.x);
-  const dy = sy * Math.max(0, box.min.y - point.y, point.y - box.max.y);
-  const dz = sz * Math.max(0, box.min.z - point.z, point.z - box.max.z);
-  return dx * dx + dy * dy + dz * dz;
-}
-
-function closestHit(point: Vector3, neighbours: WarpNeighbour[]): Hit | null {
-  const closest: { owner: WarpNeighbour | null; face: number } = { owner: null, face: 0 };
-  let bestSquared = warpNeighbourRange ** 2;
-  const nearest = new Vector3();
-  for (const n of neighbours) {
-    const [sx, sy, sz] = n.part.scale.map(Math.abs);
-    const [qx, qy, qz, qw] = n.part.quaternion;
-    const unit = Math.abs(qx * qx + qy * qy + qz * qz + qw * qw - 1) < 1e-15;
-    if (unit) local.copy(point).applyMatrix4(n.inverse);
-    if (sx === sy && sx === sz && unit) {
-      const hit = n.tree.closestPointToPoint(
-        local,
-        undefined,
-        0,
-        (Math.sqrt(bestSquared) + 1e-12) / sx,
-      );
-      if (!hit) continue;
-      const world = hit.point.applyMatrix4(n.matrix);
-      const distanceSquared = world.distanceToSquared(point);
-      if (distanceSquared > bestSquared) continue;
-      bestSquared = distanceSquared;
-      closest.owner = n;
-      closest.face = hit.faceIndex;
-      nearest.copy(world);
-      continue;
-    }
-    // For orthogonal axes, use distances along the scaled axes. For a more general affine
-    // transform, bound with the enclosing world AABB and test exact triangle distances.
-    const m = n.matrix.elements;
-    const px = point.x - m[12],
-      py = point.y - m[13],
-      pz = point.z - m[14];
-    n.tree.shapecast({
-      boundsTraverseOrder: unit
-        ? (box) => scaledBoundsDistanceSquared(box, local, sx, sy, sz)
-        : (box) => worldBoundsDistanceSquared(box, m, px, py, pz),
-      intersectsBounds: (_box, _leaf, score) => score! <= bestSquared + 1e-10,
-      intersectsTriangle: (tri, index) => {
-        worldTriangle.a.copy(tri.a).applyMatrix4(n.matrix);
-        worldTriangle.b.copy(tri.b).applyMatrix4(n.matrix);
-        worldTriangle.c.copy(tri.c).applyMatrix4(n.matrix);
-        worldTriangle.closestPointToPoint(point, worldHit);
-        const distanceSquared = worldHit.distanceToSquared(point);
-        if (distanceSquared <= bestSquared) {
-          bestSquared = distanceSquared;
-          closest.owner = n;
-          closest.face = index;
-          nearest.copy(worldHit);
-        }
-        return distanceSquared === 0;
-      },
-    });
-  }
-  const { owner, face } = closest;
-  if (!owner) return null;
-  const normal = readFace(owner.part.geometry, face, triangle).getNormal(new Vector3());
-  normal.applyMatrix3(normalMatrix.getNormalMatrix(owner.matrix)).normalize();
-  return { owner, face, point: nearest, normal };
 }
 
 /** Closest neighbour surface point within range, pushed `overlap` inside along its outward normal. */
@@ -247,7 +133,7 @@ export function snapToNeighbour(
   neighbours: WarpNeighbour[],
   overlap: number,
 ): Vector3 | null {
-  const hit = closestHit(point, neighbours);
+  const hit = nearestSurface(point, neighbours, warpNeighbourRange);
   return hit ? hit.point.addScaledVector(hit.normal, -overlap) : null;
 }
 
@@ -343,7 +229,7 @@ export function closeGapTargets(
     // A feather band carries the bend to the outer border, so only painted nodes are pulled.
     if (grid.fixed[n] || !isPaintedNode(model, n)) continue;
     point.fromArray(positions, n * 3);
-    const hit = closestHit(point, neighbours);
+    const hit = nearestSurface(point, neighbours, warpNeighbourRange);
     if (!hit) continue;
     const facing =
       normals[n * 3] * hit.normal.x +
@@ -421,7 +307,7 @@ export function* seamMeasurement(
     if (region.role[v] === WarpRole.Outside || first[v] < 0 || (blend && blend[v] !== 1)) continue;
     yield;
     point.fromArray(out.positions, first[v] * 3).applyMatrix4(m);
-    const hit = closestHit(point, neighbours);
+    const hit = nearestSurface(point, neighbours, warpNeighbourRange);
     if (!hit) continue;
     // Surface beside the seam, such as a side face running up to the wall, is not part of it.
     normal
