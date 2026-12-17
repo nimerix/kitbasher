@@ -91,6 +91,7 @@ const order = [
   'alignment-tutorials',
   'contact-paint',
   'warp',
+  'cut-model',
   'sculpt',
   'refine',
   'flush-fit',

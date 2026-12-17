@@ -108,6 +108,16 @@ try {
   );
   await capture('import');
   await reset();
+  await page.getByRole('button', { name: 'Cut model', exact: true }).click();
+  const cut = page.getByRole('dialog', { name: 'Cut model' });
+  await cut.getByRole('button', { name: 'Set plane' }).click();
+  await cut.getByRole('button', { name: 'Add key' }).click();
+  await capture('cut-keys');
+  await cut.getByRole('button', { name: 'Preview cut' }).click();
+  await cut.getByRole('button', { name: 'Apply cut' }).waitFor();
+  await capture('cut-review');
+  await cut.getByRole('button', { name: 'Cancel' }).click();
+  await reset();
   await page.getByRole('button', { name: 'Export', exact: true }).click();
   await capture('export');
   await reset();
