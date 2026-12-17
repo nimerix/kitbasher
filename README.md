@@ -88,7 +88,7 @@ for an empty workbench or to reload the sample.
    in the viewport selects its whole group. Move, rotate, and scale using gizmos or numeric fields. The
    inspector’s **Move** and **Rotate** controls also offer X/Y/Z −/+ buttons for
    precise adjustments, including whole selections. Enter a **Step** in millimeters
-   or degrees; **Snap dragging** uses that same increment for the handles. The
+   or degrees. Turn on **Steps** to use the same increment for the handles. The
    toolbar shows distance for Move, angle for Rotate, and 10% for Scale.
    World/Local applies to handles and step buttons; absolute numeric fields show
    their coordinate system separately. Connected joints use their joint axes,
@@ -106,6 +106,14 @@ for an empty workbench or to reload the sample.
    retain their own rotation anchors. Numeric rotation and scale use the same
    pivot. Imports rebase each mesh around its center while preserving the original
    world placement.
+
+   In **Snap guides**, place a **Point** on the moving part. Mark a point, line,
+   curve or painted area on another part, or enable **Snap to surface**. With
+   **Model snapping** on, select the moving part and use **Move** to bring its
+   point within the capture distance (1 mm by default). Drag to pivot around a
+   point or slide along the other targets. Alt-drag to pull free, or choose
+   **Release snap** to disconnect in place. Try the
+   [Scout shoulder practice scene](public/docs/examples/snap-guides.kitbash).
 
    Use the **Camera** controls in the viewport for **Orbit (O)** and **Pan (H)**.
    In either mode, left-drag anywhere or use the directional buttons; **Esc**

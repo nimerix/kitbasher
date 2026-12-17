@@ -37,6 +37,22 @@ finite number from 0 to 100. IDs are unique within each part. Hard targets remai
 fixed during movement; soft targets provide weighted resistance. Pins are optional
 editor metadata, independent of mesh buffers, supported by all three scene readers.
 
+A part’s optional `snaps` array holds guides with a unique `id` within that part.
+Coordinates are finite XYZ triples in mesh-local space. Each `kind` has one payload.
+
+| Kind    | Field    | Contents                                                |
+| ------- | -------- | ------------------------------------------------------- |
+| `point` | `point`  | One XYZ triple                                          |
+| `line`  | `points` | Two endpoints                                           |
+| `curve` | `points` | At least three ordered picks for the interpolated curve |
+| `area`  | `faces`  | Nonempty array of unique, zero-based triangle indices   |
+
+A snap connection is a joint with an extra `snap` field. Its `pointId` identifies
+the child’s point at `childAnchor`. Its `guideId` identifies the parent’s target
+or is `null` for the whole mesh. The joint stores the current contact as
+`parentAnchor`, which changes when the child slides along a target. Capture
+distance and snapping switches belong to the workbench view.
+
 ```jsonc
 {
   "format": "kitbasher",

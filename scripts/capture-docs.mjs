@@ -4,6 +4,7 @@
 import { chromium } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
+import { prepareSnapCapture } from './docs-snaps.mjs';
 import { preparePinCapture } from './docs-pins.mjs';
 
 const baseURL = process.env.DOCS_CAPTURE_URL ?? 'http://127.0.0.1:5173';
@@ -143,6 +144,20 @@ try {
   await page.mouse.click(642, 420);
   await page.mouse.click(737, 420);
   await capture('measurement');
+  await reset();
+  const shoulder = await page.evaluate(prepareSnapCapture);
+  await writeFile(
+    new URL('../public/docs/examples/snap-guides.kitbash', import.meta.url),
+    new Uint8Array(shoulder),
+  );
+  await capture('snap-guides');
+  await page.locator('.part-select[title="Right shoulder"]').click();
+  await page.keyboard.press('g');
+  const x = page.getByRole('spinbutton', { name: 'Position X', exact: true });
+  await x.fill('22');
+  await x.press('Enter');
+  await page.getByRole('button', { name: 'Release snap', exact: true }).waitFor();
+  await capture('snapped-shoulder');
   await page.setViewportSize({ width: 1440, height: 1000 });
   for (const kind of ['hard', 'soft']) {
     await page.evaluate(preparePinCapture, kind);

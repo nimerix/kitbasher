@@ -10,7 +10,7 @@ The typed content lives in `src/docs/`:
 
 - `start-guides.ts`: first assembly, interface, imports, navigation, parts,
   workflows, and inspection.
-- `assembly-guides.ts`: transforms, alignment, contact paint, Warp, Cut model, Sculpt, Refine, flush seams,
+- `assembly-guides.ts`: transforms, snap guides, alignment, contact paint, Warp, Cut model, Sculpt, Refine, flush seams,
   anchors, pins, joints, planes, No clip, and measurement.
 - `workspace-guides.ts`: saving, Drive, exports, appearance, preferences,
   performance, headset sessions, automation, and troubleshooting.
@@ -69,6 +69,10 @@ The optional `preview640` is a smaller WebP for a 640-pixel-wide slot.
 
 ### Miniature practice scenes
 
+- `snap-guides.kitbash` uses Scout’s right shoulder and two targets on the torso.
+  The documentation capture script builds it with `scripts/docs-snaps.mjs`.
+  Moving the shoulder to X 22 seats the point at X 21.5 mm. Release it, move
+  out to X 34, set Y to 71 and approach again to slide along the line.
 - `scout-conversion.kitbash` uses the original Scout geometry with a second head
   and a right shoulder hinge. The original head is hidden. Set the arm’s Rotation Z
   to 0° and switch heads to compare the first build with the 119° pose.

@@ -20,6 +20,22 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-17',
+    title: 'Snap parts together',
+    changes: [
+      {
+        kind: 'new',
+        text: 'Use Snap guides to place points on two parts. Move one close to the other and keep dragging to pivot. Alt-drag to pull them apart.',
+        guide: 'snap-guides',
+      },
+      {
+        kind: 'new',
+        text: 'Guide a point along a line or curve, paint where it can slide, or turn on Snap to surface to use an unmarked mesh.',
+        guide: 'snap-guides',
+      },
+    ],
+  },
+  {
     date: '2026-12-16',
     title: 'Cut models with alignment keys',
     changes: [
