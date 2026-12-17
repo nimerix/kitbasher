@@ -13,6 +13,7 @@ export type Tool =
   | 'align'
   | 'joint'
   | 'measure'
+  | 'snaps'
   | 'pins'
   | 'anchors'
   | 'warp'

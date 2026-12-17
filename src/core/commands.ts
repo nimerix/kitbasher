@@ -76,6 +76,7 @@ const holdingSession = (state: EditorState) =>
  * Scene undo would leave the tool and end the session, so it waits until the session holds no work.
  */
 export function undoTarget(state: EditorState) {
+  if (state.tool === 'snaps' && state.snapDraft) return 'snapPick';
   if (state.tool === 'warp' && state.warp) {
     if (state.paintHistory.length) return 'stroke';
     if (state.warp.undo.length) return 'warp';
@@ -100,7 +101,7 @@ const redoingRefine = (state: EditorState) =>
   state.tool === 'refine' && !!state.refine?.redo.length;
 
 export const redoAvailable = (state: EditorState) =>
-  redoingRefine(state) || (canRedo(state) && !holdingSession(state));
+  redoingRefine(state) || (canRedo(state) && !holdingSession(state) && !state.snapDraft);
 
 /** Chooses a transform tool, or while warping, the gizmo that moves control points. */
 export function chooseTransformTool(tool: WarpGizmo) {
@@ -153,7 +154,8 @@ export function editorCommands(context: CommandContext = {}) {
       'Undo',
       () => {
         const target = undoTarget(state);
-        if (target === 'stroke') state.undoPaintStroke();
+        if (target === 'snapPick') state.undoSnapPick();
+        else if (target === 'stroke') state.undoPaintStroke();
         else if (target === 'warp') void state.undoWarpEdit();
         else if (target === 'refine') state.undoRefine();
         else if (target === 'scene') state.undo();

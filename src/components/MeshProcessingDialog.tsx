@@ -222,7 +222,8 @@ export function MeshProcessingDialog() {
         </p>
         {linked ? (
           <p className="export-note">
-            Parts with pins, anchors, joints or constraints are processed as independent copies.
+            Parts with pins, snap guides, anchors, joints or constraints are processed as
+            independent copies.
           </p>
         ) : null}
       </fieldset>

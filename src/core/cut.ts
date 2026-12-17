@@ -102,6 +102,7 @@ export function keyOutline(keys: Pick<CutKeys, 'profile' | 'diameter'>, gap = 0)
 export function hasAssemblyLinks(scene: SceneDocument, part: Part) {
   return !!(
     part.pins?.length ||
+    part.snaps?.length ||
     part.anchors?.length ||
     scene.joints.some((j) => j.childId === part.id || j.parentId === part.id) ||
     scene.constraints?.some((c) => c.sourceId === part.id || c.targetId === part.id)
