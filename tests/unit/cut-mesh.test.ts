@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { strFromU8, unzipSync } from 'fflate';
 import {
   BoxGeometry,
   BufferAttribute,
@@ -23,10 +24,11 @@ import {
   type CutPoint,
 } from '../../src/core/cut';
 import { CutMesh } from '../../src/core/cut-mesh';
-import { exportStl } from '../../src/core/files';
+import { export3mf, exportStl } from '../../src/core/files';
 import { binaryGeometry, partMatrix } from '../../src/core/geometry';
 import { solidVolume } from '../../src/core/inspection';
 import { assertClosed } from '../../src/core/merge';
+import { hasClosedEdges } from '../../src/core/mesh-topology';
 import { createSample } from '../../src/core/sample';
 import type { Part } from '../../src/core/types';
 
@@ -329,6 +331,34 @@ describe('model cutting', () => {
     const next = prepare(part(a), { ...defaultPlane, axis: 'X', offset: 5 });
     const [b, c] = next.preview({ ...keys, depth: 1, centers: [[0, -2]] });
     for (const geometry of [b, c]) assertClosed(part(geometry));
+  });
+
+  it('shares the cut rim and socket vertices within each printable 3MF object', () => {
+    const parts = prepare(part())
+      .preview(keys)
+      .map((g, i) => ({ ...part(g), id: String(i) }));
+    const zip = export3mf({ name: 'Keyed body', parts, joints: [] }, parts);
+    const xml = strFromU8(unzipSync(zip)['3D/3dmodel.model']);
+    const objects = [...xml.matchAll(/<mesh>(.*?)<\/mesh>/g)];
+    expect(objects).toHaveLength(2);
+    for (const [i, [, mesh]] of objects.entries()) {
+      const positions = [...mesh.matchAll(/<vertex x="(.*?)" y="(.*?)" z="(.*?)"\/>/g)].map((m) =>
+        m.slice(1).map(Number),
+      );
+      const indices = [...mesh.matchAll(/<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"\/>/g)].flatMap(
+        (m) => m.slice(1).map(Number),
+      );
+      expect(hasClosedEdges(indices, positions.length)).toBe(true);
+      const source = parts[i].geometry;
+      expect(indices).toHaveLength(source.index!.count);
+      for (const [j, index] of indices.entries()) {
+        const point = new Vector3().fromBufferAttribute(
+          source.attributes.position,
+          source.index!.getX(j),
+        );
+        expect(positions[index]).toEqual(point.toArray().map((n) => n || 0));
+      }
+    }
   });
 
   it('rejects open inputs, missed cuts, tangent planes and gaps between solids', () => {
