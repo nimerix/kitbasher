@@ -48,7 +48,7 @@ export const assemblyGuides: DocArticle[] = [
         steps: [
           'Choose Move or Rotate and set Step in the inspector, in millimeters or degrees.',
           'Click the X, Y, or Z −/+ buttons to adjust the whole selection by that amount.',
-          'Enable Snap dragging when handle movement should use the same increment.',
+          'Switch Steps on to use the same increment when dragging handles.',
           'Use the absolute position, rotation, and scale fields when a specific final value is required. Read their coordinate-system label before entering values.',
         ],
         paragraphs: [
@@ -101,7 +101,116 @@ export const assemblyGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['tutorial-precision', 'alignment', 'pins', 'anchors', 'joints', 'no-clip'],
+    related: [
+      'tutorial-precision',
+      'snap-guides',
+      'alignment',
+      'pins',
+      'anchors',
+      'joints',
+      'no-clip',
+    ],
+  },
+  {
+    id: 'snap-guides',
+    title: 'Snap guides',
+    searchTitle: 'Snap a part to a point, line, curve or surface',
+    description:
+      'Place a pivot on a model or paint where another part can slide. Move a snap point into place, adjust the pose and pull the parts apart again.',
+    group: 'Build & assemble',
+    icon: 'crosshair',
+    intro:
+      'A snap starts with a point on the part you move. Bring it close to a target on another part. A green ring marks the connection. Keep dragging to pivot at a point or slide along a path or surface.',
+    practiceScene: './examples/snap-guides.kitbash',
+    image: {
+      src: './images/snap-guides.webp',
+      alt: 'Scout’s shoulder has a mint point opposite an orange point and a short vertical line on the selected torso.',
+      caption:
+        'The torso has two targets. The upper point lets the shoulder pivot. The line below it lets the shoulder slide.',
+    },
+    sections: [
+      {
+        id: 'place-guides',
+        title: 'Set up a connection',
+        steps: [
+          'Choose Snap guides in the toolbar. On a phone, open More tools first.',
+          'Choose Point and click the moving part where it should touch the other part. Orbit to reach the inside face if needed.',
+          'Mark a target on another part, or turn on Snap to surface to use an unmarked mesh.',
+          'Check that Model snapping is on. Capture distance starts at 1 mm and measures the gap in the scene.',
+          'Select just the moving part in Parts. Press G for Move and drag the point toward the target with the handles. You can also use the move handles in Transform or press Shift+G for free movement.',
+        ],
+        note: {
+          title: 'Which part is moving?',
+          text: 'The selected part’s guides are orange. Other guides are mint. A locked part can receive a snap, but you need to unlock it to edit its guides.',
+        },
+      },
+      {
+        id: 'snap-targets',
+        title: 'Choose what the point can do',
+        table: {
+          headers: ['Target', 'How to place it', 'Movement after contact'],
+          rows: [
+            ['Point', 'Click a spot on the target.', 'Drag to rotate around that spot.'],
+            [
+              'Line',
+              'Pick two ends on the same part.',
+              'Slide along the straight segment up to either end.',
+            ],
+            [
+              'Curve',
+              'Pick at least three spots on the same part. Press Enter or choose Finish curve.',
+              'Follow the smooth path through the picks.',
+            ],
+            [
+              'Paint area',
+              'Drag over the faces you want to use. Set Brush radius or use the bracket keys. Hold Alt to erase.',
+              'Slide over the painted triangles. On a coarse mesh, a single face can cover a large area.',
+            ],
+            [
+              'Snap to surface',
+              'Turn on the switch in Snap guides. Only the moving part needs a point.',
+              'Slide on another visible part’s mesh.',
+            ],
+          ],
+        },
+        paragraphs: [
+          'Within reach, a marked point takes priority over paths and paint. A whole surface comes last. Turn off Snap to surface if only marked areas should catch the point.',
+          'Use Rotate to turn around the current contact on a line, curve or surface. Moving the target carries the attached part with it.',
+        ],
+      },
+      {
+        id: 'scout-shoulder',
+        title: 'Try the Scout shoulder',
+        steps: [
+          'Open the practice scene and press 1 for the front view. Select Right shoulder and press G. Leave No clip on and set the capture distance to 1 mm.',
+          'Drag left toward the upper point, or enter 22 for Position X. The shoulder seats at X 21.5 mm. Set Rotation X to 15° to see the shoulder pivot, then return it to 0°.',
+          'Choose Release snap. Set Position X to 34, then Y to 71, then X to 22. This time the point catches the vertical line.',
+          'Move up or set Position Y to 80. The shoulder stops at the top of the line at Y 74 mm.',
+        ],
+        image: {
+          src: './images/snapped-shoulder.webp',
+          alt: 'A green ring joins Scout’s right shoulder to the torso. The inspector identifies the point and shows Release snap.',
+          caption:
+            'The shoulder is connected at X 21.5 mm. The green ring stays on the torso as the shoulder turns.',
+        },
+      },
+      {
+        id: 'release-snap',
+        title: 'Release or edit a snap',
+        bullets: [
+          'Hold Alt and drag with Move to pull the part away. The rest of that drag stays free. Release snap in the inspector disconnects the part in place.',
+          'Turning off Model snapping lets the next Move detach the part. The toolbar’s Snap setting controls fixed step increments separately.',
+          'Use Undo pick or Escape while drawing to remove the last pick or cancel the whole draft. A finished guide or paint stroke takes one undo step.',
+          'In Snap guides, choose a part under Part guides. Select a guide to highlight it. Removing it releases connections that use it.',
+          'Save the .kitbash scene to keep guides and connections. They do not change the printable mesh.',
+        ],
+        note: {
+          title: 'If the part stops short',
+          text: 'Check the capture distance, depth and No clip. A hard pin or plane constraint can block contact. A part can have only one parent joint, so release that connection before choosing another target.',
+        },
+      },
+    ],
+    related: ['transforms', 'joints', 'pins', 'no-clip'],
   },
   {
     id: 'alignment',

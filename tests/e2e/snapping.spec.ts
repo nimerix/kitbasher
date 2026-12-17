@@ -327,3 +327,36 @@ test('a single fast pointer move through a point snaps before the next event piv
   expect(turned.gap).toBeLessThan(1e-6);
   expect(turned.past).toBe(1);
 });
+
+test('the Scout practice shoulder can pivot, release and slide with No clip on', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.removeItem('kitbasher.avoid-clipping'));
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await page
+    .getByLabel('Open Kitbasher scene')
+    .setInputFiles('public/docs/examples/snap-guides.kitbash');
+  await page.getByRole('button', { name: 'Open scene', exact: true }).click();
+  await page.locator('.part-select[title="Right shoulder"]').click();
+  await page.keyboard.press('g');
+  await expect(page.locator('.clip-toggle')).toHaveAttribute('aria-pressed', 'true');
+  await enter(page, 'Position X', 22);
+  const seated = await snapshot(page);
+  expect(seated.arm).toEqual([21.5, 82, 0]);
+  expect(seated.joints.at(-1).snap.guideId).toBe('socket');
+  await enter(page, 'Rotation X', 15);
+  expect((await snapshot(page)).rotation).not.toEqual(seated.rotation);
+  await enter(page, 'Rotation X', 0);
+  await page.getByRole('button', { name: 'Release snap' }).click();
+  await enter(page, 'Position X', 34);
+  await enter(page, 'Position Y', 71);
+  await enter(page, 'Position X', 22);
+  const rail = await snapshot(page);
+  expect(rail.joints.at(-1).snap.guideId).toBe('rail');
+  expect(rail.arm).toEqual([21.5, 71, 0]);
+  await enter(page, 'Position Y', 80);
+  const end = await snapshot(page);
+  expect(end.arm).toEqual([21.5, 74, 0]);
+  expect(end.body).toEqual(seated.body);
+});

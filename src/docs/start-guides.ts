@@ -216,6 +216,7 @@ export const startGuides: DocArticle[] = [
         image: referenceImages.toolbar,
         paragraphs: [
           'Select, Move, Rotate, Scale, Transform, and Pick pivot point sit along the left side of the viewport. On phones, they move to a row above the viewport. Choose an operation such as Align, Joint, or Sculpt in the top toolbar. The inspector shows its controls.',
+          'Use Snap guides to connect parts at a point or let a point slide along a line, curve or surface. Model snapping controls these connections.',
           'Look for Snap, No clip, and World or Local axes at the right of the toolbar. On smaller screens, open Transform settings to reach them. The snap amount follows the active transform: a distance for Move, an angle for Rotate, and the scale increment for Scale. A highlighted tool does not mean that an operation has already been applied; alignment and joint creation still need their picks and confirmation.',
         ],
       },
