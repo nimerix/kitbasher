@@ -2,7 +2,7 @@ import { useLayoutEffect, useState } from 'react';
 import { Canvas, useThree, type ThreeEvent } from '@react-three/fiber';
 import { Edges, Line } from '@react-three/drei';
 import { Focus, Minus, Plus } from 'lucide-react';
-import { DoubleSide, Plane, Vector3 } from 'three';
+import { DoubleSide, Plane, Vector3, type Box3 } from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { keyOutline, type CutKeys, type cutFrame } from '../core/cut';
 import type { CutPieces } from '../core/cut-job';
@@ -14,11 +14,13 @@ export type CutView = 'both' | 'A' | 'B';
 
 function Camera({
   size,
+  bounds,
   view,
   frame,
   controls,
 }: {
   size: number;
+  bounds?: Box3;
   view: CutView | 'plane';
   frame: Frame;
   controls: { reset: number; zoom: number };
@@ -34,6 +36,11 @@ function Camera({
   const rotation = view === 'plane' ? null : frame.rotation;
   useLayoutEffect(() => {
     const eye = new Vector3(0.65, 0.55, 1);
+    // A detached hand or foot can sit far from the center of the original
+    // model. Frame the actual piece when inspecting it on its own.
+    const target = bounds
+      ? bounds.getCenter(new Vector3()).applyMatrix4(frame.centered)
+      : new Vector3();
     camera.up.set(0, 1, 0);
     if (rotation) {
       if (view === 'both') {
@@ -43,13 +50,15 @@ function Camera({
       eye.applyQuaternion(rotation);
       camera.up.applyQuaternion(rotation);
     }
-    camera.position.copy(eye.normalize().multiplyScalar(size * 2));
+    camera.position.copy(eye.normalize().multiplyScalar(size * 2)).add(target);
     camera.near = size * 0.001;
     camera.far = size * 5;
     camera.zoom = Math.min(width, height) / (size * (view === 'both' ? 1.4 : 1.04));
-    camera.lookAt(0, 0, 0);
+    camera.lookAt(target);
     camera.updateProjectionMatrix();
     const orbit = new OrbitControls(camera, gl.domElement);
+    orbit.target.copy(target);
+    orbit.update();
     const draw = () => invalidate();
     orbit.addEventListener('change', draw);
     orbit.zoomToCursor = true;
@@ -58,7 +67,7 @@ function Camera({
       orbit.removeEventListener('change', draw);
       orbit.dispose();
     };
-  }, [camera, gl, invalidate, width, height, view, rotation, size, controls.reset]);
+  }, [camera, gl, invalidate, width, height, view, rotation, size, bounds, controls.reset]);
   useLayoutEffect(() => {
     if (!controls.zoom) return;
     camera.zoom *= controls.zoom > 0 ? 1.25 : 0.8;
@@ -103,9 +112,10 @@ export function CutPreview({
 }) {
   const [controls, setControls] = useState({ reset: 0, zoom: 0 });
   const { centered, normal, rotation, size } = frame;
+  const bounds = pieces && view !== 'both' ? pieces[view === 'A' ? 0 : 1].boundingBox : null;
   const diameter =
-    part.geometry
-      .boundingBox!.getSize(new Vector3())
+    (bounds ?? part.geometry.boundingBox!)
+      .getSize(new Vector3())
       .multiply(new Vector3(...part.scale))
       .length() || 1;
   const plane = new Plane(normal, -offset);
@@ -122,7 +132,13 @@ export function CutPreview({
           gl.localClippingEnabled = true;
         }}
       >
-        <Camera size={diameter} view={pieces ? view : 'plane'} frame={frame} controls={controls} />
+        <Camera
+          size={diameter}
+          bounds={bounds ?? undefined}
+          view={pieces ? view : 'plane'}
+          frame={frame}
+          controls={controls}
+        />
         <hemisphereLight intensity={1.55} color="#fffaf5" groundColor="#acb9ca" />
         <directionalLight position={[4, 7, 5]} intensity={2.3} />
         <directionalLight position={[-4, -2, -6]} intensity={1.5} />
