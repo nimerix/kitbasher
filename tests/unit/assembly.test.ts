@@ -287,6 +287,17 @@ describe('durable scene and mesh operations', () => {
     expect(model).toContain('unit="millimeter"');
     expect(archive['_rels/.rels']).toBeDefined();
   });
+  it('welds exact STL seams in 3MF without collapsing nearby faces before scaling', () => {
+    const model: Part = {
+      ...part(),
+      geometry: new BoxGeometry(0.000001, 1, 1).toNonIndexed(),
+      scale: [1_000_000, 1, 1],
+    };
+    const scene: SceneDocument = { name: 'Small units', parts: [model], joints: [] };
+    const xml = strFromU8(unzipSync(export3mf(scene, scene.parts))['3D/3dmodel.model']);
+    expect(xml.match(/<vertex /g)).toHaveLength(8);
+    expect(xml.match(/<triangle /g)).toHaveLength(12);
+  });
   it('exports STL geometry with Z up at millimeter scale', () => {
     const a = { ...part(), position: [0, 50, 0] as [number, number, number] },
       geometry = new STLLoader().parse(exportStl([a]));

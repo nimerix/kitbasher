@@ -1,8 +1,12 @@
 import type { BufferGeometry } from 'three';
 
-/** Same 1e-5 quantization and first-use ordering as Three.js mergeVertices,
- * but only build the topology index, without strings or copied attributes. */
-export function weldedPositionIndex(geometry: BufferGeometry, mode: 'closed' | 'csg' = 'closed') {
+/** First-use vertex order without strings or copied attributes. Closed-edge
+ * checks use the 1e-5 tolerance of Three.js mergeVertices. Export uses exact
+ * positions so even very close printable surfaces stay distinct. */
+export function weldedPositionIndex(
+  geometry: BufferGeometry,
+  mode: 'closed' | 'csg' | 'exact' = 'closed',
+) {
   const position = geometry.getAttribute('position'),
     source = geometry.index;
   const count = source?.count ?? position.count;
@@ -16,22 +20,27 @@ export function weldedPositionIndex(geometry: BufferGeometry, mode: 'closed' | '
     mode === 'csg'
       ? (value: number) => (value * 1_000_000 + 0.5) | 0
       : (value: number) => Math.trunc(value * 100_000 + 0.5);
-  const hash = (value: number) =>
-    Math.imul(value | 0, 0x45d9f3b) ^ (Math.floor(value / 4294967296) | 0);
+  // Exact mode still hashes by spatial bucket, but compares the original
+  // coordinates within a bucket, including across normal and color seams.
+  const coordinate = mode === 'exact' ? (value: number) => value : quantize;
+  const hash = (key: number) => {
+    const value = mode === 'exact' ? quantize(key) : key;
+    return Math.imul(value | 0, 0x45d9f3b) ^ (Math.floor(value / 4294967296) | 0);
+  };
   let vertices = 0;
   for (let i = 0; i < count; i++) {
     const vertex = source ? source.getX(i) : i;
     if (remap[vertex] < 0) {
-      const x = quantize(position.getX(vertex));
-      const y = quantize(position.getY(vertex));
-      const z = quantize(position.getZ(vertex));
+      const x = coordinate(position.getX(vertex));
+      const y = coordinate(position.getY(vertex));
+      const z = coordinate(position.getZ(vertex));
       let slot = (hash(x) ^ Math.imul(hash(y), 31) ^ Math.imul(hash(z), 961)) & mask;
       while (table[slot]) {
         const candidate = table[slot] - 1;
         if (
-          quantize(position.getX(candidate)) === x &&
-          quantize(position.getY(candidate)) === y &&
-          quantize(position.getZ(candidate)) === z
+          coordinate(position.getX(candidate)) === x &&
+          coordinate(position.getY(candidate)) === y &&
+          coordinate(position.getZ(candidate)) === z
         ) {
           remap[vertex] = remap[candidate];
           break;

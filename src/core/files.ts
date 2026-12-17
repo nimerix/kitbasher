@@ -23,11 +23,11 @@ import {
   isMirrored,
   partMatrix,
   sceneBounds,
-  serializeGeometry,
   transformFromMatrix,
   triangleCount,
   uid,
 } from './geometry';
+import { weldedPositionIndex } from './mesh-topology';
 import { ImportLimit, readObj, readStl } from './model-readers';
 import { assertReadable, blobParts, readBytes, sceneFileBlob, sceneSubset } from './scene-file';
 import type { Part, SceneDocument } from './types';
@@ -415,14 +415,20 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
   );
   if (shortestText > maxTextBytes) throw new RangeError('Too much text for a 3MF model.');
   const resources = parts.map((part, index) => {
-    const data = serializeGeometry(part.geometry),
-      indices = data.indices ?? Array.from({ length: data.positions.length / 3 }, (_, i) => i);
+    // Hard edges and painted seams use separate vertices for shading. In a
+    // 3MF mesh, adjacent triangles need to reference the same two edge indices.
+    const { geometry } = part;
+    const position = geometry.getAttribute('position');
+    const { indices } = weldedPositionIndex(geometry, 'exact');
     const vertices: string[] = [],
       triangles: string[] = [];
-    for (let i = 0; i < data.positions.length; i += 3)
+    for (let i = 0; i < indices.length; i++) {
+      if (indices[i] !== vertices.length) continue;
+      const v = geometry.index ? geometry.index.getX(i) : i;
       vertices.push(
-        `<vertex x="${data.positions[i]}" y="${data.positions[i + 1]}" z="${data.positions[i + 2]}"/>`,
+        `<vertex x="${position.getX(v)}" y="${position.getY(v)}" z="${position.getZ(v)}"/>`,
       );
+    }
     for (let i = 0; i < indices.length; i += 3)
       triangles.push(
         `<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`,
