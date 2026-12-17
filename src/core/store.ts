@@ -2615,8 +2615,10 @@ export const useEditor = create<EditorState>((set, get) => ({
       })),
     });
   },
-  setSnapMode: (snapMode) =>
-    set({ snapMode, snapDraft: null, snapStroke: null, painting: false, activeSnap: null }),
+  setSnapMode: (snapMode) => {
+    if (get().snapMode !== snapMode)
+      set({ snapMode, snapDraft: null, snapStroke: null, painting: false, activeSnap: null });
+  },
   undoSnapPick: () =>
     set(({ snapDraft }) => ({
       snapDraft:
@@ -6038,6 +6040,25 @@ export const useEditor = create<EditorState>((set, get) => ({
     set((state) => ({ focusRequest: { id: state.focusRequest.id + 1, view, all } })),
   markSaved: (revision) => set({ savedRevision: revision }),
 }));
+
+// Picks belong to a single part. Picking on the canvas can also change the selection itself.
+useEditor.subscribe((state, previous) => {
+  if (state.tool !== 'snaps' || state.selected[0] === previous.selected[0]) return;
+  if (state.snapDraft && state.snapDraft.partId !== state.selected[0])
+    useEditor.setState({ snapDraft: null });
+  if (state.activeSnap && state.activeSnap === previous.activeSnap)
+    useEditor.setState({ activeSnap: null });
+});
+
+export function selectedSnapKind({ scene, selected }: EditorState) {
+  if (selected.length !== 1) return null;
+  const joint = scene.joints.find(
+    (j) => j.childId === selected[0] && j.snap && isJointConnected(j),
+  );
+  if (!joint?.snap) return null;
+  const parent = scene.parts.find((p) => p.id === joint.parentId);
+  return parent?.snaps?.find((g) => g.id === joint.snap?.guideId)?.kind ?? 'surface';
+}
 
 // Capture every editor alert, including messages emitted directly by constraint handling.
 // The transient toast remains available to headset UI and existing duplicate suppression.

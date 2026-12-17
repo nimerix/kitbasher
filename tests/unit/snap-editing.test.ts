@@ -95,6 +95,17 @@ describe('editing snap guides', () => {
     state().setTool('translate');
     expect(state().snapDraft).toBeNull();
   });
+  it('clears pending picks and selected guides when switching parts in the parts list', () => {
+    state().setSnapMode('line');
+    state().pickSnap(hit([0, 0, 0]));
+    state().select('b');
+    expect(state().snapDraft).toBeNull();
+    state().pickSnap(hit([0, 0, 0], 'b'));
+    state().pickSnap(hit([1, 1, 0], 'b'));
+    expect(state().activeSnap).toBe(b().snaps?.[0].id);
+    state().select('a');
+    expect(state().activeSnap).toBeNull();
+  });
   it('protects locked, hidden, exploded and isolated-away parts', () => {
     for (const properties of [{ locked: true }, { locked: false, visible: false }]) {
       state().patchParts(['a'], properties);

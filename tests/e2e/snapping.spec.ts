@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readSavedScene } from './saved-scene';
 import { BoxGeometry } from 'three';
 import { serializeGeometry } from '../../src/core/geometry';
 
@@ -128,3 +129,178 @@ for (const key of ['g', 't', 'Shift+g']) {
     expect((await snapshot(page)).arm).toEqual([-13, 10, 0]);
   });
 }
+
+async function enter(page: Page, field: string, value: number) {
+  const input = page.getByRole('spinbutton', { name: field, exact: true });
+  await input.fill(String(value));
+  await input.press('Enter');
+}
+
+async function startGuides(page: Page) {
+  await open(page, false);
+  await page.getByRole('button', { name: 'Snap guides', exact: true }).click();
+  const { left, right, px } = await snapshot(page);
+  await page.mouse.click(left.x, left.y);
+  await expect.poll(async () => (await snapshot(page)).armGuides.length).toBe(1);
+  return { left, right, px };
+}
+
+async function markerVisible(page: Page, point: { x: number; y: number }) {
+  return page.locator('canvas').evaluate((canvas, { x, y }) => {
+    const c = canvas as HTMLCanvasElement;
+    const gl = c.getContext('webgl2')!,
+      box = c.getBoundingClientRect();
+    const pixel = new Uint8Array(4);
+    gl.readPixels(
+      Math.floor(((x - box.left) * c.width) / box.width),
+      Math.floor(((box.bottom - y) * c.height) / box.height),
+      1,
+      1,
+      gl.RGBA,
+      gl.UNSIGNED_BYTE,
+      pixel,
+    );
+    // Mint target on the tan part, sampled from the rendered scene.
+    return pixel[1] > 215 && pixel[2] > 185 && pixel[0] < 140;
+  }, point);
+}
+
+test('place, finish, cancel and delete guides on either part', async ({ page }) => {
+  const {
+    left,
+    right: { x, y },
+    px,
+  } = await startGuides(page);
+  await page.mouse.click(x, y);
+  await expect.poll(() => markerVisible(page, left)).toBe(true);
+  await expect(page.getByRole('button', { name: 'Remove point 1' })).toBeVisible();
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  await page.mouse.click(x, y + 4 * px);
+  await page.mouse.click(x, y - 4 * px);
+  await page.getByRole('button', { name: 'Curve', exact: true }).click();
+  await page.mouse.click(x - 4 * px, y);
+  await page.mouse.click(x, y - 2 * px);
+  await page.mouse.click(x + 4 * px, y);
+  await page.keyboard.press('Control+z');
+  await expect(page.getByRole('button', { name: 'Finish curve', exact: true })).toBeDisabled();
+  await page.mouse.click(x + 4 * px, y);
+  await page.keyboard.press('Enter');
+  const created = await snapshot(page);
+  expect(created.bodyGuides.map((g: { kind: string }) => g.kind)).toEqual([
+    'point',
+    'line',
+    'curve',
+  ]);
+  expect(created.past).toBe(4);
+  await page.mouse.click(x, y);
+  await page.keyboard.press('Escape');
+  expect((await snapshot(page)).tool).toBe('snaps');
+  await page.getByRole('button', { name: 'Remove line 1' }).click();
+  await page.keyboard.press('Delete');
+  expect((await snapshot(page)).bodyGuides).toHaveLength(2);
+  await page.keyboard.press('Control+z');
+  expect((await snapshot(page)).bodyGuides).toEqual(created.bodyGuides);
+});
+
+for (const target of ['line', 'curve', 'area', 'surface']) {
+  test(`snap to ${target}, slide along it, then release without changing the pose`, async ({
+    page,
+  }) => {
+    const {
+      right: { x, y },
+      px,
+    } = await startGuides(page);
+    if (target === 'surface') {
+      await page.getByRole('switch', { name: 'Snap to surface' }).click();
+    } else if (target === 'area') {
+      await page.getByRole('button', { name: 'Paint area' }).click();
+      await enter(page, 'Brush radius', 3);
+      await page.mouse.move(x, y + 3 * px);
+      await page.mouse.down();
+      await page.mouse.move(x, y - 3 * px, { steps: 10 });
+      await page.mouse.up();
+      const painted = await snapshot(page);
+      expect(painted.past).toBe(2);
+      expect(painted.bodyGuides[0].faces.length).toBeGreaterThan(10);
+      await page.getByRole('button', { name: 'Erase', exact: true }).click();
+      await page.mouse.click(x, y);
+      expect((await snapshot(page)).bodyGuides[0]?.faces.length ?? 0).toBeLessThan(
+        painted.bodyGuides[0].faces.length,
+      );
+      await page.keyboard.press('Control+z');
+      expect((await snapshot(page)).bodyGuides).toEqual(painted.bodyGuides);
+    } else {
+      await page
+        .getByRole('button', { name: target === 'line' ? 'Line' : 'Curve', exact: true })
+        .click();
+      await page.mouse.click(x, y + 5 * px);
+      if (target === 'curve') await page.mouse.click(x + px, y);
+      await page.mouse.click(x, y - 5 * px);
+      if (target === 'curve')
+        await page.getByRole('button', { name: 'Finish curve', exact: true }).click();
+    }
+    await enter(page, 'Capture distance', 2);
+    await page.getByRole('switch', { name: 'Model snapping' }).click();
+    await page.locator('.part-select[title="Arm"]').click();
+    await page.keyboard.press('g');
+    await enter(page, 'Position X', 12);
+    expect((await snapshot(page)).joints).toEqual([]);
+    await enter(page, 'Position X', -13);
+    await page.getByRole('switch', { name: 'Model snapping' }).click();
+    await enter(page, 'Position X', 12.5);
+    const seated = await snapshot(page);
+    expect(seated.joints).toHaveLength(1);
+    expect(seated.joints[0].snap.guideId).toBe(seated.bodyGuides[0]?.id ?? null);
+    expect(seated.gap).toBeLessThan(1e-6);
+    await enter(page, 'Position Y', 12);
+    const slid = await snapshot(page);
+    expect(slid.gap).toBeLessThan(1e-6);
+    expect(slid.arm[1]).toBeGreaterThan(11.5);
+    expect(slid.body).toEqual([13, 10, 0]);
+    await page.getByRole('button', { name: 'Release snap', exact: true }).click();
+    const released = await snapshot(page);
+    expect(released.joints).toEqual([]);
+    expect(released.arm).toEqual(slid.arm);
+  });
+}
+
+test('No clip seats a reachable point on release, and a saved snap remains a pivot', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.removeItem('kitbasher.avoid-clipping'));
+  await open(page);
+  await expect(page.locator('.clip-toggle')).toHaveAttribute('aria-pressed', 'true');
+  const {
+    center: { x, y },
+    px,
+  } = await snapshot(page);
+  await page.mouse.move(x, y);
+  await page.keyboard.press('g');
+  await page.mouse.move(x + 1, y);
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x + 5.5 * px, y, { steps: 10 });
+  await page.mouse.up();
+  const snapped = await snapshot(page);
+  expect(snapped.joints).toHaveLength(1);
+  expect(snapped.gap).toBeLessThan(1e-6);
+  expect(snapped.arm[0]).toBeCloseTo(-7);
+  await expect(page.getByRole('button', { name: 'Release snap' })).toBeVisible();
+  const downloading = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save scene', exact: true }).click();
+  const { bytes } = await readSavedScene((await (await downloading).path())!);
+  await page.getByRole('button', { name: 'Release snap' }).click();
+  await page.getByLabel('Open Kitbasher scene').setInputFiles({
+    name: 'saved-snap.kitbash',
+    mimeType: 'application/octet-stream',
+    buffer: bytes,
+  });
+  await page.getByRole('button', { name: 'Open scene', exact: true }).click();
+  await page.locator('.part-select[title="Arm"]').click();
+  await enter(page, 'Rotation X', 15);
+  const restored = await snapshot(page);
+  expect(restored.rotation).not.toEqual(snapped.rotation);
+  expect(restored.joints).toEqual(snapped.joints);
+  expect(restored.gap).toBeLessThan(1e-6);
+  expect(restored.body).toEqual(snapped.body);
+});

@@ -1,3 +1,4 @@
+import { SnapControls, SnapConnection } from './SnapControls';
 import { AnchorControls } from './AnchorControls';
 import { PartPreview } from './PartPreview';
 import { PinControls } from './PinControls';
@@ -238,6 +239,9 @@ function PartProperties({ part }: { part: Part }) {
         </div>
       </div>
       <Section title="Transform">
+        {part.snaps?.some((g) => g.kind === 'point') && (
+          <SnapConnection joint={joint} parent={parent} />
+        )}
         <TransformAdjustments />
         <VectorFields
           label="Position"
@@ -282,7 +286,7 @@ function PartProperties({ part }: { part: Part }) {
           }
         />
         <div className="part-pivot-controls">
-          <span>Pivot point</span>
+          <span>{activeJoint?.snap ? 'Orbit pivot' : 'Pivot point'}</span>
           <button
             title="Pick pivot on model"
             aria-label="Pick pivot on model"
@@ -312,7 +316,7 @@ function PartProperties({ part }: { part: Part }) {
             <span>This part is locked in place.</span>
             <button onClick={() => patchParts([part.id], { locked: false })}>Unlock</button>
           </div>
-        ) : activeJoint || pinned ? (
+        ) : (activeJoint && !activeJoint.snap) || pinned ? (
           <div className="inline-note">
             <Link2 size={12} />
             <span>
@@ -370,12 +374,14 @@ function PartProperties({ part }: { part: Part }) {
               <span>{parts.find((p) => p.id === joint.parentId)?.name}</span>
               <Link2 size={13} />
             </div>
-            <KeepConnectedToggle
-              enabled={isJointConnected(joint)}
-              onChange={(keepConnected) =>
-                useEditor.getState().updateJoint(joint.id, { keepConnected })
-              }
-            />
+            {!joint.snap && (
+              <KeepConnectedToggle
+                enabled={isJointConnected(joint)}
+                onChange={(keepConnected) =>
+                  useEditor.getState().updateJoint(joint.id, { keepConnected })
+                }
+              />
+            )}
             <div className="field-label rotation-lock-label">
               <span>Rotation constraints</span>
             </div>
@@ -387,9 +393,11 @@ function PartProperties({ part }: { part: Part }) {
               }
             />
             <p className="field-help">
-              {activeJoint
-                ? 'Anchors stay together during move, rotate, scale, and alignment. Rotation locks use the joint axes.'
-                : 'Connection paused. Move, rotate, and align freely. Turning this on seats the child anchor at its parent again.'}
+              {joint.snap
+                ? 'Rotation locks limit the part’s movement around the snapped point.'
+                : activeJoint
+                  ? 'Anchors stay together during move, rotate, scale, and alignment. Rotation locks use the joint axes.'
+                  : 'Connection paused. Move, rotate, and align freely. Turning this on seats the child anchor at its parent again.'}
             </p>
           </div>
         ) : null}
@@ -956,21 +964,23 @@ export function Inspector({ onClose }: { onClose: () => void }) {
       <div className="inspector-title">
         <span>
           <SlidersHorizontal size={14} />
-          {tool === 'pins'
-            ? 'Pins'
-            : tool === 'anchors'
-              ? 'Anchors'
-              : tool === 'warp'
-                ? 'Warp'
-                : tool === 'refine'
-                  ? 'Refine'
-                  : tool === 'sculpt'
-                    ? 'Sculpt'
-                    : tool === 'align'
-                      ? 'Alignment'
-                      : tool === 'joint'
-                        ? 'Joint builder'
-                        : 'Inspector'}
+          {tool === 'snaps'
+            ? 'Snap guides'
+            : tool === 'pins'
+              ? 'Pins'
+              : tool === 'anchors'
+                ? 'Anchors'
+                : tool === 'warp'
+                  ? 'Warp'
+                  : tool === 'refine'
+                    ? 'Refine'
+                    : tool === 'sculpt'
+                      ? 'Sculpt'
+                      : tool === 'align'
+                        ? 'Alignment'
+                        : tool === 'joint'
+                          ? 'Joint builder'
+                          : 'Inspector'}
         </span>
         <div>
           <IconButton label="Workbench help" onClick={() => useEditor.getState().setModal('help')}>
@@ -989,7 +999,9 @@ export function Inspector({ onClose }: { onClose: () => void }) {
         ref={scroll}
         className={`inspector-scroll ${tool === 'align' || tool === 'joint' ? 'assembly-scroll' : ''}`}
       >
-        {tool === 'pins' ? (
+        {tool === 'snaps' ? (
+          <SnapControls />
+        ) : tool === 'pins' ? (
           <PinControls />
         ) : tool === 'anchors' ? (
           <AnchorControls />

@@ -228,7 +228,7 @@ export function TransformAdjustments() {
               title="Use this step when dragging handles"
               onClick={() => useEditor.getState().setView({ snap: !view.snap })}
             >
-              <Magnet size={13} aria-hidden="true" /> Snap {view.snap ? 'on' : 'off'}
+              <Magnet size={13} aria-hidden="true" /> Steps {view.snap ? 'on' : 'off'}
             </button>
           </div>
           <div

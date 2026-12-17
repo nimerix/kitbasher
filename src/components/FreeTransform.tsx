@@ -1,11 +1,12 @@
 import { useEffect, useRef } from 'react';
+import { Vector3 } from 'three';
 import { useThree } from '@react-three/fiber';
 import { Check, MousePointer2, X } from 'lucide-react';
 import { FreeTransformMotion } from '../core/free-transform';
 import { matchKeyAction } from '../core/keybindings';
 import { usePreferences } from '../core/preferences';
 import { transformSelection } from '../core/transform-selection';
-import { useEditor } from '../core/store';
+import { selectedSnapKind, useEditor } from '../core/store';
 
 /** Own the entire confirm click so it never also selects a part or starts camera orbit. */
 export function FreeTransformController() {
@@ -69,7 +70,7 @@ export function FreeTransformController() {
     const selection = transformSelection(start, session.mode);
     const rect = gl.domElement.getBoundingClientRect();
     const motion = new FreeTransformMotion(camera, selection.pivot, rect.width, rect.height);
-    session.snapDrag.eye = camera.getWorldDirection(camera.position.clone()).negate();
+    session.snapDrag.eye = camera.getWorldDirection(new Vector3()).negate();
     let previous = pointer.current;
     const inside = (point: { x: number; y: number }) =>
       point.x >= rect.left &&
@@ -172,6 +173,8 @@ export function FreeTransformPrompt() {
   const session = useEditor((s) => s.freeTransform);
   const selected = useEditor((s) => s.selected);
   const view = useEditor((s) => s.view);
+  const kind = useEditor(selectedSnapKind);
+  const snapped = session?.mode === 'translate' && kind;
   if (!session) return null;
   const selection = transformSelection(
     { ...useEditor.getState(), scene: session.baseline, selected, view },
@@ -181,7 +184,15 @@ export function FreeTransformPrompt() {
     <div className="free-transform-prompt" data-free-transform-control>
       <div role="status">
         <MousePointer2 size={15} aria-hidden="true" />
-        <strong>{session.mode === 'translate' ? 'Free move' : 'Free rotation'}</strong>
+        <strong>
+          {snapped
+            ? kind === 'point'
+              ? 'Pivot on point'
+              : `Slide on ${kind}`
+            : session.mode === 'translate'
+              ? 'Free move'
+              : 'Free rotation'}
+        </strong>
         <span>
           {session.axis === null
             ? session.mode === 'translate'
@@ -190,7 +201,11 @@ export function FreeTransformPrompt() {
             : `${selection.axes} ${['X', 'Y', 'Z'][session.axis]} axis`}
         </span>
       </div>
-      <p>Move the pointer · X / Y / Z: axis · Shift: fine</p>
+      <p>
+        {snapped
+          ? 'Hold Alt and move to release · Shift for finer movement'
+          : 'Move the pointer · X / Y / Z: axis · Shift: fine'}
+      </p>
       <div className="free-transform-actions">
         <button onClick={() => useEditor.getState().finishFreeTransform(true)}>
           <Check size={13} aria-hidden="true" /> Confirm <kbd>Enter / click</kbd>

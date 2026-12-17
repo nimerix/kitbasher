@@ -823,6 +823,17 @@ optgroup {
   font-size: 11px;
   line-height: 1.5;
 }
+.snap-connection {
+  margin-bottom: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.snap-connection .connection-name {
+  margin-top: 10px;
+}
+.snap-connection .anchor-help:last-child {
+  margin-bottom: 0;
+}
 .transform-mode-buttons {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));

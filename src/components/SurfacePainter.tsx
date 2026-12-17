@@ -20,7 +20,15 @@ export const warpRegionColor = '#80cbc4';
 export const seamColor = '#ffb331';
 
 /** The patch's S/T label is drawn by the annotation layer. */
-function PaintedPatch({ part, patch, color }: { part: Part; patch: SurfacePatch; color: string }) {
+export function PaintedPatch({
+  part,
+  patch,
+  color,
+}: {
+  part: Part;
+  patch: SurfacePatch;
+  color: string;
+}) {
   const geometry = useMemo(
     () => patchGeometry(part.geometry, patch.faces),
     [part.geometry, patch.faces],
@@ -139,6 +147,7 @@ export function PaintCursor({ part, hit }: { part: Part; hit: SurfacePoint | nul
     tool = useEditor((s) => s.tool),
     navigationMode = useEditor((s) => (s.temporaryOrbit ? 'orbit' : s.navigationMode)),
     pivotPicking = useEditor((s) => s.pivotPicking);
+  const snapArea = useEditor((s) => s.tool === 'snaps' && s.snapMode === 'area');
   const warpRegion = useEditor((s) => paintingWarpRegion(s) && s.warp!.partId === part.id);
   const warpArea = useEditor((s) => paintingWarpArea(s) && s.warp!.partId === part.id);
   const refinePaint = useEditor((s) => paintingRefine(s) && s.refine!.partId === part.id);
@@ -149,7 +158,7 @@ export function PaintCursor({ part, hit }: { part: Part; hit: SurfacePoint | nul
   const contact = tool === 'align' && op.mode === 'surface' && !!op.activeSurface;
   if (
     !hit ||
-    (!contact && !warpRegion && !warpArea && !refinePaint && !refineBrush) ||
+    (!contact && !snapArea && !warpRegion && !warpArea && !refinePaint && !refineBrush) ||
     navigationMode ||
     pivotPicking
   )
@@ -170,7 +179,7 @@ export function PaintCursor({ part, hit }: { part: Part; hit: SurfacePoint | nul
                 ? '#f18c8c'
                 : refinePaint && markingSeams
                   ? seamColor
-                  : warpRegion || refinePaint
+                  : snapArea || warpRegion || refinePaint
                     ? warpRegionColor
                     : contactColors[index % contactColors.length]
           }

@@ -97,7 +97,7 @@ test('menus return keyboard focus, and every operation is reachable on a phone',
   await expect(page.locator('.dropdown-menu button').first()).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(file).toBeFocused();
-  for (const width of [1440, 1024, 768, 640, 390, 320]) {
+  for (const width of [1490, 1440, 1360, 1200, 1024, 940, 840, 768, 680, 640, 390, 320]) {
     await page.setViewportSize({ width, height: 740 });
     const row = page.locator('.operation-tools');
     await expect
@@ -108,7 +108,8 @@ test('menus return keyboard focus, and every operation is reachable on a phone',
   const more = page.getByRole('button', { name: /^More tools/ });
   await more.click();
   const extra = page.locator('.more-operations button');
-  await expect(extra).toHaveCount(9);
+  await expect(extra).toHaveCount(10);
+  await expect(page.getByRole('button', { name: 'Snap guides', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: 'Cut model', exact: true })).toBeVisible();
   for (const button of await extra.all()) await expect(button).toBeInViewport({ ratio: 1 });
   await page.getByRole('button', { name: /^Measure distance/ }).click();

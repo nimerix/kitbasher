@@ -121,7 +121,7 @@ export default function App() {
     };
   }, []);
   useEffect(() => {
-    if (['align', 'joint', 'anchors', 'pins', 'warp', 'refine', 'sculpt'].includes(tool)) {
+    if (['align', 'joint', 'anchors', 'pins', 'snaps', 'warp', 'refine', 'sculpt'].includes(tool)) {
       usePreferences.getState().closePanel();
       if (window.innerWidth <= 1020) setLeft(false);
       setRight(true);

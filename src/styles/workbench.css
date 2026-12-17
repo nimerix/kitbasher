@@ -451,16 +451,16 @@
   flex-wrap: wrap;
   gap: 6px;
 }
-@container tools (max-width: 1110px) {
+@container tools (max-width: 1190px) {
   :is(.operation-tools, .more-operations) > button {
-    padding-inline: 7px;
+    padding-inline: 6px;
     gap: 6px;
   }
   .operation-tools .tool-divider {
     margin-inline: 4px;
   }
 }
-@container tools (max-width: 1000px) {
+@container tools (max-width: 1063px) {
   :is(.operation-tools, .more-operations)
     > :is(.pins-tool, .merge-tool, .anchors-tool, .icon-button)
     span {
@@ -471,7 +471,7 @@
     clip-path: inset(50%);
   }
 }
-@container tools (max-width: 805px) {
+@container tools (max-width: 925px) {
   :is(.operation-tools, .more-operations)
     > button:not(.align-tool, .import-tool, .joint-tool, .warp-tool, .refine-tool, .sculpt-tool)
     span {
@@ -482,8 +482,17 @@
     clip-path: inset(50%);
   }
 }
-@container tools (max-width: 710px) {
+@container tools (max-width: 760px) {
   :is(.operation-tools, .more-operations) > button:not(.align-tool) span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+}
+@container tools (max-width: 600px) {
+  :is(.operation-tools, .more-operations) > button.align-tool span {
     position: absolute;
     width: 1px;
     height: 1px;

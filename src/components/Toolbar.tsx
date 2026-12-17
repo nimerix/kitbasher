@@ -25,6 +25,7 @@ import {
   ScissorsLineDashed,
   SlidersHorizontal,
   Sparkles,
+  Spline,
 } from 'lucide-react';
 import { clipLimits } from '../core/clipping';
 import { chooseTransformTool, executeEditorCommand } from '../core/commands';
@@ -80,6 +81,7 @@ const operations = [
   ['align', 'Align', 'Align parts', 'align', ScanLine],
   ['paint', 'Contact paint', 'Paint contact surfaces', 'paint', Paintbrush],
   ['joint', 'Joint', 'Create joint', 'joint', Link2],
+  ['snaps', 'Snap guides', 'Place snap points, lines, curves and painted areas', null, Spline],
   ['pins', 'Pin', 'Pin parts in space', null, Pin],
   ['anchors', 'Anchors', 'Rigid anchor fit', 'anchors', Crosshair],
   [
