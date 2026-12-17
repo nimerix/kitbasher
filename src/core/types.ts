@@ -65,6 +65,13 @@ export interface Pin {
   priority: number;
 }
 
+/** Mesh-local picks and original triangle numbers, independent of the displayed mesh detail. */
+export type SnapGuide =
+  | { id: string; kind: 'point'; point: Vec3 }
+  | { id: string; kind: 'line'; points: [Vec3, Vec3] }
+  | { id: string; kind: 'curve'; points: Vec3[] }
+  | { id: string; kind: 'area'; faces: number[] };
+
 export interface Part {
   id: string;
   name: string;
@@ -80,6 +87,7 @@ export interface Part {
   pivot?: Vec3;
   anchors?: FitAnchor[];
   pins?: Pin[];
+  snaps?: SnapGuide[];
   /** Viewport-only color. Saved with the scene; exports and merges use `color`. */
   displayColor?: string;
   /** The group the part belongs to, one of the scene's `groups`. */

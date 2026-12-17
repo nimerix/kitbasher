@@ -1,0 +1,177 @@
+import { describe, expect, it } from 'vitest';
+import { BoxGeometry, PlaneGeometry, Quaternion, Vector3 } from 'three';
+import { partMatrix, vec } from '../../src/core/geometry';
+import { nearestSnap, projectSnap, snapPath } from '../../src/core/snapping';
+import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
+import { applyPatch, diffScenes } from '../../src/core/sync';
+import { serializeScene } from '../helpers/legacy-scene';
+import type { Part, SceneDocument, SnapGuide, Vec3 } from '../../src/core/types';
+
+const point = (id: string, point: Vec3): SnapGuide => ({ id, kind: 'point', point });
+function part(id: string, snaps: SnapGuide[] = []): Part {
+  return {
+    id,
+    name: id,
+    geometry: new BoxGeometry(2, 2, 2),
+    position: [0, 0, 0],
+    quaternion: [0, 0, 0, 1],
+    scale: [1, 1, 1],
+    color: '#aaaaaa',
+    visible: true,
+    locked: false,
+    source: 'test',
+    snaps,
+  };
+}
+
+const line: SnapGuide = {
+  id: 'line',
+  kind: 'line',
+  points: [
+    [-1, 0, 1],
+    [1, 0, 1],
+  ],
+};
+const curve: SnapGuide = {
+  id: 'curve',
+  kind: 'curve',
+  points: [
+    [-1, 0, 1],
+    [0, 1, 1],
+    [1, 0, 1],
+  ],
+};
+const area: SnapGuide = { id: 'paint', kind: 'area', faces: [0] };
+
+describe('model snap geometry', () => {
+  it('chooses the closest pair of points in world millimeters and skips hidden or excluded parts', () => {
+    const source = part('source', [point('far', [0, -1, 0]), point('tip', [1, 0, 0])]);
+    source.scale = [-2, 1, 1];
+    source.quaternion = new Quaternion()
+      .setFromAxisAngle(new Vector3(0, 0, 1), Math.PI / 2)
+      .toArray();
+    const target = part('target', [point('low', [0, -1, 0]), point('near', [0, 1, 0])]);
+    target.position = [0, -3.25, 0];
+    target.locked = true;
+    const hidden = { ...target, id: 'hidden', visible: false, position: [0, -3, 0] as Vec3 };
+    const ignored = { ...hidden, id: 'other', visible: true };
+    const find = (range: number) =>
+      nearestSnap(source, [source, hidden, ignored, target], range, false, new Set(['other']));
+    expect(find(0.24)).toBeNull();
+    const hit = find(0.25)!;
+    expect(hit.source.id).toBe('tip');
+    expect(hit.part).toBe(target);
+    expect(hit.guide?.id).toBe('near');
+    expect(hit.point.toArray()).toEqual([0, -2.25, 0]);
+  });
+
+  it('limits a line to its endpoints and tests the interior after nonuniform scaling', () => {
+    const target = part('wall');
+    target.scale = [2, -1, 1];
+    const diagonal: SnapGuide = {
+      ...line,
+      points: [
+        [0, 0, 1],
+        [1, 1, 1],
+      ],
+    };
+    expect(projectSnap(target, diagonal, vec([1, 0, 1]))!.toArray()).toEqual([0.8, -0.4, 1]);
+    expect(projectSnap(target, line, vec([12, 5, 1]))!.toArray()).toEqual([2, 0, 1]);
+    expect(projectSnap(target, line, vec([12, 5, 1]), 1)).toBeNull();
+  });
+
+  it('snaps to the smooth path drawn through the picks, including between samples', () => {
+    const target = part('wall');
+    const path = snapPath(curve);
+    expect(path[0].toArray()).toEqual([-1, 0, 1]);
+    expect(path.at(-1)!.toArray()).toEqual([1, 0, 1]);
+    const i = Math.floor(path.length / 4);
+    const halfway = path[i].clone().lerp(path[i + 1], 0.5);
+    expect(halfway.y).toBeGreaterThan(1 + halfway.x);
+    const hit = projectSnap(target, curve, halfway.clone().add(vec([0, 0, 0.1])), 0.11)!;
+    expect(hit.distanceTo(halfway)).toBeLessThan(1e-8);
+    expect(projectSnap(target, curve, vec([0, 1, 1]))!.distanceTo(vec([0, 1, 1]))).toBeLessThan(
+      1e-8,
+    );
+  });
+
+  it('only accepts painted triangles, even if the nearer face is unpainted', () => {
+    const wall = part('wall', [area]);
+    wall.geometry = new PlaneGeometry(2, 2);
+    wall.scale = [-2, 1, 1];
+    const p = vec([-1, -0.5, 0.2]);
+    expect(projectSnap(wall, area, p, 0.3)).toBeNull();
+    const edge = projectSnap(wall, area, p)!;
+    expect(edge.x).toBeCloseTo(-0.6, 8);
+    expect(edge.y).toBeCloseTo(0.3, 8);
+    expect(edge.z).toBe(0);
+    expect(projectSnap(wall, null, p, 0.3)!.toArray()).toEqual([-1, -0.5, 0]);
+    const source = part('tip', [point('p', p.toArray())]);
+    expect(nearestSnap(source, [wall], 0.3, false)).toBeNull();
+    expect(nearestSnap(source, [wall], 0.3, true)?.guide).toBeNull();
+    expect(nearestSnap(source, [wall], 1, true)?.guide).toBe(area);
+  });
+
+  it('prefers a marked point over a path or generic face in reach', () => {
+    const source = part('tip', [point('p', [0, 0, 1])]);
+    const target = part('wall', [line, point('socket', [0.25, 0, 1])]);
+    expect(nearestSnap(source, [target], 1, true)?.guide?.id).toBe('socket');
+    expect(nearestSnap(source, [target], 0.1, true)?.guide).toBe(line);
+    expect(nearestSnap(part('empty', [line]), [target], 2, true)).toBeNull();
+  });
+
+  it('evaluates the actual transformed mesh, including mirrors and rotation', () => {
+    const wall = part('wall');
+    wall.scale = [0.5, -2, 4];
+    wall.position = [1, 3, -5];
+    wall.quaternion = new Quaternion().setFromAxisAngle(vec([0, 1, 0]), 1.2).toArray();
+    const p = vec([1.2, 0.3, 0.1]).applyMatrix4(partMatrix(wall));
+    const closest = vec([1, 0.3, 0.1]).applyMatrix4(partMatrix(wall));
+    expect(projectSnap(wall, null, p, 0.09)).toBeNull();
+    expect(projectSnap(wall, null, p, 0.11)!.distanceTo(closest)).toBeLessThan(1e-8);
+  });
+});
+
+describe('snap guide storage', () => {
+  const scene: SceneDocument = {
+    name: 'Snaps',
+    parts: [part('a', [line, curve, area, point('p', [1, 0, 0])])],
+    joints: [],
+  };
+  it('round trips all guide kinds and includes them in shared undo and redo', async () => {
+    const before = { ...scene, parts: [part('a')] };
+    before.parts[0].geometry = scene.parts[0].geometry;
+    const changes = diffScenes(before, scene);
+    expect(applyPatch(scene, changes, 'undo').scene.parts[0].snaps).toEqual([]);
+    expect(applyPatch(before, changes, 'redo').scene.parts[0].snaps).toEqual(scene.parts[0].snaps);
+    const restored = await readSceneFile(await sceneFileBlob(scene));
+    expect(restored.parts[0].snaps).toEqual(scene.parts[0].snaps);
+    expect(projectSnap(restored.parts[0], area, vec([2, 0, 0]))!.x).toBe(1);
+  });
+  it('rejects invalid guides before they reach the renderer', () => {
+    for (const snaps of [
+      {},
+      [null],
+      [line, line],
+      [{ ...line, id: '' }],
+      [{ ...line, kind: 'unknown' }],
+      [{ ...line, points: [[0, 0, 0]] }],
+      [
+        {
+          ...line,
+          points: [
+            [0, 0, 0],
+            [0, 0, 0],
+          ],
+        },
+      ],
+      [{ ...curve, points: line.points }],
+      [point('p', [NaN, 0, 0])],
+      ...[[], [-1], [1.5], [12], [1, 1]].map((faces) => [{ ...area, faces }]),
+    ]) {
+      const file = serializeScene(scene);
+      Object.assign(file.parts[0], { snaps });
+      expect(() => parseScene(file)).toThrow(/snap/i);
+    }
+  });
+});
