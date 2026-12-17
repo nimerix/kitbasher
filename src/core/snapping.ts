@@ -2,12 +2,14 @@ import { Box3, CatmullRomCurve3, Line3, Ray, Vector3 } from 'three';
 import { ExtendedTriangle } from 'three-mesh-bvh';
 import { treeOf } from './clipping';
 import { partMatrix, vec } from './geometry';
-import { nearestSurface } from './nearest-surface';
+import { nearestSurface, type IndexedSurface } from './nearest-surface';
+import { paintedIsland } from './surfaces';
 import type { Part, SnapGuide } from './types';
 
 type SnapPath = Extract<SnapGuide, { kind: 'line' | 'curve' }>;
 const paths = new WeakMap<SnapPath, Vector3[]>();
 const painted = new WeakMap<number[], ReadonlySet<number>>();
+const islands = new WeakMap<number[], { geometry: Part['geometry']; faces: ReadonlySet<number> }>();
 
 function paintedFaces(ids: number[]) {
   let faces = painted.get(ids);
@@ -26,6 +28,49 @@ export function snapPath(guide: SnapPath) {
   return path;
 }
 
+function indexedMesh(
+  part: Part,
+  area: Extract<SnapGuide, { kind: 'area' }> | null,
+  matrix = partMatrix(part),
+): IndexedSurface | null {
+  const tree = treeOf(part.geometry);
+  if (!tree) return null;
+  return {
+    part,
+    tree,
+    matrix,
+    inverse: matrix.clone().invert(),
+    faces: area ? paintedFaces(area.faces) : undefined,
+  };
+}
+
+/** A connected point stays on the same painted island. Moving into a thin wall must not pick
+ * up the opposite face. In that case follow only the drag along the current surface. */
+export function slideSnap(part: Part, guide: SnapGuide | null, previous: Vector3, delta: Vector3) {
+  const requested = previous.clone().add(delta);
+  if (guide && guide.kind !== 'area') return projectSnap(part, guide, requested);
+  const mesh = indexedMesh(part, guide);
+  if (!mesh) return null;
+  const contact = nearestSurface(previous, [mesh], Infinity);
+  if (!contact) return null;
+  if (guide) {
+    let island = islands.get(guide.faces);
+    if (island?.geometry !== part.geometry || !island.faces.has(contact.face)) {
+      island = {
+        geometry: part.geometry,
+        faces: paintedIsland(part.geometry, guide.faces, contact.face),
+      };
+      islands.set(guide.faces, island);
+    }
+    mesh.faces = island.faces;
+  }
+  const next = nearestSurface(requested, [mesh], Infinity);
+  if (!next) return null;
+  if (contact.normal.dot(next.normal) >= 0) return next.point;
+  const tangent = delta.clone().projectOnPlane(contact.normal);
+  return nearestSurface(previous.clone().add(tangent), [mesh], Infinity)?.point ?? null;
+}
+
 /** Closest point on a guide, or anywhere on the part for a whole-surface snap. */
 export function projectSnap(part: Part, guide: SnapGuide | null, point: Vector3, range = Infinity) {
   const matrix = partMatrix(part);
@@ -33,16 +78,8 @@ export function projectSnap(part: Part, guide: SnapGuide | null, point: Vector3,
     if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
     if (part.geometry.boundingBox!.clone().applyMatrix4(matrix).distanceToPoint(point) > range)
       return null;
-    const tree = treeOf(part.geometry);
-    if (!tree) return null;
-    const faces = guide ? paintedFaces(guide.faces) : undefined;
-    return (
-      nearestSurface(
-        point,
-        [{ part, tree, matrix, inverse: matrix.clone().invert(), faces }],
-        range,
-      )?.point ?? null
-    );
+    const mesh = indexedMesh(part, guide, matrix);
+    return mesh ? (nearestSurface(point, [mesh], range)?.point ?? null) : null;
   }
   if (guide.kind === 'point') {
     const candidate = vec(guide.point).applyMatrix4(matrix);

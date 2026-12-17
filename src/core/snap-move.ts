@@ -2,7 +2,7 @@ import { Quaternion, Vector3 } from 'three';
 import { anchorError, isJointConnected } from './constraints';
 import { partMatrix, partSize, poseAtPivot, quat, uid, vec } from './geometry';
 import { hiddenByIsolation } from './isolation';
-import { nearestSnap, projectSnap } from './snapping';
+import { nearestSnap, slideSnap } from './snapping';
 import type { Joint, Part, SceneDocument, Vec3, ViewSettings } from './types';
 
 /** Handle positions are absolute from pointer-down. After contact use only the new motion. */
@@ -93,7 +93,7 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
       return { scene, pose: turn(original, parentJoint, delta, drag.eye) };
     const matrix = partMatrix(parent);
     const previous = vec(parentJoint.parentAnchor).applyMatrix4(matrix);
-    const point = projectSnap(parent, guide, previous.clone().add(delta));
+    const point = slideSnap(parent, guide, previous, delta);
     if (!point || point.distanceToSquared(previous) < 1e-18) return { scene, pose: original };
     return {
       scene: { ...scene, joints: scene.joints.filter((j) => j !== parentJoint) },
