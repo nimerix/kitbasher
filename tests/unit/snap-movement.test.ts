@@ -109,6 +109,46 @@ describe('snapping a moving part', () => {
     expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
   });
 
+  it.each([socket, rail, bend, null, { kind: 'area', id: 'mask', faces: [2, 3] }] as const)(
+    'catches a fast drag through %j between pointer samples, including on release',
+    (guide) => {
+      setup(guide as SnapGuide | null);
+      const drag: SnapDrag = {};
+      move([7, 0, 0], drag);
+      expect(scene().joints).toHaveLength(1);
+      expect(joint().snap?.guideId).toBe(guide?.id ?? null);
+      expect(tip().distanceTo(vec([4, 0, 0]))).toBeLessThan(1e-7);
+      move([7, 0, 0], drag, false, true);
+      expect(tip().distanceTo(vec([4, 0, 0]))).toBeLessThan(1e-7);
+    },
+  );
+  it('catches near misses within range, uses the first crossed point and ignores targets beyond the drag', () => {
+    state().patchParts(['parent'], {
+      snaps: [{ ...socket, id: 'farther', point: [1, 0, 0] }, socket],
+    });
+    move([1.9, 0, 0], {});
+    expect(scene().joints).toHaveLength(0);
+    move([7, 0.4, 0], {});
+    expect(joint()?.snap?.guideId).toBe('socket');
+    expect(tip().toArray()).toEqual([4, 0, 0]);
+  });
+  it('does not sweep a typed position or a bypass drag', () => {
+    state().transform('child', { position: [7, 0, 0] });
+    expect(scene().joints).toHaveLength(0);
+    move([0, 0, 0], { alt: true });
+    expect(scene().joints).toHaveLength(0);
+    move([7, 2, 0], {});
+    expect(scene().joints).toHaveLength(0);
+  });
+  it('can approach a different target while leaving a released one', () => {
+    state().patchParts(['parent'], {
+      snaps: [socket, { ...socket, id: 'nearby', point: [-1, 0.45, 0] }],
+    });
+    move([2.9, 0, 0]);
+    state().removeJoint(joint().id);
+    move([3, 0.2, 0], {});
+    expect(joint()?.snap?.guideId).toBe('nearby');
+  });
   it('keeps the joint through further moves and carries the child when the target moves', () => {
     state().patchParts(['parent'], { locked: false });
     state().transform('child', { position: [2.9, 0, 0] });

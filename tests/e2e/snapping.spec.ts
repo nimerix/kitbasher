@@ -304,3 +304,26 @@ test('No clip seats a reachable point on release, and a saved snap remains a piv
   expect(restored.gap).toBeLessThan(1e-6);
   expect(restored.body).toEqual(snapped.body);
 });
+
+test('a single fast pointer move through a point snaps before the next event pivots', async ({
+  page,
+}) => {
+  await open(page);
+  const {
+    center: { x, y },
+    px,
+  } = await snapshot(page);
+  await page.mouse.move(x, y);
+  await page.keyboard.press('Shift+g');
+  await expect(page.locator('.free-transform-prompt')).toBeVisible();
+  await page.mouse.move(x + 9 * px, y);
+  await expect(page.locator('.free-transform-prompt')).toContainText('Pivot on point');
+  const seated = await snapshot(page);
+  expect(seated.arm[0]).toBeCloseTo(-7);
+  await page.mouse.move(x + 9 * px, y + 2 * px);
+  await page.keyboard.press('Enter');
+  const turned = await snapshot(page);
+  expect(turned.rotation).not.toEqual(seated.rotation);
+  expect(turned.gap).toBeLessThan(1e-6);
+  expect(turned.past).toBe(1);
+});

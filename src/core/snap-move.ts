@@ -56,7 +56,8 @@ function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 
   );
 }
 
-export function snapMove(state: SnapState, pose: Part, drag: SnapDrag = {}): Move {
+export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move {
+  const drag = gesture ?? {};
   const { scene, view } = state;
   const original = scene.parts.find((part) => part.id === pose.id)!;
   if (
@@ -106,14 +107,11 @@ export function snapMove(state: SnapState, pose: Part, drag: SnapDrag = {}): Mov
     view.snapRange,
     view.snapToSurface,
     excludedTargets(state, pose.id),
+    { from: original, continuous: !!gesture },
   );
   if (!hit) return { scene, pose };
   const source = vec(hit.source.point).applyMatrix4(partMatrix(pose));
   const offset = hit.point.clone().sub(source);
-  // A released point can move away slowly without being recaptured on every frame.
-  const before = vec(hit.source.point).applyMatrix4(partMatrix(original));
-  const last = projectSnap(hit.part, hit.guide, before, view.snapRange);
-  if (last && last.distanceToSquared(before) <= offset.lengthSq() + 1e-16) return { scene, pose };
   const seat: Joint = {
     id: uid(),
     name: `${pose.name} snap`,
