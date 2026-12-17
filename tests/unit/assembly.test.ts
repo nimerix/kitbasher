@@ -24,7 +24,7 @@ import {
 } from '../../src/core/constraints';
 import { parseScene } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
-import { export3mf, exportStl, importModels } from '../../src/core/files';
+import { export3mf, exportStl, exportStlArchive, importModels } from '../../src/core/files';
 import { solveAlignment } from '../../src/core/alignment';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { Mesh } from 'three';
@@ -293,6 +293,20 @@ describe('durable scene and mesh operations', () => {
     geometry.computeBoundingBox();
     expect(geometry.boundingBox!.min.z).toBeCloseTo(40);
     expect(geometry.boundingBox!.max.z).toBeCloseTo(60);
+  });
+  it('keeps identically named parts in separate STL files at their original scale and pose', () => {
+    const first = { ...part(), name: 'Body / A' };
+    const second: Part = { ...part('b'), name: 'Body : A', scale: [-2, 1, 1], position: [3, 6, 1] };
+    const parts = [first, second];
+    const files = unzipSync(exportStlArchive(parts));
+    expect(Object.keys(files)).toEqual(['01 - Body - A.stl', '02 - Body - A.stl']);
+    for (const [i, data] of Object.values(files).entries()) {
+      expect(data).toEqual(new Uint8Array(exportStl([parts[i]])));
+    }
+  });
+  it('limits archive paths without splitting UTF-8 characters in long part names', () => {
+    const files = unzipSync(exportStlArchive([{ ...part(), name: 'A' + '球'.repeat(100) }]));
+    expect(Object.keys(files)).toEqual(['01 - A' + '球'.repeat(79) + '.stl']);
   });
   it('duplicates and undoes real geometry changes without changing the original', () => {
     const scene: SceneDocument = { name: 'test', parts: [part()], joints: [] };

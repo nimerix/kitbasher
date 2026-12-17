@@ -34,6 +34,7 @@ import {
   exportBlenderPackage,
   exportGlb,
   exportStl,
+  exportStlArchive,
   importModels,
   modelDimensions,
   safeFilename,
@@ -56,6 +57,7 @@ function ExportDialog() {
     selected = useEditor((s) => s.selected),
     notify = useEditor((s) => s.notify);
   const [format, setFormat] = useState<ExportFormat>('glb'),
+    [separate, setSeparate] = useState(false),
     [scope, setScope] = useState('all'),
     [name, setName] = useState(scene.name),
     [busy, setBusy] = useState(false),
@@ -64,6 +66,7 @@ function ExportDialog() {
     scope === 'selected' ? selected.includes(p.id) : scope === 'visible' ? p.visible : true,
   );
   const dimensions = modelDimensions(parts);
+  const archive = format === 'stl' && parts.length > 1 && separate;
   const options: {
     id: ExportFormat;
     name: string;
@@ -95,8 +98,8 @@ function ExportDialog() {
     {
       id: 'stl',
       name: 'Print-ready geometry',
-      ext: '.stl',
-      description: 'All chosen triangles in a single binary STL',
+      ext: archive ? '.zip' : '.stl',
+      description: 'A single binary STL or one STL per part',
       icon: Layers3,
     },
     {
@@ -126,7 +129,8 @@ function ExportDialog() {
         );
       if (format === '3mf')
         await download(export3mf(document, parts), `${filename}.3mf`, 'model/3mf');
-      if (format === 'stl') await download(exportStl(parts), `${filename}.stl`, 'model/stl');
+      if (archive) await download(exportStlArchive(parts), `${filename}.zip`, 'application/zip');
+      else if (format === 'stl') await download(exportStl(parts), `${filename}.stl`, 'model/stl');
       if (format === 'kitbash') await downloadScene(document, name);
       notify(
         `Exported ${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · ${options.find((o) => o.id === format)!.ext}`,
@@ -194,6 +198,16 @@ function ExportDialog() {
               </option>
             </select>
           </label>
+          {format === 'stl' && parts.length > 1 && (
+            <label className="mesh-check export-separate">
+              <input
+                type="checkbox"
+                checked={separate}
+                onChange={(e) => setSeparate(e.target.checked)}
+              />
+              One STL per part (ZIP)
+            </label>
+          )}
           <div className="export-summary">
             <Package size={28} strokeWidth={1} />
             <strong>
@@ -228,8 +242,9 @@ function ExportDialog() {
         <div className="dialog-info">
           <InfoIcon />
           <span>
-            STL stores triangles only. Use Boolean union first if you need a continuous solid.
-            Meshes are not automatically made watertight.
+            {archive
+              ? 'Each STL keeps its part’s position and scale. Unzip the files to arrange them in your slicer.'
+              : 'STL stores triangles only. Use Boolean union first if you need a continuous solid. Meshes are not automatically made watertight.'}
           </span>
         </div>
       ) : null}

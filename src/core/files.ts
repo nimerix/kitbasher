@@ -385,6 +385,27 @@ export function exportStl(parts: Part[]): ArrayBuffer {
   }
 }
 
+/** Keep each printable part separate, even when two have the same name.
+ * Numbering makes the order stable and keeps every entry at the archive root. */
+export function exportStlArchive(parts: Part[]): Uint8Array {
+  const bytes = parts.reduce((sum, part) => sum + 84 + 50 * triangleCount(part.geometry), 0);
+  // Bound both ZIP32 offsets and path length on extraction. Each entry has
+  // two headers, each containing its name (at most 253 UTF-8 bytes).
+  if (parts.length > 65535 || bytes + 600 * parts.length + 22 >= 2 ** 32)
+    throw new Error('The STL archive is too large. Export fewer parts at a time.');
+  const entries: Record<string, Uint8Array> = {};
+  const digits = Math.max(2, String(parts.length).length);
+  const encoder = new TextEncoder();
+  for (const [index, part] of parts.entries()) {
+    const number = String(index + 1).padStart(digits, '0');
+    const encoded = encoder.encode(safeFilename(part.name));
+    // Decode in streaming mode so a partial final code point is omitted.
+    const name = new TextDecoder().decode(encoded.subarray(0, 240), { stream: true });
+    entries[`${number} - ${name}.stl`] = new Uint8Array(exportStl([part]));
+  }
+  return zipSync(entries, { level: bytes > 2 ** 28 ? 0 : 1 });
+}
+
 export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
   // The shortest possible text for each element. Building past the limit takes 24 s to fail.
   const shortestText = parts.reduce(
