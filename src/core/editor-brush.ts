@@ -24,6 +24,12 @@ export const contactBrush = new Brush<State>({
   step: 0.5,
   slider: () => ({ scale: 'linear', min: 0.1, max: 20 }),
 });
+export const snapBrush = new Brush<State>({
+  radius: (state) => state.snapRadius,
+  write: (_, snapRadius) => useEditor.setState({ snapRadius }),
+  step: 0.1,
+  slider: (state) => partSlider(state, state.selected[0]),
+});
 const warpBrush = new Brush<State>({
   radius: warpBrushRadius,
   write: (state, radius) => state.setWarpBrushRadius(radius),
@@ -46,6 +52,7 @@ const sculptBrush = new Brush<State>({
 });
 
 export function activeBrush(state: State): EditorBrush | null {
+  if (state.tool === 'snaps' && state.snapMode === 'area') return snapBrush;
   if (state.tool === 'align' && state.operation.mode === 'surface') return contactBrush;
   if (paintingWarpRegion(state) || paintingWarpArea(state)) return warpBrush;
   if (paintingRefine(state) || brushingRefine(state)) return refineBrush;

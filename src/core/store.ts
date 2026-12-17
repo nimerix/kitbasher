@@ -39,7 +39,8 @@ import {
   validateJoint,
 } from './constraints';
 import { solveAlignment } from './alignment';
-import { alignmentPartDisplay } from './alignment-visibility';
+import { paintSnapMask, replaceEditedPart, replaceGuides } from './snap-guides';
+import { alignmentPartDisplay, partDisplay } from './alignment-visibility';
 import { fitAnchors } from './anchor-fit';
 import {
   clipLimits,
@@ -229,6 +230,7 @@ import type {
   PlaneConstraint,
   Part,
   Pin,
+  SnapGuide,
   SceneDocument,
   SceneLighting,
   SurfacePatch,
@@ -578,6 +580,11 @@ interface EditorState {
   anchorPicking: boolean;
   activePin: string | null;
   pinPicking: Pin['kind'] | null;
+  snapMode: SnapGuide['kind'];
+  snapDraft: { partId: string; points: Vec3[] } | null;
+  snapStroke: { partId: string; changed: boolean } | null;
+  snapRadius: number;
+  activeSnap: string | null;
   painting: boolean;
   brushRadius: number;
   brushErase: boolean;
@@ -666,6 +673,12 @@ interface EditorState {
   ) => void;
   removeFitAnchor: (partId: string, anchorId: string) => void;
   rebaseFitAnchors: (partId: string) => void;
+  setSnapMode: (mode: SnapGuide['kind']) => void;
+  undoSnapPick: () => void;
+  pickSnap: (hit: SurfacePoint) => void;
+  finishSnapCurve: () => void;
+  paintSnapArea: (hit: SurfacePoint, face: number, erase?: boolean, begin?: boolean) => void;
+  removeSnap: (partId: string, id: string) => void;
   addPin: (point: SurfacePoint) => void;
   updatePin: (
     partId: string,
@@ -960,6 +973,9 @@ const toolChange = (state: EditorState, tool: Tool): Partial<EditorState> => {
   const pair = mode === 'surface' ? emptySurfacePair() : null;
   return {
     tool,
+    snapDraft: tool === state.tool ? state.snapDraft : null,
+    snapStroke: null,
+    activeSnap: null,
     sculpt: tool === 'sculpt' ? state.sculpt : null,
     pinPicking:
       tool === 'pins' && !state.scene.parts.find((p) => p.id === state.selected[0])?.pins?.length
@@ -2063,6 +2079,33 @@ function appliedWarpGeometry(source: BufferGeometry, output: WarpOutput) {
   return geometry;
 }
 
+function snapPart(state: EditorState, id: string) {
+  if (
+    state.tool !== 'snaps' ||
+    state.navigationMode ||
+    state.temporaryOrbit ||
+    state.pivotPicking ||
+    state.view.explode
+  )
+    return;
+  const part = state.scene.parts.find((p) => p.id === id);
+  if (!part?.visible || partDisplay(state, id) !== 'solid') return;
+  if (part.locked) {
+    state.notify('Unlock the part to edit its snap guides.', 'info');
+    return;
+  }
+  return part;
+}
+
+function addSnapGuide(state: EditorState, part: Part, guide: SnapGuide) {
+  return {
+    ...changed(state, replaceGuides(state.scene, part, [...(part.snaps ?? []), guide])),
+    selected: [part.id],
+    activeSnap: guide.id,
+    snapDraft: null,
+  };
+}
+
 const changed = (state: EditorState, scene: SceneDocument, checkpoint = true) => {
   const base = committedScene(state);
   let past = checkpoint
@@ -2178,10 +2221,13 @@ function restoreHistoryScene(
     revision: state.revision + 1,
     selected: state.selected.filter((id) => scene.parts.some((part) => part.id === id)),
     ...restoredIsolated(state, scene),
+    snapDraft: null,
+    snapStroke: null,
+    activeSnap: null,
     operation: blankOperation(),
     // Keep placement tools ready for another adjustment after undo.
     tool:
-      sculpt || ['translate', 'rotate', 'scale', 'transform'].includes(state.tool)
+      sculpt || ['translate', 'rotate', 'scale', 'transform', 'snaps'].includes(state.tool)
         ? state.tool
         : 'select',
     sculpt,
@@ -2256,6 +2302,11 @@ export const useEditor = create<EditorState>((set, get) => ({
   anchorPicking: false,
   activePin: null,
   pinPicking: null,
+  snapMode: 'point',
+  snapDraft: null,
+  snapStroke: null,
+  activeSnap: null,
+  snapRadius: 2,
   painting: false,
   brushRadius: 3,
   brushErase: false,
@@ -2562,6 +2613,93 @@ export const useEditor = create<EditorState>((set, get) => ({
         ...a,
         target: worldPoint(part, { partId, point: a.point, normal: [0, 1, 0] }).toArray(),
       })),
+    });
+  },
+  setSnapMode: (snapMode) =>
+    set({ snapMode, snapDraft: null, snapStroke: null, painting: false, activeSnap: null }),
+  undoSnapPick: () =>
+    set(({ snapDraft }) => ({
+      snapDraft:
+        snapDraft && snapDraft.points.length > 1
+          ? { ...snapDraft, points: snapDraft.points.slice(0, -1) }
+          : null,
+    })),
+  pickSnap: (hit) => {
+    const state = get();
+    const { snapMode, snapDraft } = state;
+    if (snapMode === 'area' || !hit.point.every(Number.isFinite)) return;
+    const part = snapPart(state, hit.partId);
+    if (!part) return;
+    if (snapDraft && snapDraft.partId !== part.id) {
+      state.notify('Finish this guide on the same part or press Esc to start over.', 'info');
+      return;
+    }
+    if (snapMode === 'point') {
+      set(addSnapGuide(state, part, { kind: 'point', id: uid(), point: hit.point }));
+      return;
+    }
+    const last = snapDraft?.points.at(-1);
+    if (last && last.every((v, i) => v === hit.point[i])) return;
+    if (snapMode === 'line' && last) {
+      set(addSnapGuide(state, part, { kind: 'line', id: uid(), points: [last, hit.point] }));
+      return;
+    }
+    set({
+      selected: [part.id],
+      activeSnap: null,
+      snapDraft: { partId: part.id, points: [...(snapDraft?.points ?? []), hit.point] },
+    });
+  },
+  finishSnapCurve: () => {
+    const state = get();
+    const draft = state.snapDraft;
+    if (state.snapMode !== 'curve' || !draft || draft.points.length < 3) return;
+    const part = snapPart(state, draft.partId);
+    if (part) set(addSnapGuide(state, part, { kind: 'curve', id: uid(), points: draft.points }));
+  },
+  paintSnapArea: (hit, face, erase = false, begin = false) => {
+    const state = get();
+    if (state.snapMode !== 'area' || (!begin && state.snapStroke?.partId !== hit.partId)) return;
+    const part = snapPart(state, hit.partId);
+    if (!part) return;
+    const checkpoint = begin || !state.snapStroke?.changed;
+    try {
+      const edit = paintSnapMask(part, hit, face, state.snapRadius, erase || state.brushErase);
+      if (!edit && !begin) return;
+      set({
+        ...(begin ? { selected: [part.id], painting: true } : {}),
+        snapStroke: { partId: part.id, changed: !!edit },
+        ...(edit
+          ? {
+              ...changed(state, replaceGuides(state.scene, part, edit.snaps), checkpoint),
+              activeSnap: edit.activeSnap,
+            }
+          : {}),
+      });
+    } catch (error) {
+      state.endPaintStroke();
+      state.notify(
+        error instanceof RangeError
+          ? 'This mesh has too many edges to paint.'
+          : (error as Error).message,
+        'error',
+      );
+    }
+  },
+  removeSnap: (partId, id) => {
+    const state = get();
+    const part = snapPart(state, partId);
+    if (!part?.snaps?.some((g) => g.id === id)) return;
+    set({
+      ...changed(
+        state,
+        replaceGuides(
+          state.scene,
+          part,
+          part.snaps.filter((g) => g.id !== id),
+        ),
+      ),
+      activeSnap: null,
     });
   },
   addPin: (point) => {
@@ -2881,7 +3019,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     return true;
   },
   endPaintStroke: () => {
-    if (get().painting) set({ painting: false });
+    if (get().painting) set({ painting: false, snapStroke: null });
   },
   undoPaintStroke: () => {
     const { warp, paintHistory } = get();
@@ -3729,12 +3867,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         ? state.future.length
           ? { future: [] }
           : {}
-        : changed(state, {
-            ...state.scene,
-            parts: state.scene.parts.map((candidate) =>
-              candidate.id === part.id ? { ...part, geometry } : candidate,
-            ),
-          })),
+        : changed(state, replaceEditedPart(state.scene, part, { ...part, geometry }))),
       sculpt: {
         ...sculpt,
         revision: nextSculptRevision(),
@@ -3868,10 +4001,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     disposeRefinePreview(refine.preview);
     const build = refineBuild();
     set({
-      ...changed(state, {
-        ...state.scene,
-        parts: state.scene.parts.map((p) => (p.id === part.id ? refined : p)),
-      }),
+      ...changed(
+        state,
+        replaceEditedPart(
+          state.scene,
+          part,
+          refined,
+          !omit && mesh.corners === refine.start?.mesh.corners,
+        ),
+      ),
       refine: next,
     });
     preparePicking(geometry);
@@ -5737,6 +5875,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       pivot: undefined,
       anchors: undefined,
       pins: undefined,
+      snaps: undefined,
       groupId: undefined,
     }));
     const parts = state.scene.parts.flatMap((part) =>
@@ -5768,6 +5907,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       source: `${label} · ${part.source}`,
       anchors: undefined,
       pins: undefined,
+      snaps: undefined,
       visible: keepOriginal ? true : part.visible,
     };
     set({
@@ -5823,6 +5963,10 @@ export const useEditor = create<EditorState>((set, get) => ({
       anchorPicking: false,
       activePin: null,
       pinPicking: null,
+      snapMode: 'point',
+      snapDraft: null,
+      snapStroke: null,
+      activeSnap: null,
       navigationMode: null,
       temporaryOrbit: false,
       precision: false,
@@ -5844,6 +5988,9 @@ export const useEditor = create<EditorState>((set, get) => ({
       return {
         scene,
         freeTransform: null,
+        snapDraft: null,
+        snapStroke: null,
+        ...(state.tool === 'snaps' ? { painting: false } : {}),
         selected: state.selected.filter((id) => ids.has(id)),
         revision: state.revision + 1,
         ...(removed.length
