@@ -101,6 +101,8 @@ import { useShortcut, withShortcut } from '../core/preferences';
 import { AnnotationLayer, ProjectionTracker, ViewProjection } from './Annotations';
 import { IconButton, useDismiss } from './ui';
 import { CameraNavigation, CameraRig } from './CameraNavigation';
+import { SnapOverlay } from './SnapOverlay';
+import { SnapPrompt } from './SnapControls';
 import { PaintCursor, SurfacePaintOverlay } from './SurfacePainter';
 import { displayedPosition, explodeFrame } from '../core/navigation';
 import type { ExplodeFrame } from '../core/navigation';
@@ -148,7 +150,17 @@ const noRaycast = () => false;
 const RefineOverlay = lazy(() =>
   import('./RefineOverlay').then(({ RefineOverlay }) => ({ default: RefineOverlay })),
 );
-const toolsPicking = ['align', 'joint', 'measure', 'anchors', 'pins', 'warp', 'refine', 'sculpt'];
+const toolsPicking = [
+  'align',
+  'joint',
+  'measure',
+  'anchors',
+  'pins',
+  'snaps',
+  'warp',
+  'refine',
+  'sculpt',
+];
 // A press on a gizmo handle also reaches whatever lies under it, but it is not a selection click.
 let gizmoPressed = false;
 const gizmoWasPressed = () => gizmoPressed;
@@ -277,6 +289,10 @@ const PartMesh = memo(function PartMesh({
       state.setPartPivot(toSurface(event));
       return;
     }
+    if (state.tool === 'snaps') {
+      state.pickSnap(toSurface(event));
+      return;
+    }
     if (state.tool === 'pins') {
       if (state.pinPicking) state.addPin(toSurface(event));
       else state.select(part.id);
@@ -336,7 +352,7 @@ const PartMesh = memo(function PartMesh({
       return;
     }
     if (state.tool === 'align' && state.operation.mode === 'surface') return;
-    if (['align', 'joint', 'measure'].includes(tool)) {
+    if (['align', 'joint', 'measure', 'snaps'].includes(tool)) {
       if (explode) {
         state.notify('Reset the exploded view before picking surfaces.', 'info');
         return;
@@ -397,7 +413,10 @@ const PartMesh = memo(function PartMesh({
               state.pivotPicking
             )
               return;
-            if (state.tool === 'align' && state.operation.mode === 'surface') {
+            if (state.tool === 'snaps' && state.snapMode === 'area') {
+              event.stopPropagation();
+              state.paintSnapArea(toSurface(event), event.faceIndex, event.altKey, true);
+            } else if (state.tool === 'align' && state.operation.mode === 'surface') {
               event.stopPropagation();
               state.paintSurface(toSurface(event), event.faceIndex, event.altKey, true);
             } else if (paintingWarpRegion(state)) {
@@ -412,11 +431,13 @@ const PartMesh = memo(function PartMesh({
           }}
           onPointerMove={(event) => {
             const state = useEditor.getState();
+            const snapArea = state.tool === 'snaps' && state.snapMode === 'area';
             const contact = state.tool === 'align' && state.operation.mode === 'surface';
             const refineBrush =
               state.refine?.partId === part.id && (paintingRefine(state) || brushingRefine(state));
             if (
               (!contact &&
+                !snapArea &&
                 !paintingWarpRegion(state) &&
                 !paintingWarpArea(state) &&
                 !refineBrush) ||
@@ -439,6 +460,7 @@ const PartMesh = memo(function PartMesh({
             setBrushHit(point);
             if (!state.painting || !(event.buttons & 1)) return;
             if (contact) state.paintSurface(point, event.faceIndex, event.altKey);
+            else if (snapArea) state.paintSnapArea(point, event.faceIndex, event.altKey);
             // Refine paint is sampled by its own gesture.
             else if (!refineBrush) state.paintWarpRegion(point, event.faceIndex, event.altKey);
           }}
@@ -1296,6 +1318,7 @@ function Scene({
           <RefinePointerController pressed={gizmoWasPressed} />
           {tool === 'sculpt' ? <SculptPointer /> : null}
           <PinOverlay />
+          <SnapOverlay />
           <LightHandles />
           <AssemblyAnnotations />
           <GizmoHelper alignment="top-right" margin={[62, 66]}>
@@ -1423,6 +1446,7 @@ export function Viewport() {
                 tool === 'align' ||
                 tool === 'joint' ||
                 tool === 'measure' ||
+                tool === 'snaps' ||
                 tool === 'sculpt'
               )
                 return;
@@ -1447,6 +1471,8 @@ export function Viewport() {
           {keys.pivot ? <kbd>{keys.pivot}</kbd> : null}
           <button onClick={() => useEditor.getState().setPivotPicking(false)}>Cancel</button>
         </div>
+      ) : !navigationMode && tool === 'snaps' ? (
+        <SnapPrompt />
       ) : !navigationMode && tool === 'align' && op.mode === 'surface' ? (
         <div className="pick-prompt paint-prompt">
           <span>

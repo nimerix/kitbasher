@@ -288,6 +288,10 @@ export function useKeyboard(openScene: () => void, searchParts: () => void) {
             state.setNavigationMode(null);
             return;
           }
+          if (state.tool === 'snaps' && state.snapDraft) {
+            useEditor.setState({ snapDraft: null });
+            return;
+          }
           if (state.tool === 'sculpt') {
             if (!afterReleasedSculpt(() => {})) state.cancelSculptStroke();
             return;
@@ -302,6 +306,12 @@ export function useKeyboard(openScene: () => void, searchParts: () => void) {
         }
         case 'delete':
           event.preventDefault();
+          if (state.tool === 'snaps') {
+            if (state.snapDraft) state.undoSnapPick();
+            else if (state.activeSnap && state.selected[0])
+              state.removeSnap(state.selected[0], state.activeSnap);
+            return;
+          }
           if (state.tool === 'warp' && state.warp) {
             if (state.warp.stage === 'warp') state.removeWarpPoints();
           } else if (state.tool === 'refine') refineKey(state, 'delete');
@@ -309,6 +319,11 @@ export function useKeyboard(openScene: () => void, searchParts: () => void) {
           return;
         case 'apply':
           if (nativeActivation) return;
+          if (state.tool === 'snaps') {
+            event.preventDefault();
+            state.finishSnapCurve();
+            return;
+          }
           if (state.tool === 'refine') {
             event.preventDefault();
             refineKey(state, 'apply');

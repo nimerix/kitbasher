@@ -10,7 +10,14 @@ import {
 } from 'lucide-react';
 import { executeEditorCommand } from '../core/commands';
 import { useShortcut, withShortcut } from '../core/preferences';
-import { liveHost, refineHoldsWork, refineStatus, useEditor, type RefineMode } from '../core/store';
+import {
+  selectedSnapKind,
+  liveHost,
+  refineHoldsWork,
+  refineStatus,
+  useEditor,
+  type RefineMode,
+} from '../core/store';
 import { refineLeaveHint } from './refine-panel';
 import { IconButton } from './ui';
 
@@ -43,6 +50,8 @@ function refineHints(
 }
 
 function useStatusHint(orbitHint: string) {
+  const snap = useEditor((s) => s.view.modelSnap && selectedSnapKind(s));
+  const snapArea = useEditor((s) => s.tool === 'snaps' && s.snapMode === 'area');
   const freeMode = useEditor((s) => s.freeTransform?.mode);
   const pivotPicking = useEditor((s) => s.pivotPicking),
     surfacePainting = useEditor((s) => s.tool === 'align' && s.operation.mode === 'surface');
@@ -89,7 +98,8 @@ function useStatusHint(orbitHint: string) {
     const cancelKeys = [pivot, cancel].filter(Boolean).join(' or ');
     return `Click a model surface to set its pivot${cancelKeys ? ` · ${cancelKeys} to cancel` : ''}`;
   }
-  if (surfacePainting) return `Drag to paint · Alt erases${sizing} · ${orbitHint} orbits`;
+  if (surfacePainting || snapArea)
+    return `Drag to paint · Alt erases${sizing} · ${orbitHint} orbits`;
   if (refineMode)
     return (
       refineSaid ??
@@ -113,6 +123,8 @@ function useStatusHint(orbitHint: string) {
       return 'Measure the distance between two surface points';
     case 'align':
       return `Pick source → target · ${orbitHint} orbits`;
+    case 'snaps':
+      return 'Place a point on the moving part · Mark a target on another part · Use Move to snap';
     case 'pins':
       return 'Place hard or soft pins on the surface · Move or rotate to adjust the part';
     case 'anchors':
@@ -120,9 +132,14 @@ function useStatusHint(orbitHint: string) {
     case 'joint':
       return 'Pick anchors to connect parts';
     case 'translate':
+    case 'transform':
+      if (snap)
+        return snap === 'point'
+          ? 'Snapped · Drag to pivot · Alt-drag to release'
+          : `Snapped · Drag to slide on the ${snap} · Alt-drag to release`;
+      return 'Hold Shift while dragging for 10× finer adjustment';
     case 'rotate':
     case 'scale':
-    case 'transform':
       return 'Hold Shift while dragging for 10× finer adjustment';
     default:
       return 'Shift + click to select multiple';

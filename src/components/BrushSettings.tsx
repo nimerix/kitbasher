@@ -2,7 +2,13 @@ import { useShallow } from 'zustand/react/shallow';
 import type { ReactNode } from 'react';
 import { Eraser, Paintbrush, Undo2 } from 'lucide-react';
 import { useEditor, paintingRefine, paintingWarpRegion } from '../core/store';
-import { activeBrush, contactBrush, refineBrush, type EditorBrush } from '../core/editor-brush';
+import {
+  activeBrush,
+  contactBrush,
+  refineBrush,
+  snapBrush,
+  type EditorBrush,
+} from '../core/editor-brush';
 import { useSliderEdit } from '../hooks/useSliderEdit';
 import { LogRangeInput, NumericInput } from './ui';
 
@@ -182,8 +188,8 @@ export function BrushSettings({ label = 'Brush radius' }: { label?: string }) {
     ) : (
       <RadiusFields brush={brush} label={label} />
     );
-  return painting || brush === contactBrush ? (
-    <PaintSettings full={brush !== refineBrush}>{fields}</PaintSettings>
+  return painting || brush === contactBrush || brush === snapBrush ? (
+    <PaintSettings full={brush !== refineBrush && brush !== snapBrush}>{fields}</PaintSettings>
   ) : (
     fields
   );
