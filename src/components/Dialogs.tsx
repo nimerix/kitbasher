@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -28,6 +28,7 @@ import { bindingsFor, formatBindings } from '../core/keybindings';
 import type { KeyActionId } from '../core/keybindings';
 import { usePreferences } from '../core/preferences';
 import {
+  arrangeForPrint,
   download,
   downloadScene,
   export3mf,
@@ -37,6 +38,7 @@ import {
   exportStlArchive,
   importModels,
   modelDimensions,
+  printSpacing,
   safeFilename,
 } from '../core/files';
 import type { ImportOptions } from '../core/files';
@@ -58,20 +60,31 @@ function ExportDialog() {
     notify = useEditor((s) => s.notify);
   const [format, setFormat] = useState<ExportFormat>('glb'),
     [separate, setSeparate] = useState(false),
+    [arrange, setArrange] = useState(false),
     [scope, setScope] = useState('all'),
     [name, setName] = useState(scene.name),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const parts = scene.parts.filter((p) =>
-    scope === 'selected' ? selected.includes(p.id) : scope === 'visible' ? p.visible : true,
+  const selection = useMemo(
+    () =>
+      scene.parts.filter((p) =>
+        scope === 'selected' ? selected.includes(p.id) : scope === 'visible' ? p.visible : true,
+      ),
+    [scene.parts, scope, selected],
   );
-  const dimensions = modelDimensions(parts);
+  const layout = useMemo(
+    () => (format === '3mf' && arrange && selection.length > 1 ? arrangeForPrint(selection) : null),
+    [format, arrange, selection],
+  );
+  const parts = layout?.parts ?? selection;
+  const dimensions = layout?.dimensions ?? modelDimensions(parts);
   const archive = format === 'stl' && parts.length > 1 && separate;
   const options: {
     id: ExportFormat;
     name: string;
     ext: string;
     description: string;
+    summary: string;
     icon: typeof Box;
   }[] = [
     {
@@ -79,6 +92,7 @@ function ExportDialog() {
       name: 'Blender / glTF',
       ext: '.glb',
       description: 'Separate objects, names, colors & transforms',
+      summary: 'Meters in GLB · real-world size in Blender',
       icon: Box,
     },
     {
@@ -86,6 +100,7 @@ function ExportDialog() {
       name: 'Blender with joints',
       ext: '.zip',
       description: 'GLB + Blender script that creates a .blend file',
+      summary: 'Joint anchors & axis locks included',
       icon: Link2,
     },
     {
@@ -93,6 +108,9 @@ function ExportDialog() {
       name: 'Multipart model',
       ext: '.3mf',
       description: 'Separate parts, placement & millimeter scale',
+      summary: layout
+        ? 'Width × depth × height in millimeters'
+        : 'Millimeters · independent mesh objects',
       icon: Package,
     },
     {
@@ -100,6 +118,7 @@ function ExportDialog() {
       name: 'Print-ready geometry',
       ext: archive ? '.zip' : '.stl',
       description: 'A single binary STL or one STL per part',
+      summary: 'Millimeters · Y-up converted to Z-up',
       icon: Layers3,
     },
     {
@@ -107,9 +126,11 @@ function ExportDialog() {
       name: 'Kitbasher scene',
       ext: '.kitbash',
       description: 'Editable parts, joints, colors & source metadata',
+      summary: 'Complete assembly data included',
       icon: FileJson,
     },
   ];
+  const option = options.find((o) => o.id === format)!;
   const close = () => {
     if (!busy) useEditor.getState().setModal(null);
   };
@@ -132,9 +153,7 @@ function ExportDialog() {
       if (archive) await download(exportStlArchive(parts), `${filename}.zip`, 'application/zip');
       else if (format === 'stl') await download(exportStl(parts), `${filename}.stl`, 'model/stl');
       if (format === 'kitbash') await downloadScene(document, name);
-      notify(
-        `Exported ${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · ${options.find((o) => o.id === format)!.ext}`,
-      );
+      notify(`Exported ${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · ${option.ext}`);
       useEditor.getState().setModal(null);
     } catch (error) {
       // 3MF is XML text, so a dense assembly can exceed the browser's string limit.
@@ -198,14 +217,14 @@ function ExportDialog() {
               </option>
             </select>
           </label>
-          {format === 'stl' && parts.length > 1 && (
+          {(format === 'stl' || format === '3mf') && parts.length > 1 && (
             <label className="mesh-check export-separate">
               <input
                 type="checkbox"
-                checked={separate}
-                onChange={(e) => setSeparate(e.target.checked)}
+                checked={format === '3mf' ? arrange : separate}
+                onChange={(e) => (format === '3mf' ? setArrange : setSeparate)(e.target.checked)}
               />
-              One STL per part (ZIP)
+              {format === '3mf' ? 'Space parts apart for printing' : 'One STL per part (ZIP)'}
             </label>
           )}
           <div className="export-summary">
@@ -220,17 +239,7 @@ function ExportDialog() {
                 .join(' × ')}{' '}
               mm
             </span>
-            <small>
-              {format === 'glb'
-                ? 'Meters in GLB · real-world size in Blender'
-                : format === '3mf'
-                  ? 'Millimeters · independent mesh objects'
-                  : format === 'stl'
-                    ? 'Millimeters · Y-up converted to Z-up'
-                    : format === 'blender'
-                      ? 'Joint anchors & axis locks included'
-                      : 'Complete assembly data included'}
-            </small>
+            <small>{option.summary}</small>
           </div>
           <p className="export-note">
             <ShieldCheck size={13} />
@@ -252,8 +261,9 @@ function ExportDialog() {
         <div className="dialog-info">
           <InfoIcon />
           <span>
-            3MF keeps each part separate. Joint constraints and material colors are preserved in
-            .kitbash and the Blender package.
+            {layout
+              ? `Parts keep their orientation, with at least ${printSpacing} mm between them. Check bed size and supports in your slicer. The scene stays assembled.`
+              : '3MF keeps the assembled positions. Arrange parts in your slicer to print them separately. Use .kitbash or the Blender package for joints and material colors.'}
           </span>
         </div>
       ) : null}

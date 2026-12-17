@@ -442,6 +442,7 @@ export const assemblyGuides: DocArticle[] = [
           'Select Piece A or Piece B to inspect each face. Choose Both and slide Separate pieces to Together to check the seam. Back lets you revise a key or the plane.',
           'Choose Apply cut. Both parts are selected. Undo restores the original in one step. If you want another cut, select just the piece you need.',
           'For separate files, choose Export → Print-ready geometry. Set Include to Selected parts, check One STL per part (ZIP) and choose Export assembly. Unzip the files and check the scale, orientation and walls in your slicer.',
+          'For a single 3MF, choose Multipart model → Selected parts and check Space parts apart for printing. Check that the layout fits your printer and adjust support settings in your slicer.',
         ],
         paragraphs: [
           'Keep hidden original retains the source in the scene. It stays on when the source has anchors, pins, joints or plane constraints. Those links stay on the original. All parts includes hidden originals, so check the part count before exporting.',
