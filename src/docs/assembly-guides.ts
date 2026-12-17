@@ -387,6 +387,71 @@ export const assemblyGuides: DocArticle[] = [
     related: ['sculpt', 'refine', 'flush-fit', 'inspection'],
   },
   {
+    id: 'cut-model',
+    title: 'Cut a model',
+    searchTitle: 'Split a model with alignment keys for 3D printing',
+    description:
+      'Detach a limb or split a miniature into smaller pieces. Add matching pegs and sockets, set the clearance and export a separate STL for each piece.',
+    group: 'Build & assemble',
+    icon: 'cut',
+    intro:
+      'Cut model divides a closed solid into two parts that keep their original positions. Try it on the Torso shell in the Scout sample. You can cut either piece again to make more parts.',
+    image: {
+      src: './images/cut-review.webp',
+      alt: 'Scout’s torso split horizontally with a D-shaped peg on the orange lower piece and the blue upper piece lifted away.',
+      caption:
+        'Separate pieces opens a gap for inspection. Apply cut puts the two pieces back together.',
+    },
+    sections: [
+      {
+        id: 'set-plane',
+        title: 'Choose where to cut',
+        steps: [
+          'Select one visible, unlocked part. Choose Cut in the toolbar or right-click the part and choose Cut model. On a phone, open More tools.',
+          'Choose a world axis. Click the model to position the plane or set Offset in millimeters from the center. Adjust Pitch and Yaw for a slanted seam.',
+          'Drag to orbit and check both sides, then choose Set plane. The outline shows where the plane passes through solid material.',
+          'If Cut through appears, choose All sections or a single highlighted section. For example, a plane through two legs can detach one leg and leave the other attached.',
+        ],
+        paragraphs: [
+          'Use a closed mesh with consistent face directions. Repair open or non-manifold edges first. A plane passing through a gap or just touching the outside cannot split the model.',
+        ],
+      },
+      {
+        id: 'alignment-keys',
+        title: 'Fit the pieces together',
+        image: {
+          src: './images/cut-keys.webp',
+          alt: 'A numbered D-shaped key on the gridded torso cut face, with diameter and depth set to 4 mm and clearance to 0.15 mm.',
+          caption: 'The orange shape is the peg. The outer outline shows the socket opening.',
+        },
+        steps: [
+          'For a flat joint, leave the face empty. To add a key, click the face or choose Add key. Drag a numbered key or enter its X and Y coordinates to move it.',
+          'Choose D-shaped for a flat edge that resists twisting. To prevent rotation with round keys, place two apart from each other.',
+          'Set Diameter, Depth and Clearance in millimeters. These settings apply to every key on this cut. The keys start on piece A and the matching sockets on B. Choose Put keys on piece B to swap them.',
+          'Choose Preview cut. If sockets overlap or one would break through a wall, move the indicated key, reduce its size or switch sides.',
+        ],
+        note: {
+          title: 'Allow for your printer',
+          text: 'Clearance adds space on each side and at the tip. At 0.15 mm, a 4 mm round peg gets a socket about 4.3 mm across and 0.15 mm deeper than the peg. Adjust the clearance for your printer and material. Test the fit before printing a full set.',
+        },
+      },
+      {
+        id: 'save-pieces',
+        title: 'Inspect and print the pieces',
+        steps: [
+          'Select Piece A or Piece B to inspect each face. Choose Both and slide Separate pieces to Together to check the seam. Back lets you revise a key or the plane.',
+          'Choose Apply cut. Both parts are selected. Undo restores the original in one step. If you want another cut, select just the piece you need.',
+          'For separate files, choose Export → Print-ready geometry. Set Include to Selected parts, check One STL per part (ZIP) and choose Export assembly. Unzip the files and check the scale, orientation and walls in your slicer.',
+        ],
+        paragraphs: [
+          'Keep hidden original retains the source in the scene. It stays on when the source has anchors, pins, joints or plane constraints. Those links stay on the original. All parts includes hidden originals, so check the part count before exporting.',
+        ],
+        reference: { guide: 'export', section: 'choose-a-format', label: 'Compare export formats' },
+      },
+    ],
+    related: ['parts', 'transforms', 'measurement', 'export'],
+  },
+  {
     id: 'sculpt',
     title: 'Sculpt a part',
     searchTitle: 'Sculpt details on a miniature STL in your browser',

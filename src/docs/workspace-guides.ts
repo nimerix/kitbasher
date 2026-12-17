@@ -223,7 +223,7 @@ export const workspaceGuides: DocArticle[] = [
     group: 'Inspect & finish',
     icon: 'download',
     intro:
-      'Keep a .kitbash copy before merging anything. For a miniature with two head options, hide the spare head and export Visible parts. Use 3MF to keep the pieces separate or STL to send the selected triangles in a single file.',
+      'Keep a .kitbash copy before merging anything. For a miniature with two head options, hide the spare head and export Visible parts. Use 3MF for separate objects in one file. STL can send all the selected triangles together or save one file per part.',
     image: {
       src: './images/export.webp',
       alt: 'Export dialog showing GLB, Blender with joints, 3MF, STL, and Kitbasher scene options.',
@@ -258,9 +258,9 @@ export const workspaceGuides: DocArticle[] = [
               'A multipart printing workflow; this exporter omits colors and joints.',
             ],
             [
-              'Print-ready geometry · .stl',
-              'One binary file containing the chosen triangles.',
-              'A triangle-only printing handoff; no colors, names, or joints.',
+              'Print-ready geometry · .stl or .zip',
+              'One binary STL or a ZIP containing a numbered STL for each part.',
+              'Print the entire selection or arrange individual pieces in a slicer. STL stores triangles without colors or joints.',
             ],
           ],
         },
@@ -272,6 +272,7 @@ export const workspaceGuides: DocArticle[] = [
           'Choose Export or Ctrl/⌘ + Shift + E.',
           'Select the file format and edit File name.',
           'Set Include to All parts, Visible parts, or Selected parts.',
+          'For separate STLs, choose Print-ready geometry and check One STL per part (ZIP). This option appears when you include at least two parts. Each file keeps its part’s scale and position.',
           'Review the part count and dimensions in millimeters.',
           'Choose Export assembly and wait for the browser download.',
           'Open the result in the receiving application and verify scale, orientation, and the intended part count.',
@@ -326,7 +327,7 @@ export const workspaceGuides: DocArticle[] = [
         ],
       },
     ],
-    related: ['workflows', 'inspection', 'saving', 'performance', 'display', 'joints'],
+    related: ['cut-model', 'workflows', 'inspection', 'saving', 'performance', 'display', 'joints'],
   },
   {
     id: 'display',
@@ -588,7 +589,7 @@ export const workspaceGuides: DocArticle[] = [
         title: 'Choose workable formats and subsets',
         paragraphs: [
           'All open meshes still occupy device memory and GPU resources. There is no fixed overall import size limit, but individual GPU buffers and text formats impose limits. STL and OBJ are read incrementally; embedded GLTF and the model text in 3MF face browser text limits.',
-          'Contact painting and Boolean union are limited to 10 million triangles per part in the app. Very dense interference reports can be partial. GLB and 3MF exports have additional format limits; use STL or .kitbash, or export a subset, when the export dialog explains that a scene is too large. Display optimization does not reduce these source-geometry limits.',
+          'Cut model, contact painting and Boolean union are limited to 10 million triangles per part in the app. Very dense interference reports can be partial. GLB and 3MF exports have additional format limits. Use STL or .kitbash, or export a subset, when the export dialog explains that a scene is too large. Display optimization does not reduce these source-geometry limits.',
         ],
       },
     ],

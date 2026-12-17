@@ -491,12 +491,14 @@ export const startGuides: DocArticle[] = [
       },
       {
         id: 'context-and-merge',
-        title: 'Context actions and permanent combinations',
+        title: 'Context actions, cutting and merging',
         image: referenceImages.contextActions,
         paragraphs: [
           'Right-click a component in the viewport or Parts panel for transform, clipboard, rename, delete, group, alignment, painting, joints, merge, inspection, isolation, visibility, and lock actions. Right-clicking a selected part preserves the whole selection. Shift + F10 or the Menu key also opens the context menu.',
+          'Cut components moves the selection to the clipboard. Cut model splits one closed part into two pieces with optional alignment keys for printing.',
           'Merge selected replaces selected parts and their joints with one mesh object. Combine meshes preserves the original triangles; Boolean union attempts to fuse overlapping solid volumes. Save a scene copy before merging if you want the separate assembly available later. Undo reverses the merge while that history remains available.',
         ],
+        reference: { guide: 'cut-model', section: 'set-plane', label: 'Cut apart a full model' },
       },
     ],
     related: ['joints', 'planes', 'navigation', 'inspection'],

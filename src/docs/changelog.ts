@@ -21,6 +21,22 @@ export interface Release {
 export const releases: Release[] = [
   {
     date: '2026-12-16',
+    title: 'Cut models with alignment keys',
+    changes: [
+      {
+        kind: 'new',
+        text: 'Use Cut to detach a limb or split a model for printing. Add D-shaped or round keys, set the socket clearance and preview the fit before applying the cut.',
+        guide: 'cut-model',
+      },
+      {
+        kind: 'new',
+        text: 'Choose One STL per part in Export to download separate files together in a ZIP.',
+        guide: 'export',
+      },
+    ],
+  },
+  {
+    date: '2026-12-16',
     title: 'Miniature conversions and scan cleanup',
     changes: [
       {

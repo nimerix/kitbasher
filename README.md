@@ -294,6 +294,27 @@ Larger meshes use BVH-accelerated picking; rendering pauses when the view is idl
 100,000 triangles, picking is prepared in the background: the mesh draws and can be selected
 in the parts list straight away, and can be clicked when the status bar notice clears.
 
+## Cut a model into printable pieces
+
+Select one visible, unlocked solid and choose **Cut**. On a phone, open **More tools**.
+
+1. Pick an axis and click the model to place the plane. Adjust **Offset**, **Pitch** and
+   **Yaw**, then choose **Set plane**. When the plane crosses several detachable pieces,
+   use **Cut through** to isolate just one, such as a single leg.
+2. Leave the face flat or click it to add matching keys and sockets. A D-shaped key
+   resists twisting. You can also use two round keys. Set the diameter, depth and
+   clearance in millimeters. The default 0.15 mm clearance applies on each side and
+   at the tip. Adjust it for your printer and material.
+3. Choose **Preview cut** to check the pieces separately or together. **Apply cut**
+   selects both pieces in their original positions. Select either piece to cut it again.
+   Undo restores the original. A linked original stays hidden with its assembly links.
+4. Choose **Export → Print-ready geometry → Selected parts → One STL per part (ZIP)**.
+   Unzip the STLs and check each piece in your slicer.
+
+Cut model needs a closed, consistently oriented mesh. It checks for overlapping
+sockets and keys that would break through a surface. Check wall thickness and test the
+fit before printing the full model.
+
 ## High-poly scans
 
 **Display → Scan detail** defaults to **Automatic**. Scans with at least 100,000 triangles
@@ -449,7 +470,7 @@ still evade sampling; use interference inspection for the final fit.
 ## Background activity and notifications
 
 The **Background activity** button in the header shows queued and running interference
-checks, surface indexing, viewport optimization, mesh processing, Boolean merges, and
+checks, surface indexing, viewport optimization, mesh processing, model cuts, Boolean merges, and
 Drive uploads. Each job shows its current stage, elapsed time, and measured progress
 when available. Percentages describe the named stage; operations without measurable
 progress show an indeterminate bar. Cancel supported jobs from the panel. Mesh and
@@ -672,7 +693,8 @@ retains separate objects but does not store colors or joints in this exporter. 3
 is XML text, so very dense assemblies report an error (one of 5 million triangles did
 in testing); use GLB or STL for those.
 STL contains no names, colors, or joint data and does not automatically union
-overlapping geometry.
+overlapping geometry. With multiple parts, **One STL per part (ZIP)** keeps
+their names in the filenames and preserves their scale and placement.
 
 ## Navigation and shortcuts
 
@@ -970,7 +992,7 @@ Limits that remain, each reported with an explanation:
   in STL or OBJ. Indexed GLB meshes share vertices, so they go further.
 - **Text formats:** embedded `.gltf` files and the model text inside a `.3mf` are limited to
   512 MiB. A 3MF near that limit holds the interface for about 26 seconds. Prefer GLB.
-- **Contact paint and Boolean union:** 10 million triangles per part. The first paint stroke
+- **Cut model, contact paint and Boolean union:** 10 million triangles per part. The first paint stroke
   on a mesh near that limit holds the interface for about 13 seconds.
 - **Clicking a mesh:** preparing one failed at 150 million triangles (120 million worked).
   It still draws, and can be selected in the parts list.
