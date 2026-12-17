@@ -23,8 +23,8 @@ export default defineConfig({
   base: './',
   appType: 'mpa',
   plugins: [react(), sitePlugin()],
-  // The mesh worker first imports this during an edit. Late optimization reloads the editor.
-  optimizeDeps: { include: ['three-bvh-csg'] },
+  // The workers first import these during edits. Late optimization reloads the editor.
+  optimizeDeps: { include: ['three-bvh-csg', 'manifold-3d'] },
   define: {
     'import.meta.env.VITE_BUILD_COMMIT': JSON.stringify(buildCommit()),
     'import.meta.env.VITE_RELEASE_COMMITS': JSON.stringify(JSON.stringify(releaseCommits())),

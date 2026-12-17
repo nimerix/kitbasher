@@ -83,3 +83,59 @@ export function hasAssemblyLinks(scene: SceneDocument, part: Part) {
     scene.constraints?.some((c) => c.sourceId === part.id || c.targetId === part.id)
   );
 }
+
+export function faceBounds(face: CutFace) {
+  let left = Infinity,
+    right = -Infinity,
+    bottom = Infinity,
+    top = -Infinity;
+  for (const loop of face)
+    for (const [x, y] of loop) {
+      left = Math.min(left, x);
+      right = Math.max(right, x);
+      bottom = Math.min(bottom, y);
+      top = Math.max(top, y);
+    }
+  return { left, bottom, right, top, width: right - left, height: top - bottom };
+}
+
+/** Distance to the nearest outline, negative in holes and outside. This is
+ * only a suggestion for an initial point. The worker checks the full depth. */
+export function faceDistance(face: CutFace, x: number, y: number) {
+  let inside = false,
+    best = Infinity;
+  for (const loop of face) {
+    let [a, b] = loop[loop.length - 1];
+    for (const [u, v] of loop) {
+      const dx = u - a,
+        dy = v - b;
+      if (b > y !== v > y && x < a + ((y - b) * dx) / dy) inside = !inside;
+      const length = dx * dx + dy * dy;
+      const t = length ? Math.max(0, Math.min(1, ((x - a) * dx + (y - b) * dy) / length)) : 0;
+      best = Math.min(best, (x - a - t * dx) ** 2 + (y - b - t * dy) ** 2);
+      a = u;
+      b = v;
+    }
+  }
+  return (inside ? 1 : -1) * Math.sqrt(best);
+}
+
+/** A keyboard-accessible starting point away from edges, existing keys and holes. */
+export function suggestKey(face: CutFace, keys: CutKeys) {
+  const { left, bottom, width, height } = faceBounds(face);
+  const radius = keys.diameter / 2 + keys.clearance;
+  let center: CutPoint = [left + width / 2, bottom + height / 2],
+    space = -Infinity;
+  const consider = (x: number, y: number) => {
+    let room = faceDistance(face, x, y);
+    for (const [u, v] of keys.centers) room = Math.min(room, Math.hypot(u - x, v - y) - radius);
+    if (room > space + 1e-6) {
+      space = room;
+      center = [x, y];
+    }
+  };
+  consider(...center);
+  for (let i = 1; i < 20; i++)
+    for (let j = 1; j < 20; j++) consider(left + (width * i) / 20, bottom + (height * j) / 20);
+  return { center, space };
+}

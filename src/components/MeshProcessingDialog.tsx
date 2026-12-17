@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { BufferGeometry } from 'three';
+import { hasAssemblyLinks } from '../core/cut';
 import { triangleCount } from '../core/geometry';
 import { processMeshInWorker } from '../core/mesh-job';
 import {
@@ -44,12 +45,7 @@ export function MeshProcessingDialog() {
   );
   const { part } = input;
   const scene = useEditor((s) => s.scene);
-  const linked =
-    part &&
-    (!!part.anchors?.length ||
-      !!part.pins?.length ||
-      scene.joints.some((j) => j.parentId === part.id || j.childId === part.id) ||
-      scene.constraints?.some((c) => c.sourceId === part.id || c.targetId === part.id));
+  const linked = part && hasAssemblyLinks(scene, part);
   const close = () => useEditor.getState().setModal(null);
   const clearResult = () => {
     owned.current?.dispose();

@@ -22,18 +22,19 @@ import {
   Scaling,
   ScanLine,
   Shield,
+  ScissorsLineDashed,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react';
 import { clipLimits } from '../core/clipping';
-import { chooseTransformTool } from '../core/commands';
+import { chooseTransformTool, executeEditorCommand } from '../core/commands';
 import {
   primaryShortcutText,
   usePreferences,
   useShortcut,
   withShortcut,
 } from '../core/preferences';
-import { useEditor } from '../core/store';
+import { cutSource, useEditor } from '../core/store';
 import { moveSteps, rotationSteps } from './TransformAdjustments';
 import { IconButton, NumericInput, useDismiss } from './ui';
 
@@ -81,6 +82,13 @@ const operations = [
   ['joint', 'Joint', 'Create joint', 'joint', Link2],
   ['pins', 'Pin', 'Pin parts in space', null, Pin],
   ['anchors', 'Anchors', 'Rigid anchor fit', 'anchors', Crosshair],
+  [
+    'cutModel',
+    'Cut',
+    'Cut a model into pieces with optional alignment keys',
+    null,
+    ScissorsLineDashed,
+  ],
   ['merge', 'Merge', 'Merge selected parts', null, GitMerge],
   ['warp', 'Warp', 'Warp a scanned surface', 'warp', Grid3x3],
   ['refine', 'Refine', 'Refine edges and surfaces on a scan', 'refine', Sparkles],
@@ -92,6 +100,7 @@ function OperationTools() {
   const active = useEditor((s) =>
     s.tool === 'align' && s.operation.mode === 'surface' ? 'paint' : s.tool,
   );
+  const canCut = useEditor((s) => !!cutSource(s));
   const canMerge = useEditor((s) => s.selected.length >= 2);
   const measureKey = useShortcut('measure');
   const [more, setMore] = useState(false);
@@ -112,13 +121,19 @@ function OperationTools() {
       <button
         key={id}
         className={`tool-button ${id}-tool ${active === id ? 'active' : ''}`}
-        title={withShortcut(hint, shortcut)}
-        aria-pressed={id === 'merge' ? undefined : active === id}
-        disabled={id === 'merge' && !canMerge}
+        title={
+          id === 'cutModel' && !canCut
+            ? 'Cut model · Select one visible, unlocked part and finish pending edits'
+            : withShortcut(hint, shortcut)
+        }
+        aria-label={id === 'cutModel' ? 'Cut model' : undefined}
+        aria-pressed={id === 'merge' || id === 'cutModel' ? undefined : active === id}
+        disabled={id === 'cutModel' ? !canCut : id === 'merge' && !canMerge}
         onClick={() => {
           if (more) close();
           const editor = useEditor.getState();
-          if (id === 'merge') editor.setModal('merge');
+          if (id === 'cutModel') executeEditorCommand('cutModel');
+          else if (id === 'merge') editor.setModal('merge');
           else if (id === 'paint') {
             editor.setTool('align');
             editor.setOperation({ mode: 'surface' });
