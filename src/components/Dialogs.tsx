@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -44,6 +44,10 @@ import { createSample } from '../core/sample';
 import { sceneSubset } from '../core/scene-file';
 import { Modal } from './ui';
 import { MeshProcessingDialog } from './MeshProcessingDialog';
+
+const CutModelDialog = lazy(() =>
+  import('./CutModelDialog').then((module) => ({ default: module.CutModelDialog })),
+);
 
 export type ExportFormat = 'glb' | '3mf' | 'stl' | 'kitbash' | 'blender';
 
@@ -924,6 +928,18 @@ export function Dialogs({ importFiles }: { importFiles: File[] }) {
   if (modal === 'export') return <ExportDialog />;
   if (modal === 'import') return <ImportDialog initialFiles={importFiles} />;
   if (modal === 'merge') return <MergeDialog />;
+  if (modal === 'cutModel')
+    return (
+      <Suspense
+        fallback={
+          <Modal title="Cut model" onClose={() => useEditor.getState().setModal(null)}>
+            Loading preview…
+          </Modal>
+        }
+      >
+        <CutModelDialog />
+      </Suspense>
+    );
   if (modal === 'mesh') return <MeshProcessingDialog />;
   if (modal === 'help') return <HelpDialog />;
   if (modal === 'new')

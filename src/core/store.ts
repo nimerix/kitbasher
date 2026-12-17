@@ -28,6 +28,7 @@ import {
   uid,
   worldPoint,
 } from './geometry';
+import { hasAssemblyLinks } from './cut';
 import { markInteraction } from './display-performance';
 import {
   anchorError,
@@ -240,7 +241,8 @@ import type {
   Vec3,
 } from './types';
 
-export type Modal = 'export' | 'import' | 'merge' | 'mesh' | 'help' | 'new' | 'rename' | null;
+export type Modal =
+  'export' | 'import' | 'merge' | 'mesh' | 'cutModel' | 'help' | 'new' | 'rename' | null;
 export interface EditorContextMenu {
   x: number;
   y: number;
@@ -898,6 +900,12 @@ interface EditorState {
   deleteSelected: () => void;
   duplicateSelected: () => void;
   replaceWithMerged: (part: Part, ids: string[]) => void;
+  applyModelCut: (
+    source: Part,
+    sides: readonly [BufferGeometry, BufferGeometry],
+    keepOriginal: boolean,
+    epoch: number,
+  ) => boolean;
   applyProcessedMesh: (
     id: string,
     source: BufferGeometry,
@@ -922,6 +930,23 @@ interface EditorState {
   notify: (message: string, kind?: Toast['kind']) => void;
   focus: (view?: EditorState['focusRequest']['view'], all?: boolean) => void;
   markSaved: (revision: number) => void;
+}
+
+/** Only a committed, editable model can be cut. The preview holds this same
+ * reference, so a change to the source in a shared scene invalidates it. */
+export function cutSource(state: EditorState) {
+  if (
+    state.selected.length !== 1 ||
+    state.busy ||
+    state.freeTransform ||
+    state.sculpt?.pending ||
+    (state.warp && warpEdited(state.warp)) ||
+    (state.refine && refineHoldsWork(state.refine))
+  )
+    return;
+  return state.scene.parts.find(
+    (part) => part.id === state.selected[0] && part.visible && !part.locked,
+  );
 }
 
 const toolChange = (state: EditorState, tool: Tool): Partial<EditorState> => {
@@ -5659,17 +5684,49 @@ export const useEditor = create<EditorState>((set, get) => ({
         ...alsoIsolated(state, copies.parts),
       };
     }),
+  applyModelCut: (source, sides, keepOriginal, epoch) => {
+    const state = get();
+    if (
+      state.sceneEpoch !== epoch ||
+      cutSource(state) !== source ||
+      (!keepOriginal && hasAssemblyLinks(state.scene, source))
+    )
+      return false;
+
+    // Both meshes are still in the original local coordinates. Each gets its
+    // own center pivot. Assembly links stay with the original if it is kept.
+    const pieces = sides.map((geometry, i): Part => ({
+      ...source,
+      id: uid(),
+      name: `${source.name} · ${i === 0 ? 'A' : 'B'}`,
+      source: `Cut · ${source.source}`,
+      geometry,
+      pivot: undefined,
+      anchors: undefined,
+      pins: undefined,
+      groupId: undefined,
+    }));
+    const parts = state.scene.parts.flatMap((part) =>
+      part !== source ? [part] : keepOriginal ? [{ ...source, visible: false }, ...pieces] : pieces,
+    );
+    set({
+      ...changed(state, { ...state.scene, parts }),
+      ...toolChange(state, 'select'),
+      operation: blankOperation(),
+      activeAnchor: null,
+      activePin: null,
+      selected: pieces.map((part) => part.id),
+      ...alsoIsolated(state, pieces),
+      modal: null,
+    });
+    return true;
+  },
   applyProcessedMesh: (id, source, geometry, keepOriginal, epoch, label) => {
     const state = get();
     const part = state.scene.parts.find((p) => p.id === id);
     if (!part || part.locked || part.geometry !== source || state.sceneEpoch !== epoch)
       return false;
-    const linked =
-      part.pins?.length ||
-      part.anchors?.length ||
-      state.scene.joints.some((j) => j.childId === id || j.parentId === id) ||
-      state.scene.constraints?.some((c) => c.sourceId === id || c.targetId === id);
-    if (!keepOriginal && linked) return false;
+    if (!keepOriginal && hasAssemblyLinks(state.scene, part)) return false;
     const processed: Part = {
       ...part,
       geometry,

@@ -26,6 +26,7 @@ import {
   X,
 } from 'lucide-react';
 import { Euler, Quaternion, Vector3 } from 'three';
+import { executeEditorCommand } from '../core/commands';
 import { useEditor } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
@@ -426,13 +427,22 @@ function PartProperties({ part }: { part: Part }) {
           <span>Triangles</span>
           <span>{triangleCount(part.geometry).toLocaleString()}</span>
         </div>
-        <button
-          className="button secondary"
-          disabled={part.locked}
-          onClick={() => useEditor.getState().setModal('mesh')}
-        >
-          Decimate or remesh…
-        </button>
+        <div className="mesh-actions">
+          <button
+            className="button secondary"
+            disabled={part.locked || !part.visible}
+            onClick={() => executeEditorCommand('cutModel')}
+          >
+            Cut model…
+          </button>
+          <button
+            className="button secondary"
+            disabled={part.locked}
+            onClick={() => useEditor.getState().setModal('mesh')}
+          >
+            Decimate or remesh…
+          </button>
+        </div>
       </Section>
     </>
   );

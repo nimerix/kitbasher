@@ -10,6 +10,7 @@ import {
   canUndo,
   afterReleasedSculpt,
   refineEdited,
+  cutSource,
   useEditor,
   warpEdited,
   type WarpGizmo,
@@ -263,6 +264,7 @@ export function editorCommands(context: CommandContext = {}) {
       'paint',
     ),
     joint: command('Create joint', () => state.setTool('joint'), idle && editable, 'joint'),
+    cutModel: command('Cut model…', () => state.setModal('cutModel'), !!cutSource(state)),
     merge: command(
       'Merge selected parts…',
       () => state.setModal('merge'),
