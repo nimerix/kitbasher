@@ -4,11 +4,14 @@ import {
   cutFrame,
   defaultPlane,
   faceBounds,
+  faceDistance,
   hasAssemblyLinks,
   suggestKey,
   type CutFace,
-  type CutKeys,
+  type CutLayout,
+  type CutOptions,
   type CutPlane,
+  type CutSection,
 } from '../core/cut';
 import { CutJob, type CutPieces } from '../core/cut-job';
 import { triangleCount } from '../core/geometry';
@@ -88,6 +91,7 @@ function PlaneControls({
 
 function KeyControls({
   face,
+  sections,
   keys,
   active,
   select,
@@ -95,10 +99,11 @@ function KeyControls({
   warn,
 }: {
   face: CutFace;
-  keys: CutKeys;
+  sections: CutSection[];
+  keys: CutOptions;
   active: number;
   select: (index: number) => void;
-  change: (patch: Partial<CutKeys>) => void;
+  change: (patch: Partial<CutOptions>) => void;
   warn: (error: string) => void;
 }) {
   const { centers } = keys;
@@ -111,6 +116,32 @@ function KeyControls({
   };
   return (
     <>
+      {sections.length > 0 && (
+        <>
+          <label className="cut-row">
+            Cut through
+            <select
+              aria-label="Cut through"
+              value={keys.section ?? ''}
+              onChange={(e) =>
+                change({ section: e.target.value === '' ? undefined : Number(e.target.value) })
+              }
+            >
+              <option value="">All sections</option>
+              {sections.map(({ side }, i) => (
+                <option key={i} value={i}>
+                  Section {i + 1} · {side ? 'B' : 'A'}
+                </option>
+              ))}
+            </select>
+          </label>
+          <p>
+            {keys.section === undefined
+              ? 'Choose a single section to detach just that piece.'
+              : 'Only the highlighted section will be cut. Dimmed areas stay connected.'}
+          </p>
+        </>
+      )}
       <div className="cut-row">
         <h3>Alignment keys</h3>
         <button className="button secondary" onClick={add}>
@@ -215,8 +246,8 @@ function KeyControls({
 
 function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
   const [plane, setPlane] = useState(defaultPlane);
-  const [face, setFace] = useState<CutFace | null>(null);
-  const [keys, setKeys] = useState<CutKeys>({
+  const [layout, setLayout] = useState<CutLayout | null>(null);
+  const [keys, setKeys] = useState<CutOptions>({
     centers: [],
     profile: 'D',
     diameter: 3,
@@ -238,6 +269,13 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
   const linked = useEditor((state) => hasAssemblyLinks(state.scene, part));
   const stale = useEditor((state) => state.sceneEpoch !== epoch || cutSource(state) !== part);
   const busy = !!progress;
+  const section = keys.section === undefined ? undefined : layout?.sections[keys.section];
+  const face = section?.face ?? layout?.face;
+  const misplaced = useMemo(
+    () =>
+      section ? keys.centers.findIndex(([x, y]) => faceDistance(section.face, x, y) <= 0) : -1,
+    [section, keys.centers],
+  );
   const step = pieces ? 2 : face ? 1 : 0;
   const release = () => {
     owned.current?.forEach((g) => g.dispose());
@@ -257,7 +295,7 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     setPlane({ ...next, offset: Math.max(-limit, Math.min(limit, next.offset)) });
     setError('');
   };
-  const updateKeys = (patch: Partial<CutKeys>) => {
+  const updateKeys = (patch: Partial<CutOptions>) => {
     setKeys((prev) => ({ ...prev, ...patch }));
     setError('');
   };
@@ -270,7 +308,8 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     } else {
       job.current?.dispose();
       job.current = null;
-      setFace(null);
+      setLayout(null);
+      updateKeys({ section: undefined });
     }
   };
   const advance = async () => {
@@ -301,7 +340,7 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
         return;
       }
       if ('face' in result) {
-        setFace(result.face);
+        setLayout(result);
         if (!keys.centers.length) {
           const { width, height } = faceBounds(result.face);
           const diameter = Math.max(0.5, Math.min(4, Math.round(Math.min(width, height) * 2) / 10));
@@ -340,9 +379,10 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
       </ol>
       <div className="cut-layout">
         <div className="cut-stage" ref={stage} tabIndex={-1}>
-          {face && !pieces ? (
+          {layout && face && !pieces ? (
             <CutFaceEditor
               face={face}
+              overall={layout.face}
               keys={keys}
               active={active}
               onSelect={setActive}
@@ -434,9 +474,10 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
                 {keep || linked ? ' All parts includes the hidden original.' : ''}
               </p>
             </>
-          ) : face ? (
+          ) : layout && face ? (
             <KeyControls
               face={face}
+              sections={layout.sections}
               keys={keys}
               active={active}
               select={setActive}
@@ -448,9 +489,11 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
           )}
         </fieldset>
       </div>
-      {(stale || error) && (
+      {(stale || error || misplaced >= 0) && (
         <p className="form-error" role="alert">
-          {stale ? 'The original model changed. Close this dialog and select it again.' : error}
+          {stale
+            ? 'The original model changed. Close this dialog and select it again.'
+            : error || `Move key ${misplaced + 1} onto the selected section or remove it.`}
         </p>
       )}
       <div className="modal-footer cut-footer">
@@ -463,7 +506,11 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
             Back
           </button>
         )}
-        <button className="button primary" onClick={advance} disabled={busy || stale}>
+        <button
+          className="button primary"
+          onClick={advance}
+          disabled={busy || stale || misplaced >= 0}
+        >
           {['Set plane', 'Preview cut', 'Apply cut'][step]}
           {pieces ? <Check size={15} /> : <ArrowRight size={15} />}
         </button>

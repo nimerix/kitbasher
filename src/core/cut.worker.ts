@@ -18,7 +18,7 @@ self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
     }
     if (!cut) throw new Error('Set the cut plane again.');
     if (!data.keys) {
-      self.postMessage({ face: cut.face });
+      self.postMessage({ face: cut.face, sections: cut.sections });
       return;
     }
     const sides = cut.preview(data.keys, progress);

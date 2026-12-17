@@ -4,6 +4,7 @@ import { expect, test, type Page } from '@playwright/test';
 import { BoxGeometry, Mesh, PlaneGeometry, type BufferGeometry } from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { assertClosed } from '../../src/core/merge';
 import { solidVolume } from '../../src/core/inspection';
 import { readSavedScene } from './saved-scene';
@@ -141,6 +142,43 @@ test('repositions a missed plane, cancels and applies a plain cut from the conte
   await button(page, 'Preview cut').click();
   await button(page, 'Apply cut').click();
   await expect(page.locator('.part-row')).toHaveCount(17);
+});
+
+test('cuts one leg of a full model and leaves the other attached', async ({ page }) => {
+  await importModel(
+    page,
+    mergeGeometries([
+      new BoxGeometry(6, 6, 16).translate(-7, 0, -2),
+      new BoxGeometry(6, 6, 16).translate(7, 0, -2),
+      new BoxGeometry(20, 6, 6).translate(0, 0, 7),
+    ])!,
+  );
+  await openCut(page);
+  await button(page, 'Set plane').click();
+  const through = cut(page).getByRole('combobox', { name: 'Cut through' });
+  await expect(through).toHaveValue('');
+  await through.selectOption('0');
+  await button(page, 'Add key').click();
+  expect(Number(await cut(page).getByLabel('Key X').inputValue())).toBeCloseTo(-7);
+  await through.selectOption('1');
+  await expect(button(page, 'Preview cut')).toBeDisabled();
+  await expect(cut(page).getByRole('alert')).toContainText('selected section');
+  await enter(page, 'Key X', '7');
+  await button(page, 'Preview cut').click();
+  await button(page, 'Apply cut').click();
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('button', { name: /Kitbasher scene.*\.kitbash/ }).click();
+  await page.getByLabel('Export scope').selectOption('selected');
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export assembly', exact: true }).click();
+  const { scene } = await readSavedScene(await (await download).path());
+  expect(scene.parts).toHaveLength(2);
+  for (const part of scene.parts) assertClosed(part);
+  const [leg, body] = scene.parts.map((part) => solidVolume(part.geometry));
+  expect(leg).toBeGreaterThan(360);
+  expect(leg).toBeLessThan(365);
+  expect(body).toBeGreaterThan(1360);
+  expect(body).toBeLessThan(1368);
 });
 
 test('rejects an open mesh and leaves the model untouched', async ({ page }) => {

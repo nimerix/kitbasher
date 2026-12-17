@@ -57,8 +57,8 @@ it('only clones source geometry once and lets a failed socket be repositioned', 
       [0, 1],
     ],
   ];
-  worker.onmessage({ data: { face } });
-  await expect(first).resolves.toEqual({ face });
+  worker.onmessage({ data: { face, sections: [{ side: 0, face }] } });
+  await expect(first).resolves.toEqual({ face, sections: [{ side: 0, face }] });
   const retry = job.run(progress, keys);
   worker.onmessage({ data: { error: 'Out of bounds' } });
   await expect(retry).rejects.toThrow('Out of bounds');

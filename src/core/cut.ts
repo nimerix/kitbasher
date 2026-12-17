@@ -12,6 +12,16 @@ export interface CutPlane {
 export type CutPoint = [number, number];
 export type CutFace = CutPoint[][];
 
+export interface CutSection {
+  side: 0 | 1;
+  face: CutFace;
+}
+
+export interface CutLayout {
+  face: CutFace;
+  sections: CutSection[];
+}
+
 export interface CutKeys {
   centers: CutPoint[];
   profile: 'D' | 'round';
@@ -19,6 +29,11 @@ export interface CutKeys {
   depth: number;
   clearance: number;
   reverse: boolean;
+}
+
+export interface CutOptions extends CutKeys {
+  /** Detach one connected piece, or cut every section of the plane. */
+  section?: number;
 }
 
 export const defaultPlane: CutPlane = { axis: 'Y', pitch: 0, yaw: 0, offset: 0 };
@@ -38,13 +53,22 @@ export function cutFrame(part: Pick<Part, 'geometry' | 'scale' | 'quaternion'>, 
       new Quaternion().setFromEuler(new Euler(radians(plane.pitch), radians(plane.yaw), 0, 'YXZ')),
     );
   const normal = new Vector3(0, 0, 1).applyQuaternion(rotation);
-  const centered = new Matrix4()
+  const world = new Matrix4()
     .makeRotationFromQuaternion(quat(part.quaternion))
-    .scale(vec(part.scale))
-    .multiply(new Matrix4().makeTranslation(-center.x, -center.y, -center.z));
+    .scale(vec(part.scale));
   const localToCut = new Matrix4()
     .makeRotationFromQuaternion(rotation.clone().invert())
-    .multiply(centered);
+    .multiply(world);
+  // A nominal 90° turn leaves cos(π/2) ≈ 2e-16 in the matrix. That can
+  // turn a coplanar shelf into a half-face in a zero-height slice.
+  for (let column = 0; column < 3; column++) {
+    const tolerance = Math.abs(part.scale[column]) * 1e-14;
+    for (let i = column * 4; i < column * 4 + 3; i++)
+      if (Math.abs(localToCut.elements[i]) < tolerance) localToCut.elements[i] = 0;
+  }
+  const translation = new Matrix4().makeTranslation(-center.x, -center.y, -center.z);
+  const centered = world.multiply(translation);
+  localToCut.multiply(translation);
   const size = box.clone().applyMatrix4(localToCut).getSize(new Vector3());
   localToCut.elements[14] -= plane.offset;
   return { centered, rotation, normal, localToCut, size };
