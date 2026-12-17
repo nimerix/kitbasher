@@ -1,5 +1,5 @@
-import { constrainPart, isJointConnected, validateJoint } from './constraints';
-import { partMatrix } from './geometry';
+import { constrainPart, isJointConnected, validateJoint, validSnapReferences } from './constraints';
+import { partMatrix, triangleCount } from './geometry';
 import { solvePlaneConstraints, validatePlaneConstraints } from './plane-constraints';
 import { sceneMetadata } from './scene-file';
 import { hardPinsSatisfied } from './pins';
@@ -94,8 +94,16 @@ const lists = (scene: SceneDocument): Lists => ({
 
 /** Relationships to a part that is gone would make the scene invalid, so they go with it. */
 function fromLists(source: Lists): SceneDocument {
-  const parts = source.parts as unknown as Part[];
-  const ids = new Set(parts.map((part) => part.id));
+  // A simultaneous mesh replacement or shared undo can invalidate a painted patch.
+  const parts = (source.parts as unknown as Part[]).map((part) => {
+    if (!part.snaps?.some((g) => g.kind === 'area')) return part;
+    const count = triangleCount(part.geometry);
+    const snaps = part.snaps.filter(
+      (g) => g.kind !== 'area' || g.faces.every((face) => face < count),
+    );
+    return snaps.length === part.snaps.length ? part : { ...part, snaps };
+  });
+  const ids = new Map(parts.map((part) => [part.id, part]));
   const lit = source.lighting[0];
   let lighting: SceneLighting | undefined;
   if (lit) {
@@ -108,9 +116,11 @@ function fromLists(source: Lists): SceneDocument {
     ...(lighting ? { lighting } : {}),
     ...(groups.length ? { groups } : {}),
     parts,
-    joints: (source.joints as unknown as Joint[]).filter(
-      (joint) => ids.has(joint.parentId) && ids.has(joint.childId),
-    ),
+    joints: (source.joints as unknown as Joint[]).filter((joint) => {
+      const parent = ids.get(joint.parentId),
+        child = ids.get(joint.childId);
+      return parent && child && (!joint.snap || validSnapReferences(joint, parent, child));
+    }),
     constraints: (source.constraints as unknown as PlaneConstraint[]).filter(
       (constraint) => ids.has(constraint.sourceId) && ids.has(constraint.targetId),
     ),

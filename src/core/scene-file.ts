@@ -1,6 +1,6 @@
 import type { BufferGeometry } from 'three';
 import { binaryGeometry, deserializeGeometry, triangleCount } from './geometry';
-import { validateJoint } from './constraints';
+import { validateJoint, validSnapReferences } from './constraints';
 import { hexColor } from './appearance';
 import { sanitizeLighting } from './lighting';
 import { meshCodecs, packedMesh, unpackMesh, validatePacked } from './mesh-pack';
@@ -458,15 +458,9 @@ export function parseSceneDocument(
       throw new Error('The scene contains an invalid joint.');
     }
     if (j.snap !== undefined) {
-      const child = parts.find((p) => p.id === j.childId);
-      const parent = parts.find((p) => p.id === j.parentId);
-      const tip = child?.snaps?.find((g) => g.id === j.snap?.pointId);
-      if (
-        !j.snap ||
-        tip?.kind !== 'point' ||
-        !tip.point.every((v, i) => v === j.childAnchor[i]) ||
-        (j.snap.guideId !== null && !parent?.snaps?.some((g) => g.id === j.snap?.guideId))
-      )
+      const child = parts.find((p) => p.id === j.childId)!;
+      const parent = parts.find((p) => p.id === j.parentId)!;
+      if (!validSnapReferences(j, parent, child))
         throw new Error('The scene contains an invalid snap connection.');
     }
     validateJoint(joints, j.parentId, j.childId);
