@@ -1,0 +1,151 @@
+import { Quaternion, Vector3 } from 'three';
+import { anchorError, isJointConnected } from './constraints';
+import { partMatrix, partSize, poseAtPivot, quat, uid, vec } from './geometry';
+import { hiddenByIsolation } from './isolation';
+import { nearestSnap, projectSnap } from './snapping';
+import type { Joint, Part, SceneDocument, Vec3, ViewSettings } from './types';
+
+/** Handle positions are absolute from pointer-down. After contact use only the new motion. */
+export interface SnapDrag {
+  eye?: Vector3;
+  alt?: boolean;
+  previous?: Vec3;
+  detached?: Vector3;
+}
+
+interface SnapState {
+  scene: SceneDocument;
+  view: ViewSettings;
+  isolated: string[] | null;
+  nearbyParts: string[] | null;
+}
+
+interface Move {
+  scene: SceneDocument;
+  pose: Part;
+  /** A new or sliding connection, installed only after the placement solver seats it. */
+  seat?: Joint;
+}
+
+/** No existing part may follow the moving part and also become its parent. */
+function excludedTargets(state: SnapState, id: string) {
+  const { scene, isolated, nearbyParts } = state;
+  const descendants = new Set([id]);
+  for (const parent of descendants) {
+    // A paused joint could be reconnected, so it also counts when checking for cycles.
+    for (const joint of scene.joints) if (joint.parentId === parent) descendants.add(joint.childId);
+    for (const plane of scene.constraints ?? [])
+      if (plane.enabled && plane.targetId === parent) descendants.add(plane.sourceId);
+  }
+  if (isolated)
+    for (const part of scene.parts)
+      if (hiddenByIsolation(isolated, nearbyParts, part.id)) descendants.add(part.id);
+  return descendants;
+}
+
+function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 1)) {
+  // Roll the part in the direction of the drag. A depth-axis drag twists about the view axis.
+  const axis = new Vector3().crossVectors(eye, delta);
+  if (axis.lengthSq() < 1e-12) axis.copy(delta);
+  const angle = delta.length() / Math.max(0.01, partSize(part) / 2);
+  const rotation = new Quaternion().setFromAxisAngle(axis.normalize(), angle);
+  return poseAtPivot(
+    part,
+    { quaternion: rotation.multiply(quat(part.quaternion)).normalize().toArray() },
+    joint.childAnchor,
+  );
+}
+
+export function snapMove(state: SnapState, pose: Part, drag: SnapDrag = {}): Move {
+  const { scene, view } = state;
+  const original = scene.parts.find((part) => part.id === pose.id)!;
+  if (
+    !original.snaps?.some((guide) => guide.kind === 'point') ||
+    !original.visible ||
+    original.locked ||
+    view.explode
+  )
+    return { scene, pose };
+  const parentJoint = scene.joints.find((j) => j.childId === pose.id);
+  if (parentJoint && (!parentJoint.snap || !isJointConnected(parentJoint))) return { scene, pose };
+  const delta = vec(pose.position).sub(vec(drag.previous ?? original.position));
+  drag.previous = pose.position;
+  if (drag.alt || drag.detached || !view.modelSnap) {
+    // Rebase when Alt is pressed mid-drag. Keep the remainder of this gesture free, including
+    // the full-detail replay on release, even if the key comes up before the pointer.
+    if (!drag.detached)
+      drag.detached = parentJoint
+        ? vec(original.position).add(delta).sub(vec(pose.position))
+        : new Vector3();
+    return {
+      scene: parentJoint
+        ? { ...scene, joints: scene.joints.filter((j) => j !== parentJoint) }
+        : scene,
+      pose: { ...pose, position: vec(pose.position).add(drag.detached).toArray() },
+    };
+  }
+  if (parentJoint) {
+    const parent = scene.parts.find((p) => p.id === parentJoint.parentId)!;
+    const guide = parent.snaps?.find((g) => g.id === parentJoint.snap!.guideId) ?? null;
+    if (delta.lengthSq() < 1e-18) return { scene, pose: original };
+    if (guide?.kind === 'point')
+      return { scene, pose: turn(original, parentJoint, delta, drag.eye) };
+    const matrix = partMatrix(parent);
+    const previous = vec(parentJoint.parentAnchor).applyMatrix4(matrix);
+    const point = projectSnap(parent, guide, previous.clone().add(delta));
+    if (!point || point.distanceToSquared(previous) < 1e-18) return { scene, pose: original };
+    return {
+      scene: { ...scene, joints: scene.joints.filter((j) => j !== parentJoint) },
+      pose: { ...original, position: vec(original.position).add(point).sub(previous).toArray() },
+      seat: { ...parentJoint, parentAnchor: point.applyMatrix4(matrix.invert()).toArray() },
+    };
+  }
+  const hit = nearestSnap(
+    pose,
+    scene.parts,
+    view.snapRange,
+    view.snapToSurface,
+    excludedTargets(state, pose.id),
+  );
+  if (!hit) return { scene, pose };
+  const source = vec(hit.source.point).applyMatrix4(partMatrix(pose));
+  const offset = hit.point.clone().sub(source);
+  // A released point can move away slowly without being recaptured on every frame.
+  const before = vec(hit.source.point).applyMatrix4(partMatrix(original));
+  const last = projectSnap(hit.part, hit.guide, before, view.snapRange);
+  if (last && last.distanceToSquared(before) <= offset.lengthSq() + 1e-16) return { scene, pose };
+  const seat: Joint = {
+    id: uid(),
+    name: `${pose.name} snap`,
+    snap: { pointId: hit.source.id, guideId: hit.guide?.id ?? null },
+    parentId: hit.part.id,
+    childId: pose.id,
+    parentAnchor: hit.point.applyMatrix4(partMatrix(hit.part).invert()).toArray(),
+    childAnchor: hit.source.point,
+    restRotation: quat(hit.part.quaternion)
+      .invert()
+      .multiply(quat(pose.quaternion))
+      .normalize()
+      .toArray(),
+    rotationLocks: [false, false, false],
+    keepConnected: true,
+  };
+  return { scene, pose: { ...pose, position: vec(pose.position).add(offset).toArray() }, seat };
+}
+
+/** Pins, locks, plane constraints or No clip can prevent contact. Never store a separated joint. */
+export function finishSnapMove(original: SceneDocument, move: Move | undefined, parts: Part[]) {
+  const scene = move?.scene ?? original;
+  const seat = move?.seat;
+  if (seat) {
+    const sliding = scene !== original;
+    if (anchorError(parts, seat) < 1e-6) {
+      const joints = sliding
+        ? original.joints.map((j) => (j.id === seat.id ? seat : j))
+        : [...original.joints, seat];
+      return { ...original, parts, joints };
+    }
+    if (sliding) return original;
+  }
+  return parts === scene.parts ? scene : { ...scene, parts };
+}

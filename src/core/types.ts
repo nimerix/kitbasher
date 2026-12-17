@@ -138,6 +138,8 @@ export interface SceneLighting {
 }
 
 export interface Joint {
+  /** The child point and parent guide that made this joint. A null guide uses the whole surface. */
+  snap?: { pointId: string; guideId: string | null };
   id: string;
   name: string;
   parentId: string;
@@ -348,6 +350,10 @@ export interface ViewSettings {
   joints: boolean;
   wireframe: boolean;
   snap: boolean;
+  /** Magnetic placement is independent of rounding transforms to fixed increments. */
+  modelSnap: boolean;
+  snapToSurface: boolean;
+  snapRange: number;
   snapStep: number;
   /** Rotation step in degrees, shared by handles and precise adjustments. */
   rotationSnapStep: number;

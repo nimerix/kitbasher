@@ -81,6 +81,7 @@ import {
   warpMovesFromPatches,
   type WarpTransformSelection,
 } from './transform-selection';
+import { snapMove, finishSnapMove, type SnapDrag } from './snap-move';
 import type { FreeTransformMode, TransformAxis, TransformPatch } from './free-transform';
 import type { GuidePoint } from './refine-band';
 import type { RefineBrush } from './refine-brush';
@@ -302,6 +303,7 @@ interface FreeTransform {
   axis: TransformAxis;
   baseline: SceneDocument;
   patches: TransformPatch[];
+  snapDrag: SnapDrag;
   /** A free move of warp control points, and the points to restore if it is cancelled. */
   warp?: WarpBaseline;
 }
@@ -886,6 +888,7 @@ interface EditorState {
     baseline?: Part[],
     /** Update only the in-progress free-transform preview, without a document revision. */
     preview?: boolean,
+    snapDrag?: SnapDrag,
   ) => void;
   patchParts: (ids: string[], patch: Partial<Part>, checkpoint?: boolean) => void;
   /** Sets or, with null, clears the viewport-only color of these parts. */
@@ -2285,6 +2288,9 @@ export const useEditor = create<EditorState>((set, get) => ({
     joints: false,
     wireframe: false,
     snap: false,
+    modelSnap: true,
+    snapRange: 1,
+    snapToSurface: false,
     snapStep: 1,
     rotationSnapStep: 15,
     projection: 'perspective',
@@ -5385,7 +5391,15 @@ export const useEditor = create<EditorState>((set, get) => ({
         : undefined;
     if (!warp) state.setTool(mode);
     set({
-      freeTransform: { id: uid(), mode, axis: null, baseline: get().scene, patches: [], warp },
+      freeTransform: {
+        id: uid(),
+        mode,
+        axis: null,
+        baseline: get().scene,
+        patches: [],
+        snapDrag: {},
+        warp,
+      },
       contextMenu: null,
       temporaryOrbit: false,
     });
@@ -5408,6 +5422,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       gestureBudget,
       undefined,
       true,
+      session.snapDrag,
     );
   },
   finishFreeTransform: (confirm) => {
@@ -5428,19 +5443,22 @@ export const useEditor = create<EditorState>((set, get) => ({
         undefined,
         session.baseline.parts,
         true,
+        session.snapDrag,
       );
     set((state) => {
       if (state.freeTransform?.id !== session.id) return {};
-      const differs = state.scene.parts.some((part, i) => {
-        const before = session.baseline.parts[i];
-        return (
-          !before ||
-          part.id !== before.id ||
-          (['position', 'quaternion', 'scale'] as const).some((key) =>
-            part[key].some((value, j) => Math.abs(value - before[key][j]) > 1e-9),
-          )
-        );
-      });
+      const differs =
+        !same(state.scene.joints, session.baseline.joints) ||
+        state.scene.parts.some((part, i) => {
+          const before = session.baseline.parts[i];
+          return (
+            !before ||
+            part.id !== before.id ||
+            (['position', 'quaternion', 'scale'] as const).some((key) =>
+              part[key].some((value, j) => Math.abs(value - before[key][j]) > 1e-9),
+            )
+          );
+        });
       return confirm && differs
         ? { ...changed(state, state.scene), freeTransform: null }
         : { scene: session.baseline, freeTransform: null };
@@ -5450,11 +5468,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     set((state) => {
       const part = state.scene.parts.find((p) => p.id === id);
       if (!part || part.locked) return {};
+      const translating = !!patch.position && !patch.quaternion && !patch.scale;
+      const target = { ...part, ...patch };
+      const move = translating ? snapMove(state, target) : undefined;
+      const scene = move?.scene ?? state.scene;
       const place = (requested: Part) =>
         solvePlaneConstraints(
-          state.scene,
-          transformAssembly(state.scene.parts, state.scene.joints, id, requested, {
-            moveConnected: !!patch.position && !patch.quaternion && !patch.scale,
+          scene,
+          transformAssembly(scene.parts, scene.joints, id, requested, {
+            moveConnected: translating,
           }),
         );
       const { clip } = state.view;
@@ -5464,25 +5486,24 @@ export const useEditor = create<EditorState>((set, get) => ({
         if (clip.enabled) {
           const result = placeClear({
             parts: state.scene.parts,
-            joints: state.scene.joints,
+            joints: scene.joints,
             ids: [id],
-            target: [{ ...part, ...patch }],
+            target: [move?.pose ?? target],
             place: ([pose]) => place(pose),
             overlap: clip.overlap,
             mode: 'adjust',
           });
           parts = result.parts;
           note = clipNote(result.report, state.scene.parts);
-        } else parts = place({ ...part, ...patch });
+        } else parts = place(move?.pose ?? target);
       } catch (error) {
         const message = (error as Error).message;
         if (get().toast?.message !== message) get().notify(message, 'error');
         return {};
       }
+      const placed = finishSnapMove(state.scene, move, parts);
       return {
-        ...(parts === state.scene.parts
-          ? {}
-          : changed(state, { ...state.scene, parts }, checkpoint)),
+        ...(placed === state.scene ? {} : changed(state, placed, checkpoint)),
         ...(note
           ? { toast: { id: uid(), message: `${part.name} ${note}`, kind: 'info' as const } }
           : {}),
@@ -5496,6 +5517,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     budget = gestureBudget,
     baseline,
     preview = false,
+    snapDrag,
   ) =>
     set((state) => {
       const ids = new Set(patches.map((p) => p.id));
@@ -5514,22 +5536,32 @@ export const useEditor = create<EditorState>((set, get) => ({
         const part = state.scene.parts.find((p) => p.id === id);
         return !!part && !part.locked;
       });
-      const place = (poses: Part[]) => {
-        let parts = state.scene.parts;
-        driven.forEach(({ id }, i) => {
-          parts = transformAssembly(parts, state.scene.joints, id, poses[i], { moveConnected });
-        });
-        return solvePlaneConstraints(state.scene, parts);
-      };
       const target = driven.map(({ id, patch }) => ({
         ...state.scene.parts.find((p) => p.id === id)!,
         ...patch,
       }));
+      const moving =
+        patches.length === 1 &&
+        driven.length === 1 &&
+        moveConnected &&
+        driven[0].patch.position &&
+        !driven[0].patch.quaternion &&
+        !driven[0].patch.scale;
+      const move = moving ? snapMove(state, target[0], snapDrag) : undefined;
+      if (move) target[0] = move.pose;
+      const scene = move?.scene ?? state.scene;
+      const place = (poses: Part[]) => {
+        let parts = scene.parts;
+        driven.forEach(({ id }, i) => {
+          parts = transformAssembly(parts, scene.joints, id, poses[i], { moveConnected });
+        });
+        return solvePlaneConstraints(scene, parts);
+      };
       let releaseBaseline: Part[] | undefined;
       if (settle && baseline) {
         const original = new Map(baseline.map((part) => [part.id, part]));
         const related = new Set(
-          driven.flatMap(({ id }) => [...connectedPartIds(state.scene.joints, id)]),
+          driven.flatMap(({ id }) => [...connectedPartIds(scene.joints, id)]),
         );
         releaseBaseline = state.scene.parts.map((part) => {
           const start = original.get(part.id);
@@ -5550,7 +5582,7 @@ export const useEditor = create<EditorState>((set, get) => ({
           clip.enabled && driven.length
             ? placeClear({
                 parts: state.scene.parts,
-                joints: state.scene.joints,
+                joints: scene.joints,
                 ids: driven.map(({ id }) => id),
                 target,
                 place,
@@ -5566,11 +5598,12 @@ export const useEditor = create<EditorState>((set, get) => ({
         if (get().toast?.message !== message) get().notify(message, 'error');
         return {};
       }
-      return parts === state.scene.parts
+      const placed = finishSnapMove(state.scene, move, parts);
+      return placed === state.scene
         ? {}
         : preview
-          ? { scene: { ...state.scene, parts } }
-          : changed(state, { ...state.scene, parts }, checkpoint);
+          ? { scene: placed }
+          : changed(state, placed, checkpoint);
     }),
   patchParts: (ids, patch, checkpoint = true) => {
     if (afterReleasedSculpt(() => get().patchParts(ids, patch, checkpoint))) return;

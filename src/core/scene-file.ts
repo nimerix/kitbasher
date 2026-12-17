@@ -457,6 +457,18 @@ export function parseSceneDocument(
     ) {
       throw new Error('The scene contains an invalid joint.');
     }
+    if (j.snap !== undefined) {
+      const child = parts.find((p) => p.id === j.childId);
+      const parent = parts.find((p) => p.id === j.parentId);
+      const tip = child?.snaps?.find((g) => g.id === j.snap?.pointId);
+      if (
+        !j.snap ||
+        tip?.kind !== 'point' ||
+        !tip.point.every((v, i) => v === j.childAnchor[i]) ||
+        (j.snap.guideId !== null && !parent?.snaps?.some((g) => g.id === j.snap?.guideId))
+      )
+        throw new Error('The scene contains an invalid snap connection.');
+    }
     validateJoint(joints, j.parentId, j.childId);
     joints.push({ ...j, keepConnected: j.keepConnected ?? true });
     jointIds.add(j.id);

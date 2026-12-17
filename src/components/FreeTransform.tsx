@@ -69,6 +69,7 @@ export function FreeTransformController() {
     const selection = transformSelection(start, session.mode);
     const rect = gl.domElement.getBoundingClientRect();
     const motion = new FreeTransformMotion(camera, selection.pivot, rect.width, rect.height);
+    session.snapDrag.eye = camera.getWorldDirection(camera.position.clone()).negate();
     let previous = pointer.current;
     const inside = (point: { x: number; y: number }) =>
       point.x >= rect.left &&
@@ -99,6 +100,7 @@ export function FreeTransformController() {
       if (!event) return;
       const current = { x: event.clientX, y: event.clientY };
       if (previous && inside(previous) && inside(current)) {
+        session.snapDrag.alt = event.altKey;
         motion.move(current.x - previous.x, current.y - previous.y, fine);
         apply();
       }

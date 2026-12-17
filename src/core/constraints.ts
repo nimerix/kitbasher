@@ -46,7 +46,11 @@ export function connectedPartIds(joints: Joint[], id: string): Set<string> {
 }
 
 export function translationIsPinned(parts: Part[], joints: Joint[], id: string) {
-  const connected = connectedPartIds(joints, id);
+  // A snap moves the child around or along its target, which can itself be fixed.
+  const connected = connectedPartIds(
+    joints.filter((j) => !j.snap || j.childId !== id),
+    id,
+  );
   return parts.some((part) => part.locked && connected.has(part.id));
 }
 
@@ -87,7 +91,7 @@ export function transformAssembly(
   const active = joints.filter(isJointConnected);
   const parentJoint = active.find((j) => j.childId === id);
   let baseline = parts;
-  if (parentJoint && options.moveConnected) {
+  if (parentJoint && !parentJoint.snap && options.moveConnected) {
     const connected = connectedPartIds(active, id);
     const pinned =
       parts.some((p) => connected.has(p.id) && p.locked) ||

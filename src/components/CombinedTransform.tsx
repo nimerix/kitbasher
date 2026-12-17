@@ -12,6 +12,7 @@ import {
 } from 'three';
 import { CombinedTransformDrag } from '../core/combined-transform';
 import type { TransformHandle } from '../core/combined-transform';
+import type { SnapDrag } from '../core/snap-move';
 import type { TransformPatch } from '../core/free-transform';
 import { translationIsPinned } from '../core/constraints';
 import { transformSelection, warpMovesFromPatches } from '../core/transform-selection';
@@ -120,6 +121,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
     /** The control points this drag moves, to put back if it ends where it began. */
     warp?: WarpBaseline;
     motion: CombinedTransformDrag;
+    snapDrag: SnapDrag;
     mode: TransformHandle['mode'];
     checkpointed: boolean;
     baseline: typeof scene.parts;
@@ -148,6 +150,8 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
         settle,
         undefined,
         settle ? current.baseline : undefined,
+        false,
+        current.snapDrag,
       );
       if (useEditor.getState().scene !== state.scene) current.checkpointed = true;
       invalidate();
@@ -301,6 +305,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
           pointer(event),
           worldSize.current,
         ),
+        snapDrag: { eye: camera.getWorldDirection(new Vector3()).negate() },
         mode: handle.mode,
         checkpointed: false,
         baseline: state.scene.parts,
@@ -329,6 +334,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
       const patches = current.motion.update(pointer(event), state.precision, snap);
       if (patches.some(({ patch }) => patch.scale?.some((value) => Math.abs(value) < 0.001)))
         return;
+      current.snapDrag.alt = event.altKey;
       current.patches = patches;
       apply(patches, false);
     },
