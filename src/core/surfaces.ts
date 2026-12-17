@@ -75,6 +75,16 @@ export function connectedFaces(geometry: BufferGeometry, eligible: Set<number>, 
   return queue.sort((a, b) => a - b);
 }
 
+/** Reopened paint may have no adjacency cache yet. Build only the painted submesh in that
+ * case so sliding on a small patch does not walk an entire scan. */
+export function paintedIsland(geometry: BufferGeometry, faces: number[], seed: number) {
+  if (adjacencyCache.has(geometry)) return new Set(connectedFaces(geometry, new Set(faces), seed));
+  const patch = patchGeometry(geometry, faces);
+  const island = connectedFaces(patch, new Set(faces.keys()), faces.indexOf(seed));
+  patch.dispose();
+  return new Set(island.map((i) => faces[i]));
+}
+
 /** Erasure must not leave islands, even if it removes the original seed. */
 export function contiguousRemainder(geometry: BufferGeometry, faces: number[], seed?: number) {
   const remaining = new Set(faces);

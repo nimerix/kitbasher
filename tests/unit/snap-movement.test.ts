@@ -303,6 +303,31 @@ describe('sliding along a target', () => {
     },
   );
 
+  it('slides on the contacted side instead of jumping through a thin wall', () => {
+    setup(null);
+    state().setScene({ ...scene(), parts: [child(), { ...parent(), scale: [0.1, 1, 1] }] });
+    move([3.7, 0, 0]);
+    expect(tip().x).toBeCloseTo(4.9);
+    move([4.1, 0.4, 0]);
+    expect(tip().x).toBeCloseTo(4.9);
+    expect(tip().y).toBeCloseTo(0.4);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-7);
+  });
+  it('stops at a painted boundary even when the drag ends over another painted patch', () => {
+    setup({ kind: 'area', id: 'patches', faces: [0, 1, 4, 5] });
+    const geometry = new PlaneGeometry(2, 6, 1, 3).rotateY(-Math.PI / 2).translate(-1, 0, 0);
+    state().setScene({ ...scene(), parts: [child(), { ...parent(), geometry }] });
+    move([2.9, -2, 0]);
+    expect(tip().y).toBeCloseTo(-2);
+    move([3, 2, 0]);
+    expect(tip().y).toBeCloseTo(-1);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-7);
+    state().removeJoint(joint().id);
+    move([2, 2, 0]);
+    move([2.9, 2, 0]);
+    expect(tip().y).toBeCloseTo(2);
+    expect(joint().snap?.guideId).toBe('patches');
+  });
   it('restores a sliding connection from a file and rejects a missing guide', async () => {
     setup(rail);
     move([2.9, 0.15, 0]);
