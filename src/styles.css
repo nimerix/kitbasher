@@ -2091,6 +2091,10 @@ optgroup {
 .export-settings > .form-field + .form-field {
   margin-top: 19px;
 }
+.export-settings .export-separate {
+  grid-column: 1 / -1;
+  margin-top: 12px;
+}
 .export-summary {
   display: flex;
   flex-direction: column;

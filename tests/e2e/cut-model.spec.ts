@@ -1,5 +1,8 @@
+import { readFile } from 'node:fs/promises';
+import { unzipSync } from 'fflate';
 import { expect, test, type Page } from '@playwright/test';
 import { BoxGeometry, Mesh, PlaneGeometry, type BufferGeometry } from 'three';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { assertClosed } from '../../src/core/merge';
 import { solidVolume } from '../../src/core/inspection';
@@ -94,6 +97,23 @@ test('cuts an imported STL, edits two keys, reviews the fit and saves undoable p
   expect(volumes[1]).toBeGreaterThan(3600);
   expect(volumes[0] + volumes[1]).toBeGreaterThan(7980);
   expect(volumes[0] + volumes[1]).toBeLessThan(7995);
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('button', { name: /Print-ready geometry/ }).click();
+  await page.getByLabel('Export scope').selectOption('selected');
+  const separate = page.getByRole('checkbox', { name: 'One STL per part (ZIP)' });
+  await expect(separate).not.toBeChecked();
+  await separate.check();
+  const printing = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export assembly', exact: true }).click();
+  const archive = await printing;
+  expect(archive.suggestedFilename()).toMatch(/\.zip$/);
+  const files = unzipSync(await readFile(await archive.path()));
+  expect(Object.keys(files)).toEqual(['01 - Body · A.stl', '02 - Body · B.stl']);
+  for (const [i, bytes] of Object.values(files).entries()) {
+    const geometry = new STLLoader().parse(new Uint8Array(bytes).buffer);
+    assertClosed({ ...scene.parts[i], geometry });
+    expect(solidVolume(geometry)).toBeCloseTo(volumes[i], 2);
+  }
   await page.getByRole('button', { name: /^Undo \(/ }).click();
   await expect(page.locator('.part-select[title="Body"]')).toBeVisible();
   await expect(page.locator('.part-select[title="Body · A"]')).toHaveCount(0);
