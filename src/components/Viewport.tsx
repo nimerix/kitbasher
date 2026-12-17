@@ -73,6 +73,7 @@ import {
   useEditor,
 } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
+import type { SnapDrag } from '../core/snap-move';
 import { PrecisionDrag } from '../core/precision';
 import { FreeTransformController, FreeTransformPrompt } from './FreeTransform';
 import { CombinedTransform } from './CombinedTransform';
@@ -516,6 +517,7 @@ function TransformGizmo() {
   const [controlVersion, setControlVersion] = useState(0);
   const start = useRef<{
     motion: PrecisionDrag;
+    snapDrag: SnapDrag;
     parts: Part[];
     baseline: Part[];
     checkpointed: boolean;
@@ -540,9 +542,15 @@ function TransformGizmo() {
       finishDrag();
       setControlVersion((version) => version + 1);
     };
+    // Drei's object-change event carries a pose but no keyboard modifiers.
+    const modifiers = (event: PointerEvent) => {
+      if (start.current) start.current.snapDrag.alt = event.altKey;
+    };
+    window.addEventListener('pointermove', modifiers, true);
     window.addEventListener('blur', cancel);
     window.addEventListener('pointercancel', cancel);
     return () => {
+      window.removeEventListener('pointermove', modifiers, true);
       window.removeEventListener('blur', cancel);
       window.removeEventListener('pointercancel', cancel);
     };
@@ -603,6 +611,7 @@ function TransformGizmo() {
           proxy.updateMatrixWorld(true);
           start.current = {
             motion: new PrecisionDrag(proxy.matrixWorld),
+            snapDrag: { eye: getRoot().camera.getWorldDirection(new Vector3()).negate() },
             parts: movable,
             baseline: useEditor.getState().scene.parts,
             checkpointed: false,
@@ -616,9 +625,12 @@ function TransformGizmo() {
             useEditor.getState().precision ? 0.1 : 1,
           );
           if (!delta) return;
-          const patches = start.current.parts.map((part) => ({
+          const patches = start.current.parts.map((part): { id: string; patch: Partial<Part> } => ({
             id: part.id,
-            patch: transformFromMatrix(part, delta.clone().multiply(partMatrix(part))),
+            patch:
+              tool === 'translate'
+                ? { position: vec(part.position).applyMatrix4(delta).toArray() }
+                : transformFromMatrix(part, delta.clone().multiply(partMatrix(part))),
           }));
           // Mirrored parts legitimately have negative scale components.
           if (patches.some((p) => p.patch.scale?.some((v) => Math.abs(v) < 0.001))) return;
@@ -636,6 +648,8 @@ function TransformGizmo() {
                 settle,
                 undefined,
                 settle ? drag.baseline : undefined,
+                false,
+                drag.snapDrag,
               );
             if (useEditor.getState().scene !== before) drag.checkpointed = true;
           };

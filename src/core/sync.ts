@@ -46,7 +46,7 @@ const fieldGroups: Record<Kind, string[][]> = {
     ['snaps'],
   ],
   joints: [
-    ['parentId', 'childId', 'parentAnchor', 'childAnchor'],
+    ['parentId', 'childId', 'parentAnchor', 'childAnchor', 'snap'],
     ['restRotation', 'rotationLocks'],
     ['keepConnected'],
     ['name'],

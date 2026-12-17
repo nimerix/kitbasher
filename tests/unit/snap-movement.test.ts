@@ -1,0 +1,276 @@
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { BoxGeometry, Quaternion } from 'three';
+import { anchorError } from '../../src/core/constraints';
+import { partMatrix, quat, vec } from '../../src/core/geometry';
+import { committedScene, useEditor } from '../../src/core/store';
+import { transformSelection } from '../../src/core/transform-selection';
+import { projectSnap } from '../../src/core/snapping';
+import type { SnapDrag } from '../../src/core/snap-move';
+import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
+import { serializeScene } from '../helpers/legacy-scene';
+import type { Part, SnapGuide, Vec3 } from '../../src/core/types';
+
+const initial = useEditor.getState();
+const state = useEditor.getState;
+const scene = () => state().scene;
+const child = () => scene().parts[0];
+const parent = () => scene().parts[1];
+const joint = () => scene().joints[0];
+const tip = () => vec([1, 0, 0]).applyMatrix4(partMatrix(child()));
+const socket: SnapGuide = { kind: 'point', id: 'socket', point: [-1, 0, 0] };
+const rail: SnapGuide = {
+  kind: 'line',
+  id: 'rail',
+  points: [
+    [-1, -1, 0],
+    [-1, 1, 0],
+  ],
+};
+const bend: SnapGuide = {
+  kind: 'curve',
+  id: 'bend',
+  points: [
+    [-1, -1, 0.5],
+    [-1, 0, 0],
+    [-1, 1, 0.5],
+  ],
+};
+function setup(target: SnapGuide | null = socket) {
+  const part: Part = {
+    id: 'child',
+    name: 'Arm',
+    position: [0, 0, 0],
+    scale: [1, 1, 1],
+    quaternion: [0, 0, 0, 1],
+    geometry: new BoxGeometry(2, 2, 2),
+    color: '#ffffff',
+    visible: true,
+    locked: false,
+    source: 'test',
+    snaps: [{ kind: 'point', id: 'tip', point: [1, 0, 0] }],
+  };
+  const other: Part = {
+    ...part,
+    id: 'parent',
+    name: 'Body',
+    position: [5, 0, 0],
+    locked: true,
+    snaps: target ? [target] : [],
+  };
+  state().setScene({ name: 'Fixture', parts: [part, other], joints: [] });
+  state().setView({
+    modelSnap: true,
+    snapToSurface: !target,
+    snapRange: 0.5,
+    clip: { enabled: false, overlap: 0.1 },
+  });
+  state().select(part.id);
+  state().setTool('translate');
+}
+const patch = (position: Vec3) => [{ id: 'child', patch: { position } }];
+const move = (position: Vec3, drag?: SnapDrag, checkpoint = true, settle = false) =>
+  state().transformMany(
+    patch(position),
+    checkpoint,
+    true,
+    settle,
+    Infinity,
+    undefined,
+    false,
+    drag,
+  );
+beforeEach(() => setup());
+afterEach(() => useEditor.setState(initial, true));
+
+describe('snapping a moving part', () => {
+  it('catches a marked point and turns the rest of the same drag into rotation around that point', () => {
+    const start = scene();
+    const drag: SnapDrag = {};
+    move([2.4, 0, 0], drag);
+    expect(scene().joints).toHaveLength(0);
+    move([2.6, 0, 0], drag, false);
+    expect(tip().toArray()).toEqual([4, 0, 0]);
+    expect(joint().snap).toEqual({ pointId: 'tip', guideId: 'socket' });
+    expect(child().quaternion).toEqual([0, 0, 0, 1]);
+    expect(transformSelection(state(), 'translate').blocked).toBeNull();
+    expect(transformSelection(state(), 'rotate').pivot.toArray()).toEqual([4, 0, 0]);
+    move([2.6, 0.4, 0], drag, false);
+    const turned = child();
+    expect(quat(turned.quaternion).angleTo(new Quaternion())).toBeGreaterThan(0.01);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+    expect(parent()).toBe(start.parts[1]);
+    expect(child().geometry).toBe(start.parts[0].geometry);
+    move([2.6, 0.4, 0], drag, false, true);
+    expect(child().quaternion).toEqual(turned.quaternion);
+    expect(state().past).toEqual([start]);
+    state().undo();
+    expect(scene()).toBe(start);
+    state().redo();
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+  });
+
+  it('keeps the joint through further moves and carries the child when the target moves', () => {
+    state().patchParts(['parent'], { locked: false });
+    state().transform('child', { position: [2.9, 0, 0] });
+    const still = parent();
+    move([3, 0.2, 0]);
+    expect(parent()).toBe(still);
+    expect(child().quaternion).not.toEqual([0, 0, 0, 1]);
+    const before = tip();
+    state().transform('parent', { position: [5, 3, 0] });
+    expect(tip().distanceTo(before.add(vec([0, 3, 0])))).toBeLessThan(1e-8);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+  });
+
+  it('pulls free with Alt without jumping back to the original drag frame or snapping on release', () => {
+    const drag: SnapDrag = {};
+    move([2.75, 0, 0], drag);
+    move([2.75, 0.2, 0], drag, false);
+    const before = child();
+    drag.alt = true;
+    move([2.65, 0.2, 0], drag, false);
+    expect(scene().joints).toHaveLength(0);
+    expect(child().position[0]).toBeCloseTo(before.position[0] - 0.1);
+    expect(child().quaternion).toEqual(before.quaternion);
+    drag.alt = false;
+    move([2.5, 0.2, 0], drag, false, true);
+    expect(scene().joints).toHaveLength(0);
+    expect(child().position[0]).toBeCloseTo(before.position[0] - 0.25);
+    expect(state().past).toHaveLength(1);
+  });
+
+  it('allows a slow withdrawal after explicit release, then a new approach', () => {
+    move([2.8, 0, 0]);
+    state().removeJoint(joint().id);
+    for (const x of [2.99, 2.95, 2.9, 2.8, 2.6, 2.4]) move([x, 0, 0]);
+    expect(scene().joints).toHaveLength(0);
+    move([2.8, 0, 0]);
+    expect(scene().joints).toHaveLength(1);
+    state().setView({ modelSnap: false });
+    move([2.9, 0, 0]);
+    expect(scene().joints).toHaveLength(0);
+    expect(child().position[0]).toBeCloseTo(2.9);
+  });
+
+  it('keeps free previews local, cancels exactly and does not turn a second time on confirm', () => {
+    const start = scene();
+    for (const confirm of [false, true]) {
+      expect(state().beginFreeTransform('translate')).toBe(true);
+      state().previewFreeTransform(patch([2.8, 0, 0]));
+      state().previewFreeTransform(patch([2.8, 0.4, 0]));
+      expect(committedScene(state())).toBe(start);
+      expect(state().past).toHaveLength(0);
+      const rotation = child().quaternion;
+      expect(joint().snap).toBeDefined();
+      state().finishFreeTransform(confirm);
+      if (!confirm) expect(scene()).toBe(start);
+      else {
+        expect(child().quaternion).toEqual(rotation);
+        expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+        expect(state().past).toEqual([start]);
+      }
+    }
+  });
+
+  it('does not connect while off, to hidden or isolated parts, on group moves, or during rotation', () => {
+    state().setView({ modelSnap: false, snap: true });
+    move([2.7, 0, 0]);
+    state().setView({ modelSnap: true });
+    state().patchParts(['parent'], { visible: false });
+    move([2.8, 0, 0]);
+    state().patchParts(['parent'], { visible: true });
+    state().isolate(['child']);
+    move([2.9, 0, 0]);
+    state().isolate(null);
+    state().transformMany(patch([2.95, 0, 0]), true, false);
+    state().transformMany(
+      [...patch([2.98, 0, 0]), { id: 'parent', patch: { position: [6, 0, 0] } }],
+      true,
+      true,
+    );
+    expect(scene().joints).toHaveLength(0);
+  });
+
+  it('keeps ordinary joints, including paused ones, and cannot create a cycle', () => {
+    move([2.8, 0, 0]);
+    const regular = { ...joint(), snap: undefined, keepConnected: false };
+    state().setScene({ ...scene(), joints: [regular] });
+    move([1, 0, 0]);
+    move([2.9, 0, 0]);
+    expect(scene().joints).toEqual([regular]);
+    state().setScene({
+      ...scene(),
+      joints: [{ ...regular, childId: 'parent', parentId: 'child' }],
+    });
+    move([2, 0, 0]);
+    move([2.95, 0, 0]);
+    expect(scene().joints).toHaveLength(1);
+    expect(scene().joints[0].childId).toBe('parent');
+  });
+
+  it('never records a snap that No clip or a hard pin refused to seat', () => {
+    setup({ ...socket, point: [0, 0, 0] });
+    state().setView({ clip: { enabled: true, overlap: 0.1 } });
+    move([3.8, 0, 0], {}, true, true);
+    expect(scene().joints).toHaveLength(0);
+    expect(child().position[0]).toBeLessThan(3.11);
+    setup();
+    state().patchParts(['child'], {
+      pins: [{ id: 'pin', kind: 'hard', point: [1, 0, 0], target: [1, 0, 0], priority: 1 }],
+    });
+    move([2.8, 0, 0]);
+    expect(scene().joints).toHaveLength(0);
+    expect(tip().x).toBeCloseTo(1);
+  });
+
+  it('seats a reachable snap with No clip enabled', () => {
+    state().setView({ clip: { enabled: true, overlap: 0.1 } });
+    move([2.8, 0, 0], {}, true, true);
+    expect(joint().snap).toBeDefined();
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+  });
+});
+
+describe('sliding along a target', () => {
+  it('slides on the segment up to its endpoint and rotates around the new contact', () => {
+    setup(rail);
+    const drag: SnapDrag = {};
+    move([2.75, 0.2, 0.1], drag);
+    expect(tip().y).toBeCloseTo(0.2);
+    expect(tip().z).toBe(0);
+    move([3.2, 2, 0.8], drag, false);
+    expect(tip().toArray()).toEqual([4, 1, 0]);
+    expect(child().quaternion).toEqual([0, 0, 0, 1]);
+    state().transform('child', {
+      quaternion: new Quaternion().setFromAxisAngle(vec([0, 0, 1]), 0.75).toArray(),
+    });
+    expect(tip().distanceTo(vec([4, 1, 0]))).toBeLessThan(1e-8);
+  });
+
+  it.each([bend, null, { kind: 'area', id: 'paint', faces: [2, 3] }] as const)(
+    'keeps contact on a curve, whole mesh or marked area (%j)',
+    (guide) => {
+      setup(guide as SnapGuide | null);
+      move([2.9, 0, 0]);
+      move([2.9, 0.6, 0.1]);
+      expect(tip().y).toBeGreaterThan(0.25);
+      expect(
+        projectSnap(parent(), guide as SnapGuide | null, tip())!.distanceTo(tip()),
+      ).toBeLessThan(1e-7);
+      expect(parent().position).toEqual([5, 0, 0]);
+      expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+    },
+  );
+
+  it('restores a sliding connection from a file and rejects a missing guide', async () => {
+    setup(rail);
+    move([2.9, 0.15, 0]);
+    state().setScene(await readSceneFile(await sceneFileBlob(scene())));
+    move([3, 0.5, 0]);
+    expect(joint().snap?.guideId).toBe('rail');
+    expect(tip().y).toBeCloseTo(0.5);
+    const bad = serializeScene(scene());
+    bad.parts[1].snaps = [];
+    expect(() => parseScene(bad)).toThrow(/snap/i);
+  });
+});
