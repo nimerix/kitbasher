@@ -160,7 +160,16 @@ test('cuts one leg of a full model and leaves the other attached', async ({ page
   await through.selectOption('0');
   await button(page, 'Add key').click();
   expect(Number(await cut(page).getByLabel('Key X').inputValue())).toBeCloseTo(-7);
+  const key = cut(page).locator('[data-key-index="0"]');
+  const face = cut(page).getByRole('img', { name: 'Cut face and key positions' });
+  const original = await face.getAttribute('viewBox');
+  for (let i = 0; i < 3; i++) await button(page, 'Zoom in on face').click();
+  await expect(key).toBeInViewport({ ratio: 1 });
+  const bounds = (await face.boundingBox())!;
+  const marker = (await key.boundingBox())!;
+  expect(Math.abs(marker.x + marker.width / 2 - bounds.x - bounds.width / 2)).toBeLessThan(5);
   await through.selectOption('1');
+  await expect(face).toHaveAttribute('viewBox', original!);
   await expect(button(page, 'Preview cut')).toBeDisabled();
   await expect(cut(page).getByRole('alert')).toContainText('selected section');
   await enter(page, 'Key X', '7');

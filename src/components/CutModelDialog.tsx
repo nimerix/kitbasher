@@ -381,6 +381,7 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
         <div className="cut-stage" ref={stage} tabIndex={-1}>
           {layout && face && !pieces ? (
             <CutFaceEditor
+              key={keys.section ?? 'all'}
               face={face}
               overall={layout.face}
               keys={keys}

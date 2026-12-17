@@ -44,6 +44,25 @@ export function CutFaceEditor({
   const step = 10 ** Math.floor(Math.log10(Math.max(w, h) / 5));
   const centerX = left + width / 2 + pan[0],
     centerY = bottom + height / 2 + pan[1];
+  const changeZoom = (next: number) => {
+    // Keep a small off-center section in view when zooming in. Zooming all
+    // the way out always restores the entire outline.
+    const focus = face === overall ? bounds : faceBounds(face);
+    const [x, y] = keys.centers[active] ?? [
+      focus.left + focus.width / 2,
+      focus.bottom + focus.height / 2,
+    ];
+    const clamp = (value: number, span: number) => {
+      const limit = (span / 2 + margin) * (1 - 1 / next);
+      return Math.min(limit, Math.max(-limit, value));
+    };
+    const follow = next > zoom && (face !== overall || !!keys.centers[active]);
+    setPan([
+      clamp(follow ? x - left - width / 2 : pan[0], width),
+      clamp(follow ? y - bottom - height / 2 : pan[1], height),
+    ]);
+    setZoom(next);
+  };
   const drag = useRef<{ index: number; start: CutPoint; origin: CutPoint } | null>(null);
   const point = (e: PointerEvent<SVGSVGElement>): CutPoint => {
     const screen = e.currentTarget.getScreenCTM()!;
@@ -136,24 +155,18 @@ export function CutFaceEditor({
         <IconButton
           label="Zoom in on face"
           disabled={zoom >= 16}
-          onClick={() => setZoom(Math.min(16, zoom * 1.5))}
+          onClick={() => changeZoom(Math.min(16, zoom * 1.5))}
         >
           <Plus size={15} />
         </IconButton>
         <IconButton
           label="Zoom out of face"
           disabled={zoom <= 1}
-          onClick={() => setZoom(Math.max(1, zoom / 1.5))}
+          onClick={() => changeZoom(Math.max(1, zoom / 1.5))}
         >
           <Minus size={15} />
         </IconButton>
-        <IconButton
-          label="Reset face view"
-          onClick={() => {
-            setZoom(1);
-            setPan([0, 0]);
-          }}
-        >
+        <IconButton label="Reset face view" onClick={() => changeZoom(1)}>
           <Focus size={15} />
         </IconButton>
       </div>
