@@ -2,12 +2,12 @@ import type { BufferGeometry, Matrix4Tuple } from 'three';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
 import { binaryGeometry, triangleCount } from './geometry';
 import { restoreGeometry, type GeometrySnapshot } from './geometry-transfer';
-import type { CutFace, CutKeys } from './cut';
+import type { CutLayout, CutOptions } from './cut';
 import type { BinaryGeometry } from './types';
 
 export interface CutRequest {
   source?: { mesh: BinaryGeometry; localToCut: Matrix4Tuple };
-  keys?: CutKeys;
+  keys?: CutOptions;
 }
 
 export type CutPieces = readonly [BufferGeometry, BufferGeometry];
@@ -15,7 +15,7 @@ export type CutPieces = readonly [BufferGeometry, BufferGeometry];
 type Reply =
   | { detail: string }
   | { error: string }
-  | { face: CutFace }
+  | CutLayout
   | { pieces: [GeometrySnapshot, GeometrySnapshot] };
 
 /** One dialog owns the worker. Send the source once without transferring the
@@ -39,8 +39,8 @@ export class CutJob {
     else this.terminate();
   }
 
-  run(progress: (text: string) => void, keys?: CutKeys) {
-    return new Promise<{ face: CutFace } | { pieces: CutPieces }>((resolve, reject) => {
+  run(progress: (text: string) => void, keys?: CutOptions) {
+    return new Promise<CutLayout | { pieces: CutPieces }>((resolve, reject) => {
       if (this.cancel) return reject(new Error('A cut is already in progress.'));
       const cancel = () => {
         this.cancel = undefined;
@@ -86,7 +86,7 @@ export class CutJob {
           }
           if ('error' in data) return fail(new Error(data.error), !request.source);
           try {
-            if ('face' in data) resolve({ face: data.face });
+            if ('face' in data) resolve(data);
             else
               resolve({
                 pieces: [restoreGeometry(data.pieces[0]), restoreGeometry(data.pieces[1])],

@@ -138,6 +138,10 @@
   fill: #334452;
   cursor: crosshair;
 }
+.cut-section.cut-inactive {
+  opacity: 0.35;
+  cursor: grab;
+}
 .cut-face [data-key-index] {
   cursor: move;
   fill: #b0c8dc;

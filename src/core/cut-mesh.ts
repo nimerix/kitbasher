@@ -1,13 +1,20 @@
-import type { Manifold, ManifoldToplevel, Mat4 } from 'manifold-3d';
+import type { CrossSection, Manifold, ManifoldToplevel, Mat4 } from 'manifold-3d';
 import { Matrix4 } from 'three';
-import { keyOutline, type CutFace, type CutKeys } from './cut';
+import {
+  faceBounds,
+  faceDistance,
+  keyOutline,
+  type CutFace,
+  type CutOptions,
+  type CutSection,
+} from './cut';
 import { deserializeGeometry, exceedsDrawLimit } from './geometry';
 import type { BinaryGeometry } from './types';
 
 type Progress = (detail: string) => void;
 
-// Manifold objects own WASM storage. Keep only the two plain sides and their source
-// while editing keys. Every attempt, including an invalid placement, frees its tools.
+// Manifold objects own WASM storage. Every attempt, including an invalid
+// placement, must free its temporary tools.
 function temporary<T>(run: (own: <U extends { delete(): void }>(value: U) => U) => T) {
   const owned: { delete(): void }[] = [];
   try {
@@ -95,6 +102,12 @@ export class CutMesh {
   private readonly toLocal: Mat4;
   private readonly colored: boolean;
   readonly face: CutFace;
+  private readonly components: Manifold[][] = [[], []];
+  private readonly targets: (CutSection & { part: Manifold })[] = [];
+
+  get sections(): CutSection[] {
+    return this.targets.map(({ side, face }) => ({ side, face }));
+  }
 
   constructor(
     private readonly api: ManifoldToplevel,
@@ -123,25 +136,74 @@ export class CutMesh {
     });
     try {
       progress?.('Cutting and closing both faces');
-      this.face = temporary((own) => own(this.source.slice(0)).toPolygons());
-      if (!this.face.length) throw new Error(missedCut);
       const [positive, negative] = this.source.splitByPlane([0, 0, 1], 0);
       this.sides = [negative, positive];
       if (this.sides.some((side) => !(side.volume() > 0))) throw new Error(missedCut);
+      this.face = temporary((own) => {
+        // A slice includes coplanar bottom faces. Intersect the views from
+        // both directions to exclude shelves and parts just touching the plane.
+        const upper = own(this.source.slice(0));
+        const lower = own(own(this.source.mirror([0, 0, 1])).slice(0));
+        const face = own(upper.intersect(lower));
+        const outline = face.toPolygons();
+        if (!outline.length) throw new Error(missedCut);
+        if (outline.length > 1 && face.decompose().map(own).length > 1) {
+          progress?.('Finding pieces that can be detached separately');
+          this.findSections(face);
+        }
+        return outline;
+      });
     } catch (error) {
       this.dispose();
       throw error;
     }
   }
 
+  /** A plane through two legs can detach just one. A loop or a hollow
+   * body can have several outlines but still be connected on both sides. */
+  private findSections(face: CrossSection) {
+    for (const side of [0, 1] as const) {
+      const parts = this.sides[side].decompose();
+      this.components[side] = parts;
+      // An enclosed void is a separate, inward shell. Never detach it
+      // or leave it behind when moving its outer shell.
+      if (parts.length < 2 || parts.some((p) => p.volume() <= 0)) continue;
+      const candidates = parts.flatMap((part) => {
+        const outline = temporary((keep) => {
+          const upright = side ? part : keep(part.mirror([0, 0, 1]));
+          const section = keep(keep(upright.slice(0)).intersect(face));
+          return section.toPolygons();
+        });
+        if (!outline.length) return [];
+        return [{ part, outline, bounds: faceBounds(outline) }];
+      });
+      if (candidates.length < 2) continue;
+      candidates.sort((a, b) => a.bounds.left - b.bounds.left || b.bounds.top - a.bounds.top);
+      for (const { part, outline } of candidates) {
+        this.targets.push({ side, face: outline, part });
+      }
+    }
+  }
+
   dispose() {
+    this.components.forEach((parts) => parts.forEach((p) => p.delete()));
     this.sides?.forEach((s) => s.delete());
     this.source.delete();
   }
 
-  preview(keys?: CutKeys, progress?: Progress) {
+  preview(keys?: CutOptions, progress?: Progress) {
     return temporary((own) => {
       let [a, b] = this.sides;
+      const section = keys?.section === undefined ? undefined : this.targets[keys.section];
+      const { Manifold } = this.api;
+      if (keys?.section !== undefined) {
+        if (!section) throw new Error('Choose a section on the current cut plane.');
+        progress?.('Keeping the other sections connected');
+        const target = section.part;
+        const rest = this.components[section.side].filter((p) => p !== target);
+        const body = own(Manifold.union([section.side ? a : b, ...rest]));
+        [a, b] = section.side ? [body, target] : [target, body];
+      }
       if (keys?.centers.length) {
         const { centers, diameter, depth, clearance, reverse } = keys;
         if (
@@ -151,7 +213,6 @@ export class CutMesh {
           clearance < 0
         )
           throw new Error('Use a positive diameter and depth, and a clearance of zero or more.');
-        const { Manifold } = this.api;
         const pegs: Manifold[] = [];
         const sockets: Manifold[] = [];
         // Start tools just inside the peg side, so joining never relies on
@@ -168,6 +229,8 @@ export class CutMesh {
           progress?.(`Checking key ${i + 1} of ${centers.length}`);
           if (!Number.isFinite(x) || !Number.isFinite(y))
             throw new Error('Choose a point on the cut face.');
+          if (section && faceDistance(section.face, x, y) <= 0)
+            throw new Error(`Move key ${i + 1} onto the selected section or remove it.`);
           const guard = own(envelope.translate([x, y, 0]));
           if (sockets.some((other) => !own(guard.intersect(other)).isEmpty()))
             throw new Error(`Key ${i + 1} overlaps another socket. Space the keys farther apart.`);

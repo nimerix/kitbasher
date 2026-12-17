@@ -8,6 +8,7 @@ import {
   PlaneGeometry,
   Quaternion,
   SphereGeometry,
+  TorusGeometry,
   Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
@@ -193,17 +194,108 @@ describe('model cutting', () => {
     expect(() => curved.preview({ ...keys, depth: 6, centers: [[4, 0]] })).not.toThrow();
   });
 
+  it('keeps both cut faces on a connected loop and checks the fit through insertion', () => {
+    const loop = part(new TorusGeometry(8, 3, 36, 80));
+    const cut = prepare(loop);
+    expect(cut.face).toHaveLength(2);
+    // A ring would still be attached at the other cut, so neither
+    // cross-section can be detached independently.
+    expect(cut.sections).toHaveLength(0);
+    const sides = cut.preview({
+      ...keys,
+      centers: [
+        [-8, 0],
+        [8, 0],
+      ],
+      diameter: 2,
+      depth: 2,
+    });
+    const [a, b] = sides.map((geometry) => {
+      assertClosed(part(geometry));
+      const mesh = new api.Mesh({
+        numProp: 3,
+        vertProperties: binaryGeometry(geometry).positions,
+        triVerts: new Uint32Array(geometry.index!.array),
+      });
+      return new api.Manifold(mesh.merge());
+    });
+    const overlap = (shift: number, separation: number) => {
+      const moved = b.translate([shift, separation, 0]);
+      const collision = a.intersect(moved);
+      try {
+        return collision.volume();
+      } finally {
+        collision.delete();
+        moved.delete();
+      }
+    };
+    try {
+      for (const separation of [2, 1.5, 1, 0.5, 0]) {
+        expect(overlap(0, separation)).toBeCloseTo(0, 5);
+        expect(overlap(0.15, separation)).toBeCloseTo(0, 5);
+      }
+      expect(overlap(0.3, 0)).toBeGreaterThan(0);
+    } finally {
+      a.delete();
+      b.delete();
+    }
+  });
+
   it('preserves a hollow shell and refuses a key in the cavity', () => {
     const outer = new BoxGeometry(30, 30, 30);
     const inner = new BoxGeometry(10, 10, 10);
     inner.index!.array.reverse();
     const cut = prepare(part(mergeGeometries([outer, inner])!));
     expect(cut.face.length).toBe(2);
+    expect(cut.sections).toHaveLength(0);
     expect(cut.face.map(area).reduce((a, b) => a + b)).toBeCloseTo(800, 3);
     expect(() => cut.preview(keys)).toThrow(/break through/);
     const pieces = cut.preview({ ...keys, centers: [[9, 0]], clearance: 0 });
     for (const geometry of pieces) assertClosed(part(geometry));
     expect(solidVolume(pieces[0]) + solidVolume(pieces[1])).toBeCloseTo(26000, 3);
+  });
+
+  it.each([false, true])(
+    'detaches one keyed leg without splitting the other (inverted %s)',
+    (inverted) => {
+      const body = mergeGeometries([
+        new BoxGeometry(6, 16, 6).translate(-7, -2, 0),
+        new BoxGeometry(6, 16, 6).translate(7, -2, 0),
+        new BoxGeometry(20, 6, 6).translate(0, 7, 0),
+      ])!;
+      if (inverted) body.rotateZ(Math.PI);
+      const cut = prepare(part(body));
+      const side = inverted ? 1 : 0;
+      expect(cut.sections.map((s) => s.side)).toEqual([side, side]);
+      for (const section of [0, 1]) {
+        const x = section ? 7 : -7;
+        const options = { ...keys, section, reverse: inverted };
+        expect(() => cut.preview({ ...options, centers: [[-x, 0]] })).toThrow(/selected section/);
+        const pieces = cut.preview({ ...options, centers: [[x, 0]] });
+        for (const geometry of pieces) assertClosed(part(geometry));
+        expect(solidVolume(pieces[side])).toBeCloseTo(360 + area(keyOutline(keys)) * 3, 3);
+        expect(solidVolume(pieces[1 - side])).toBeCloseTo(
+          1368 - area(keyOutline(keys, 0.2)) * 3.2,
+          3,
+        );
+        expect(pieces[side].boundingBox!.min.x).toBeCloseTo(x - 3);
+        // The other leg is still joined to the body and can be cut later.
+        const next = prepare(part(pieces[1 - side]));
+        expect(next.face).toHaveLength(1);
+      }
+      expect(solidVolume(cut.preview()[side])).toBeCloseTo(720, 3);
+    },
+  );
+
+  it('ignores a coplanar shelf where the plane merely touches a part', () => {
+    const bodies = mergeGeometries([
+      new BoxGeometry(6, 10, 6).translate(-7, 0, 0),
+      new BoxGeometry(6, 5, 6).translate(7, 2.5, 0),
+    ])!;
+    const cut = prepare(part(bodies), { ...defaultPlane, axis: 'Y' });
+    expect(cut.face).toHaveLength(1);
+    expect(area(cut.face[0])).toBeCloseTo(36);
+    expect(cut.sections).toHaveLength(0);
   });
 
   it('fuses overlapping positive shells and keeps black paint distinct from new faces', () => {

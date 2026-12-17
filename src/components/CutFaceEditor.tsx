@@ -14,6 +14,7 @@ const path = (loop: CutPoint[]) => 'M' + loop.map(([x, y]) => x + ',' + -y).join
 
 export function CutFaceEditor({
   face,
+  overall,
   keys,
   active,
   onSelect,
@@ -21,13 +22,18 @@ export function CutFaceEditor({
   disabled,
 }: {
   face: CutFace;
+  overall: CutFace;
   keys: CutKeys;
   active: number;
   onSelect: (index: number) => void;
   onChange: (centers: CutPoint[]) => void;
   disabled: boolean;
 }) {
-  const bounds = useMemo(() => faceBounds(face), [face]);
+  const bounds = useMemo(() => faceBounds(overall), [overall]);
+  const backdrop = useMemo(
+    () => (overall === face ? '' : overall.map(path).join('')),
+    [overall, face],
+  );
   const outline = useMemo(() => face.map(path).join(''), [face]);
   const { left, bottom, width, height } = bounds;
   const [zoom, setZoom] = useState(1);
@@ -92,6 +98,14 @@ export function CutFaceEditor({
             />
           </pattern>
         </defs>
+        {backdrop && (
+          <path
+            className="cut-section cut-inactive"
+            d={backdrop}
+            fillRule="evenodd"
+            vectorEffect="non-scaling-stroke"
+          />
+        )}
         <path
           className="cut-section"
           d={outline}
