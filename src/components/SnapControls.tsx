@@ -41,12 +41,16 @@ function guideDescription(guide: SnapGuide) {
   }
 }
 
-function moverHint(free: Part[], attached: Part[]) {
+function moverHint(free: Part[], attached: Part[], targetId: string, joints: Joint[]) {
   if (free.length === 1)
     return `Choose ${free[0].name} above, click Move part, then drag its point here.`;
   if (free.length) return 'Choose a part marked (snap point) above, then click Move part.';
   if (!attached.length) return 'Place a point on a free, visible part to snap it here.';
-  const name = attached.length === 1 ? attached[0].name : 'a part marked (snapped)';
+  if (attached.length > 1)
+    return 'Choose a part marked (snapped) above and click Move part. Use Release snap to switch guides.';
+  const { id, name } = attached[0];
+  if (joints.some((j) => j.childId === id && j.parentId === targetId))
+    return `${name} is snapped here. Choose it above and click Move part to adjust it. Use Release snap to switch guides.`;
   return `Choose ${name} above, click Move part, then Release snap to move it here.`;
 }
 
@@ -224,7 +228,7 @@ export function SnapControls() {
         {targetId && !draft && !explode && (
           <p className="anchor-help" role="status">
             {!modelSnap && 'Turn on Model snapping. '}
-            {moverHint(sources, attached)}
+            {moverHint(sources, attached, targetId, scene.joints)}
           </p>
         )}
         {part && count ? (
