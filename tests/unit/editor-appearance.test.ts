@@ -1,5 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BoxGeometry, BufferAttribute, Color } from 'three';
+import {
+  BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
+  Color,
+  Group,
+  InterleavedBuffer,
+  InterleavedBufferAttribute,
+  Mesh,
+  MeshStandardMaterial,
+} from 'three';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+import { writeGlb } from '../../src/core/glb';
 import { unzipSync, strFromU8 } from 'fflate';
 import { exportBlenderPackage, export3mf, exportGlb, exportStl } from '../../src/core/files';
 import { bakedPartGeometry, combineParts } from '../../src/core/geometry';
@@ -411,6 +423,62 @@ describe('exports ignore editor colors', () => {
     const withColors = model(export3mf(scene(parts), parts));
     expect(withColors).toBe(model(export3mf(scene(stripped(parts)), stripped(parts))));
     expect(withColors).not.toMatch(/00ff00|0000ff|fedcba|displayColor|lighting/i);
+  });
+
+  it('matches the Three binary writer across packed and general layouts', async () => {
+    const triangle = new BufferGeometry();
+    const positions = new Float32Array([99, -0, 0, 0, 1.25, 0, 0, 0, -2, 0, 99]);
+    triangle.setAttribute('position', new BufferAttribute(positions.subarray(1, 10), 3));
+    triangle.setAttribute(
+      'normal',
+      new BufferAttribute(new Float32Array([0, 0, 0, 0, 0, 2, 1, 1, 0]), 3),
+    );
+    triangle.setAttribute(
+      'color',
+      new BufferAttribute(Uint8Array.of(255, 0, 0, 0, 255, 0, 0, 0, 255), 3, true),
+    );
+    triangle.setAttribute(
+      'uv',
+      new InterleavedBufferAttribute(
+        new InterleavedBuffer(new Float32Array([0, 0, 9, 1, 0, 9, 0, 1, 9]), 3),
+        2,
+        0,
+      ),
+    );
+    // A uint16 index of odd length needs two bytes of padding before the next attribute.
+    triangle.setIndex(new BufferAttribute(Uint16Array.of(9, 2, 0, 1).subarray(1), 1));
+    const box = painted();
+    box.setIndex(new BufferAttribute(Uint32Array.from(box.index!.array), 1));
+    box.setAttribute(
+      'tangent',
+      new BufferAttribute(
+        Float32Array.from({ length: box.attributes.position.count * 4 }, (_, i) => i % 4),
+        4,
+      ),
+    );
+    const root = new Group();
+    root.name = '元件 • assembly';
+    root.userData = { units: 'meters', kitbasherJoints: [{ childId: 'a', parentId: 'b' }] };
+    for (const geometry of [triangle, box, triangle, box, box.toNonIndexed()]) {
+      const mesh = new Mesh(
+        geometry,
+        new MeshStandardMaterial({ color: '#9898ff', vertexColors: true }),
+      );
+      mesh.scale.x = -1;
+      mesh.position.x = root.children.length * 12;
+      mesh.name = 'part ' + root.children.length;
+      root.add(mesh);
+    }
+    const normal = triangle.getAttribute('normal');
+    const expected = await new GLTFExporter().parseAsync(root, {
+      binary: true,
+      onlyVisible: false,
+    });
+    const actual = await writeGlb(root);
+    expect(Buffer.from(actual).equals(Buffer.from(expected as ArrayBuffer))).toBe(true);
+    expect(triangle.getAttribute('normal')).toBe(normal);
+    expect(positions[0]).toBe(99);
+    expect(positions[10]).toBe(99);
   });
 
   it('writes GLB materials from the material color, and leaves out editor-only data', async () => {

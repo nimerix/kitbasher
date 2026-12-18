@@ -320,7 +320,7 @@ function assertGlbFits(parts: Part[]) {
 
 export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<ArrayBuffer> {
   assertGlbFits(parts);
-  const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
+  const { writeGlb } = await import('./glb');
   const root = meshGroup(parts);
   const included = sceneSubset(scene, parts);
   root.name = scene.name;
@@ -331,10 +331,7 @@ export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<Ar
     kitbasherPlaneConstraints: included.constraints ?? [],
   };
   try {
-    const result = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: false });
-    if (!(result instanceof ArrayBuffer))
-      throw new Error('GLB export did not produce a binary file.');
-    return result;
+    return await writeGlb(root);
   } finally {
     root.traverse((o) => {
       if (o instanceof Mesh) (o.material as MeshStandardMaterial).dispose();

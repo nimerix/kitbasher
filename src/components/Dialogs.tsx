@@ -65,19 +65,23 @@ function ExportDialog() {
     [name, setName] = useState(scene.name),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const selection = useMemo(
-    () =>
-      scene.parts.filter((p) =>
-        scope === 'selected' ? selected.includes(p.id) : scope === 'visible' ? p.visible : true,
-      ),
-    [scene.parts, scope, selected],
-  );
+  // Load the default codec while the user chooses a format and filename.
+  // The export action reports a load failure if the module is unavailable.
+  useEffect(() => {
+    void import('../core/glb').catch(() => {});
+  }, []);
+  const selection = useMemo(() => {
+    if (scope === 'visible') return scene.parts.filter((p) => p.visible);
+    if (scope !== 'selected') return scene.parts;
+    const ids = new Set(selected);
+    return scene.parts.filter((p) => ids.has(p.id));
+  }, [scene.parts, scope, selected]);
   const layout = useMemo(
     () => (format === '3mf' && arrange && selection.length > 1 ? arrangeForPrint(selection) : null),
     [format, arrange, selection],
   );
   const parts = layout?.parts ?? selection;
-  const dimensions = layout?.dimensions ?? modelDimensions(parts);
+  const dimensions = useMemo(() => layout?.dimensions ?? modelDimensions(parts), [layout, parts]);
   const archive = format === 'stl' && parts.length > 1 && separate;
   const options: {
     id: ExportFormat;
@@ -437,7 +441,10 @@ export function ImportDialog({ initialFiles = [] }: { initialFiles?: File[] }) {
 function MergeDialog() {
   const scene = useEditor((s) => s.scene),
     selected = useEditor((s) => s.selected),
-    parts = scene.parts.filter((p) => selected.includes(p.id));
+    parts = useMemo(() => {
+      const ids = new Set(selected);
+      return scene.parts.filter((p) => ids.has(p.id));
+    }, [scene.parts, selected]);
   const [mode, setMode] = useState<'combine' | 'union'>('combine'),
     [name, setName] = useState('Merged assembly'),
     [busy, setBusy] = useState(false),
