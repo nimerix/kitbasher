@@ -10,7 +10,7 @@ import {
 } from './worker-mesh';
 import { geometryKey, restoreGeometry, type GeometrySnapshot } from './geometry-transfer';
 import { idleWorker } from './idle-worker';
-import type { CutLayout, CutOptions } from './cut';
+import { canPrepareCut, type CutLayout, type CutOptions } from './cut';
 import type { BinaryGeometry } from './types';
 
 const cutters = idleWorker();
@@ -19,6 +19,7 @@ export const releaseIdleCutWorker = cutters.release;
 export interface CutRequest {
   release?: true;
   preparePlane?: Matrix4Tuple;
+  preparePreview?: CutOptions;
   source?: { mesh: BinaryGeometry; retain: boolean };
   localToCut?: Matrix4Tuple;
   keys?: CutOptions;
@@ -86,11 +87,28 @@ export class CutJob {
       !this.retain ||
       this.appliedPlane ||
       this.cancel ||
-      triangleCount(this.geometry) > 100_000
+      !canPrepareCut(triangleCount(this.geometry))
     )
       return;
     try {
       this.worker.postMessage({ preparePlane: matrix } satisfies CutRequest);
+    } catch {
+      this.release();
+    }
+  }
+
+  /** Like a tentative plane, one small preview may be ready before confirmation. */
+  preparePreview(keys: CutOptions) {
+    if (
+      !this.worker ||
+      !this.retain ||
+      !this.appliedPlane ||
+      this.cancel ||
+      !canPrepareCut(triangleCount(this.geometry), keys)
+    )
+      return;
+    try {
+      this.worker.postMessage({ preparePreview: keys } satisfies CutRequest);
     } catch {
       this.release();
     }

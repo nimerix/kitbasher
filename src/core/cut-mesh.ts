@@ -1,6 +1,7 @@
 import type { CrossSection, Manifold, ManifoldToplevel, Mat4, Mesh64 } from 'manifold-3d';
-import { Matrix4 } from 'three';
+import { Matrix4, type BufferGeometry } from 'three';
 import {
+  canPrepareCut,
   faceBounds,
   faceDistance,
   keyOutline,
@@ -9,7 +10,8 @@ import {
   type CutSection,
 } from './cut';
 import { mergeSoup } from './cut-merge';
-import { deserializeGeometry, exceedsDrawLimit } from './geometry';
+import { binaryGeometry, deserializeGeometry, exceedsDrawLimit } from './geometry';
+import { prepareBytes, prepareTriangles, workerMeshBytes } from './worker-mesh';
 import type { BinaryGeometry } from './types';
 
 type Progress = (detail: string) => void;
@@ -93,6 +95,19 @@ function outputGeometry(solid: Manifold, toLocal: Mat4, colored: boolean) {
   return geometry;
 }
 
+function sameKeys(a: CutOptions, b: CutOptions) {
+  return (
+    a.section === b.section &&
+    a.profile === b.profile &&
+    a.diameter === b.diameter &&
+    a.depth === b.depth &&
+    a.clearance === b.clearance &&
+    a.reverse === b.reverse &&
+    a.centers.length === b.centers.length &&
+    a.centers.every(([x, y], i) => x === b.centers[i][0] && y === b.centers[i][1])
+  );
+}
+
 const missedCut = 'The plane must pass through solid material. Move it farther into the model.';
 
 /** A validated solid in the part's own coordinates, shared by planes in one dialog. */
@@ -135,6 +150,7 @@ export class CutMesh {
   private readonly toLocal: Mat4;
   private readonly colored: boolean;
   readonly face: CutFace;
+  private tentative?: { keys: CutOptions; pieces: readonly [BufferGeometry, BufferGeometry] };
   private surface?: Pick<Mesh64, 'triVerts' | 'vertProperties' | 'numProp'>;
   private readonly components: Manifold[][] = [[], []];
   private readonly targets: (CutSection & { part: Manifold })[] = [];
@@ -213,6 +229,8 @@ export class CutMesh {
   }
 
   dispose() {
+    this.tentative?.pieces.forEach((geometry) => geometry.dispose());
+    this.tentative = undefined;
     this.surface = undefined;
     this.components.forEach((parts) => parts.forEach((p) => p.delete()));
     this.sides?.forEach((s) => s.delete());
@@ -228,7 +246,7 @@ export class CutMesh {
       const count = solid.numTri();
       // Keep small cuts cheap and bound the extra vertex and index storage.
       const bytes = solid.numPropVert() * (solid.numProp() + 3) * 8 + count * 12;
-      if (count < 4096 || count > 500_000 || bytes > 32 * 2 ** 20) return false;
+      if (count < 4096 || count > prepareTriangles || bytes > prepareBytes) return false;
       const { triVerts, vertProperties, numProp } = solid.getMesh64();
       this.surface = { triVerts, vertProperties, numProp };
     }
@@ -258,7 +276,23 @@ export class CutMesh {
     );
   }
 
+  /** Keep a single small tentative result with its plane. */
+  preparePreview(keys: CutOptions) {
+    if (this.tentative || !canPrepareCut(this.source.numTri(), keys)) return;
+    const copy = structuredClone(keys);
+    const pieces = this.preview(copy);
+    const bytes = pieces.reduce((sum, part) => sum + workerMeshBytes(binaryGeometry(part)), 0);
+    if (bytes > prepareBytes) pieces.forEach((part) => part.dispose());
+    else this.tentative = { keys: copy, pieces };
+  }
+
   preview(keys?: CutOptions, progress?: Progress) {
+    const ready = this.tentative;
+    if (ready) {
+      this.tentative = undefined;
+      if (keys && sameKeys(ready.keys, keys)) return ready.pieces;
+      ready.pieces.forEach((geometry) => geometry.dispose());
+    }
     return temporary((own) => {
       let [a, b] = this.sides;
       const section = keys?.section === undefined ? undefined : this.targets[keys.section];

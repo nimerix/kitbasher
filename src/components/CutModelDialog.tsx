@@ -316,8 +316,10 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
       updateKeys({ section: undefined });
     }
   };
-  const preparePlane = () => {
-    if (!step && !busy && !stale) job.current?.preparePlane(frame.localToCut.toArray());
+  const prepareNext = () => {
+    if (busy || stale || misplaced >= 0) return;
+    if (!step) job.current?.preparePlane(frame.localToCut.toArray());
+    else if (step === 1 && !owned.current) job.current?.preparePreview(keys);
   };
   const advance = async () => {
     if (busy || stale) return;
@@ -520,8 +522,8 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
         )}
         <button
           className="button primary"
-          onPointerEnter={preparePlane}
-          onFocus={preparePlane}
+          onPointerEnter={prepareNext}
+          onFocus={prepareNext}
           onClick={advance}
           disabled={busy || stale || misplaced >= 0}
         >

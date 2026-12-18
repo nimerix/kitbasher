@@ -63,6 +63,14 @@ self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
     prepared = undefined;
     return;
   }
+  if (data.preparePreview) {
+    try {
+      cut?.preparePreview(data.preparePreview);
+    } catch {
+      // A tentative placement neither reports errors nor publishes a result.
+    }
+    return;
+  }
   if (data.preparePlane) {
     // Skip a slow import or an already prepared plane. Only confirmation
     // can publish progress, errors or a layout to the dialog.

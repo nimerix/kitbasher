@@ -67,6 +67,9 @@ test('cuts an imported STL, edits two keys, reviews the fit and saves undoable p
   await expect
     .poll(async () => Number(await cut(page).getByLabel('Key Y').inputValue()))
     .toBeGreaterThan(0.2);
+  // Hover can prepare valid keys, but changing their depth must invalidate them.
+  await button(page, 'Preview cut').hover();
+  await expect(cut(page).getByText('2 D-shaped keys')).toHaveCount(0);
   await enter(page, 'Key depth', '40');
   await button(page, 'Preview cut').click();
   await expect(cut(page).getByRole('alert')).toContainText('break through');

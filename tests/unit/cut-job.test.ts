@@ -277,6 +277,34 @@ it('prepares the tentative plane without a task and confirms the latest matrix',
   job.dispose();
 });
 
+it('only prepares small previews after a plane is ready and waits for confirmation', async () => {
+  const { workers, job, geometry } = setup();
+  job.preparePreview(keys);
+  expect(workers).toHaveLength(0);
+  const layout = job.run(vi.fn());
+  const worker = workers[0];
+  job.preparePreview(keys);
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+  worker.onmessage({ data: { face: [], sections: [] } });
+  await layout;
+  const tasks = useActivity.getState().tasks;
+  job.preparePreview({ ...keys, centers: Array(17).fill([0, 0]) });
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+  job.preparePreview(keys);
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ preparePreview: keys });
+  expect(useActivity.getState().tasks).toBe(tasks);
+  const edit = { ...keys, depth: 1 };
+  const pending = job.run(vi.fn(), edit);
+  job.preparePreview(keys);
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ keys: edit });
+  worker.onmessage({ data: { pieces: [snapshotGeometry(geometry), snapshotGeometry(geometry)] } });
+  await pending;
+  geometry.setIndex(new BufferAttribute(new Uint32Array(100_001 * 3), 1));
+  job.preparePreview(keys);
+  expect(worker.postMessage).toHaveBeenCalledTimes(3);
+  job.dispose();
+});
+
 it('skips oversized backing stores on opening and copies only the requested view for cutting', async () => {
   const { workers, job, geometry } = setup();
   const backing = new ArrayBuffer(33 * 1024 * 1024);

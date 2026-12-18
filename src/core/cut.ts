@@ -36,6 +36,11 @@ export interface CutOptions extends CutKeys {
   section?: number;
 }
 
+/** Keep work done on focus or pointer entry below the full cutter limits. */
+export function canPrepareCut(triangles: number, keys?: CutOptions) {
+  return triangles <= 100_000 && (!keys || keys.centers.length <= 16);
+}
+
 export const defaultPlane: CutPlane = { axis: 'Y', pitch: 0, yaw: 0, offset: 0 };
 
 /** A shared frame for the plane in the viewport, its face editor and the solid operation.

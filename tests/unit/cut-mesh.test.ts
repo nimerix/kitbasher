@@ -195,6 +195,39 @@ describe('model cutting', () => {
     }
   });
 
+  it('consumes a prepared pair once and discards it for any change to the keys or section', () => {
+    const cut = prepare(part());
+    const changed = vi.fn();
+    const input = structuredClone(keys);
+    cut.preparePreview(input);
+    input.centers[0][0] = 2;
+    const pieces = cut.preview(keys, changed);
+    expect(changed).not.toHaveBeenCalled();
+    for (const piece of pieces) assertClosed(part(piece));
+    cut.preview(keys, changed);
+    expect(changed).toHaveBeenCalled();
+    for (const patch of [
+      { profile: 'round' as const },
+      { diameter: 3 },
+      { depth: 4 },
+      { clearance: 0.1 },
+      { reverse: true },
+      { centers: [] },
+      { centers: [[1, 0]] as CutPoint[] },
+      { centers: [[0, 1]] as CutPoint[] },
+    ]) {
+      cut.preparePreview(keys);
+      changed.mockClear();
+      const adjusted = cut.preview({ ...keys, ...patch }, changed);
+      expect(changed).toHaveBeenCalled();
+      adjusted.forEach((piece) => piece.dispose());
+    }
+    cut.preparePreview(keys);
+    expect(() => cut.preview({ ...keys, section: 0 })).toThrow(/section/);
+    cut.preparePreview(keys);
+    expect(() => cut.preview({ ...keys, depth: 40 })).toThrow(/break through/);
+  });
+
   it('checks full sockets and spacing, including after invalid previews', () => {
     const cut = prepare(part());
     for (const options of [{ diameter: 0 }, { depth: NaN }, { clearance: -1 }])
