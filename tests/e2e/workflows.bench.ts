@@ -952,7 +952,7 @@ test('reduces and remeshes original geometry through the mesh worker', async ({ 
 test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
   test.setTimeout(180_000);
   const scene = await lightingScene(page, 'sample');
-  const result = await scene.evaluate(async ({ editor, commit, gl }) => {
+  const result = await scene.evaluate(async ({ editor, commit, gl, root, part: mesh }) => {
     const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
     const { useEditor } = (window as any).__lightingTest as {
       useEditor: typeof import('../../src/core/store').useEditor;
@@ -980,6 +980,17 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
     editor().setScene({ name: 'Scan', joints: [], parts: [part] });
     editor().select('scan');
     await commit();
+    const deadline = performance.now() + 10_000;
+    while (!geometry.boundsTree) {
+      if (performance.now() > deadline) throw Error('Scan index is not ready');
+      await commit();
+    }
+    const { raycaster } = root;
+    raycaster.ray.origin.set(0.12, 0.27, 50);
+    raycaster.ray.direction.set(0, 0, -1);
+    const target = mesh('scan');
+    const originalHit = raycaster.intersectObject(target, false)[0];
+    if (originalHit?.faceIndex == null) throw Error('Expected a hit on the original scan');
     for (let run = 0; run <= 7; run++) {
       editor().setTool('warp');
       useEditor.setState({
@@ -1000,6 +1011,15 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
           (samples[label + (run ? '' : 'First')] ??= []).push(elapsed);
         add(key + 'Frame', performance.now() - start);
         add(key + 'Worker', ready - start);
+        const pick = performance.now();
+        const hit = raycaster.intersectObject(target, false)[0];
+        add(key + 'Pick', performance.now() - pick);
+        if (
+          hit?.faceIndex !== originalHit.faceIndex ||
+          !hit.point.equals(originalHit.point) ||
+          target.geometry !== editor().warp!.preview
+        )
+          throw Error('Picking the resting grid changed the surface hit');
         const { model, output, stage, laid } = editor().warp!;
         if (
           !model ||
