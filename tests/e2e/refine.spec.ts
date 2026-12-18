@@ -12,6 +12,7 @@ import {
   inStore,
   indexedBlockFixture,
   openRefine,
+  openScene,
   planeFit,
   previewOffModel,
   noticeCount,
@@ -190,6 +191,52 @@ const rivetMeasure = (page: Page) =>
     },
     rivet,
   );
+
+test('prepares Refine on intent and sends the scan only on activation', async ({ page }) => {
+  await openScene(page);
+  await page.locator('.part-select').first().click();
+  await page.evaluate(() => {
+    const Native = window.Worker;
+    const status = { created: 0, sent: 0 };
+    Object.assign(window, { refineWorkerStatus: status });
+    window.Worker = class extends Native {
+      private readonly refine: boolean;
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        this.refine = String(url).includes('refine.worker');
+        if (this.refine) status.created++;
+      }
+      postMessage(message: unknown, options?: Transferable[] | StructuredSerializeOptions) {
+        if (this.refine) status.sent++;
+        if (Array.isArray(options)) super.postMessage(message, options);
+        else super.postMessage(message, options);
+      }
+    };
+    Object.defineProperty(navigator, 'connection', {
+      value: { saveData: true },
+      configurable: true,
+    });
+  });
+  const status = () =>
+    page.evaluate(
+      () =>
+        (window as unknown as { refineWorkerStatus: { created: number; sent: number } })
+          .refineWorkerStatus,
+    );
+  await inEditor(page, (s) => s.prepareRefine());
+  expect(await status()).toEqual({ created: 0, sent: 0 });
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'connection', { value: { saveData: false } }),
+  );
+  const trigger = page.locator('.refine-tool');
+  if (!(await trigger.isVisible())) await page.locator('.more-trigger').click();
+  await trigger.hover();
+  await expect.poll(status).toEqual({ created: 1, sent: 0 });
+  expect(await inStore(page, (s) => s.refine)).toBeNull();
+  await trigger.click();
+  await expect.poll(() => inStore(page, (s) => s.refine?.stage)).toBe('ready');
+  expect(await status()).toEqual({ created: 1, sent: 1 });
+});
 
 test('guides a straight edge, accepts it and applies it', async ({ page }) => {
   await openRefine(page);

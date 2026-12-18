@@ -1,4 +1,4 @@
-import { idleWorker } from './idle-worker';
+import { createRefineWorker, refineWorkers as workers } from './refine-worker-pool';
 import { keepRefineWorker } from './reconstruct/preview';
 import type { CleanInput, CleanResult } from './refine-clean';
 import type { DetectOptions, RefineProposal } from './refine-detect';
@@ -17,7 +17,6 @@ import {
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
 
-const workers = idleWorker();
 export const releaseIdleRefineWorker = workers.release;
 
 /** Drop the session's private scan and fit. Messages to this worker are
@@ -107,7 +106,7 @@ function run<T>(
     });
 
   const keep = keepRefineWorker(request);
-  if (!keep) releaseIdleRefineWorker();
+  if (!keep && request.type !== 'build') releaseIdleRefineWorker();
   return new Promise<T>((resolve, reject) => {
     let worker: Worker | undefined;
     let settled = false;
@@ -129,9 +128,7 @@ function run<T>(
     const cancel = () => finish(cancelled());
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      worker =
-        (keep ? workers.take() : undefined) ??
-        new Worker(new URL('./refine.worker.ts', import.meta.url), { type: 'module' });
+      worker = workers.take() ?? createRefineWorker();
       worker.onmessage = ({ data }) => {
         if (data.type === 'progress') {
           if (settled) return;

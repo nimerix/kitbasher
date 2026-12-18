@@ -113,6 +113,7 @@ import {
   trimRefineMesh,
   writeRefinedGeometry,
 } from './refine-mesh';
+import { prepareRefineWorker } from './refine-worker-pool';
 import type { RefineModel } from './refine-model';
 import {
   type GuideConstraint,
@@ -6911,7 +6912,7 @@ const importRefineCode = () =>
     job,
     curve,
   }));
-/** The Refine modules, loaded with the first session so the app does not load them until used. */
+/** The Refine modules are shared between tool preparation and the first session. */
 let refineCode: Awaited<ReturnType<typeof importRefineCode>> | null = null;
 let refineCodeLoad: ReturnType<typeof importRefineCode> | null = null;
 const loadRefineCode = () =>
@@ -6922,6 +6923,25 @@ const loadRefineCode = () =>
       throw error;
     },
   ));
+
+/** Prepare code for a valid selection without transferring the mesh or starting an edit. */
+export function prepareRefine() {
+  const { scene, selected, refine } = useEditor.getState();
+  if (refine || selected.length !== 1 || useXR.getState().session) return;
+  const part = scene.parts.find((p) => p.id === selected[0]);
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (
+    !part ||
+    part.locked ||
+    !part.visible ||
+    connection?.saveData ||
+    triangleCount(part.geometry) > maxPaintTriangles
+  )
+    return;
+  prepareRefineWorker();
+  // A failed import clears refineCodeLoad so a click can retry normally.
+  void loadRefineCode().catch(() => {});
+}
 
 /** Every running build or detection of the session, aborted when it ends. */
 const refineJobs = new Set<AbortController>();
@@ -6973,6 +6993,8 @@ async function buildRefine(refine: RefineSession, part: Part, controller: AbortC
   const matrix = partMatrix(part);
   let model: RefineModel;
   try {
+    // On direct activation the worker and editor modules can load together.
+    if (!refineCode) prepareRefineWorker();
     const { job, model: build } = await loadRefineCode();
     if (controller.signal.aborted) throw refineCancelled();
     model = await job.buildRefineModelJob(

@@ -1,5 +1,5 @@
 /** Keep one worker's compiled code between edits. Each request still sends
- * its own snapshot. Callers keep only successful jobs. */
+ * its own snapshot. Failed and cancelled jobs do not return to this slot. */
 export function idleWorker() {
   let idle: { worker: Worker; timer: ReturnType<typeof setTimeout> } | undefined;
   function take() {
@@ -26,5 +26,23 @@ export function idleWorker() {
       release();
     }
   }
-  return { keep, take, release, notify };
+  /** Load code ahead of a job, without sending a snapshot. A failed
+   * speculative load must not leave a dead worker for the next request. */
+  function prepare(create: () => Worker) {
+    if (idle || typeof Worker === 'undefined') return;
+    try {
+      const worker = create();
+      keep(worker);
+      const failed = (event: Event) => {
+        if (idle?.worker === worker) {
+          event.preventDefault();
+          release();
+        }
+      };
+      worker.onerror = worker.onmessageerror = failed;
+    } catch {
+      // A real job handles creation errors.
+    }
+  }
+  return { keep, take, release, notify, prepare };
 }
