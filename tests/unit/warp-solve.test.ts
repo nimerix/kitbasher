@@ -1,9 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, Euler, Matrix3, Matrix4, Quaternion, SphereGeometry, Vector3 } from 'three';
 import { partMatrix } from '../../src/core/geometry';
 import type { Part, Vec3 } from '../../src/core/types';
 import { bindPoint, bindRegion } from '../../src/core/warp-bind';
 import { buildWarpGrid } from '../../src/core/warp-grid';
+import { warpLinearSystem } from '../../src/core/warp-kernel';
 import { buildWarpRegion } from '../../src/core/warp-region';
 import {
   createWarpState,
@@ -106,6 +107,43 @@ function expectTranslated(restNodes: Float64Array, state: WarpState) {
 }
 
 describe('solveWarp', () => {
+  it('matches the portable solve on every axis across repeated drags and settling', async () => {
+    const { grid, restNodes, point } = await sphere(null);
+    const count = grid.nodes.length;
+    const kernel = () =>
+      warpLinearSystem(new Float64Array(count), new Uint32Array(count + 1), [], []);
+    expect(kernel().run).toBeTypeOf('function');
+    const pins = [point([-1, 0, 0]), point([0, 0.6, -0.8])];
+    const run = () => {
+      // Each independent grid gets a fresh solver and reuses it on later frames.
+      const independent = { ...grid };
+      const state = createWarpState(restNodes);
+      const handle = point([1, 0, 0]);
+      const changes = [];
+      for (const [i, delta] of [[0, 0, 0], [1, 0, 0], [-0.5, 1.25, 2], offset].entries()) {
+        handle.target = handle.rest.map((x, a) => x + delta[a]) as Vec3;
+        changes.push(
+          solveWarp(
+            independent,
+            restNodes,
+            [handle, ...pins],
+            state,
+            i === 3 ? warpSettleIterations : warpDragIterations,
+          ),
+        );
+      }
+      return { ...state, changes };
+    };
+    const actual = run();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(kernel().run).toBeNull();
+      expect(run()).toEqual(actual);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps fixed nodes exactly at rest', async () => {
     const { grid, restNodes, point, state } = await sphere(cap);
     const constraints = [point([0, 1, 0], [3, 0, 0])];

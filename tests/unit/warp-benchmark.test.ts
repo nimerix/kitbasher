@@ -54,7 +54,9 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
       editor().setTool('warp');
       const faces = Array.from(order.subarray(0, painted)).sort((a, b) => a - b);
       useEditor.setState({ warp: { ...editor().warp!, faces } });
+      const lay = performance.now();
       await editor().layWarpGrid();
+      const gridMs = performance.now() - lay;
       const warp = editor().warp!;
       const model = warp.model!;
       const face = order[0];
@@ -64,7 +66,9 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
       ) as Vec3;
       // A bare point, as before handles had a radius.
       editor().setWarpPointSettings({ radius: 0 }, 'end');
+      const place = performance.now();
       editor().addWarpPoint({ partId: 'scan', point, normal: [1, 0, 0] }, face);
+      const addPointMs = performance.now() - place;
       const id = editor().warp!.points[0].id;
 
       const attributes = () =>
@@ -139,6 +143,8 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
       result[`painted-${painted}`] = {
         interiorVertices: model.region.interiorCount,
         gridNodes: model.grid.nodes.length,
+        gridMs,
+        addPointMs,
         frameMedianMs: median(frames),
         frameP95Ms: p95(frames),
         trailMm,
@@ -205,9 +211,13 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
       useEditor.setState({ selected: ['scan'] });
       editor().setTool('warp');
       useEditor.setState({ warp: { ...editor().warp!, faces, density: 6, densityChosen: true } });
+      const lay = performance.now();
       await editor().layWarpGrid();
+      const gridMs = performance.now() - lay;
       editor().setWarpPointSettings({ radius }, 'end');
+      const place = performance.now();
       editor().addWarpPoint({ partId: 'scan', point, normal: [0, 1, 0] }, top);
+      const addPointMs = performance.now() - place;
       const handle = editor().warp!.points[0];
       const id = handle.id;
       const frames: number[] = [];
@@ -236,6 +246,8 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
         gridNodes: editor().warp!.model!.grid.nodes.length,
         interiorVertices: editor().warp!.model!.region.interiorCount,
         guidedNodes: handle.reach && handle.reach.activation > 0 ? handle.reach.node.length : 0,
+        gridMs,
+        addPointMs,
         frameMedianMs: frames[frames.length >> 1],
         frameP95Ms: frames[Math.floor(frames.length * 0.95)],
         endMs,

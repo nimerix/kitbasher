@@ -1,3 +1,4 @@
+import { warpLinearSystem } from './warp-kernel';
 import type { Vec3 } from './types';
 import type { WarpGrid } from './warp-grid';
 
@@ -62,7 +63,7 @@ export function createWarpState(restNodes: Float64Array): WarpState {
  * Global-step matrix over the free nodes for one grid and one set of constraint nodes and
  * weights. The unknowns are displacements from rest, so fixed nodes contribute nothing.
  */
-interface WarpSystem {
+interface WarpSystem extends ReturnType<typeof warpLinearSystem> {
   /** Per valid constraint: its index, entry count, strength, nodes, then their weights. */
   key: Float64Array;
   /** Guide nodes, then their stiffnesses. */
@@ -71,20 +72,8 @@ interface WarpSystem {
   row: Int32Array;
   /** Node of each matrix row. */
   freeNodes: Uint32Array;
-  diagonal: Float64Array;
-  inverseDiagonal: Float64Array;
-  /** Off-diagonal entries in CSR. */
-  rowStart: Uint32Array;
-  columns: Uint32Array;
-  values: Float64Array;
   /** Row-major rotation matrix per node. */
   rotation: Float64Array;
-  rhs: Float64Array;
-  x: Float64Array;
-  r: Float64Array;
-  z: Float64Array;
-  p: Float64Array;
-  q: Float64Array;
 }
 
 const systems = new WeakMap<WarpGrid, WarpSystem>();
@@ -314,25 +303,13 @@ function buildSystem(
     rowStart[k + 1] = columns.length;
   }
 
-  const inverseDiagonal = new Float64Array(free);
-  for (let k = 0; k < free; k++) inverseDiagonal[k] = diagonal[k] > 0 ? 1 / diagonal[k] : 0;
   return {
     key: Float64Array.from(key),
     guideKey: Float64Array.from(guides),
     row,
     freeNodes,
-    diagonal,
-    inverseDiagonal,
-    rowStart,
-    columns: Uint32Array.from(columns),
-    values: Float64Array.from(values),
+    ...warpLinearSystem(diagonal, rowStart, columns, values),
     rotation: new Float64Array(count * 9),
-    rhs: new Float64Array(free * 3),
-    x: new Float64Array(free * 3),
-    r: new Float64Array(free * 3),
-    z: new Float64Array(free * 3),
-    p: new Float64Array(free * 3),
-    q: new Float64Array(free * 3),
   };
 }
 
@@ -478,7 +455,10 @@ function multiply(system: WarpSystem, p: Float64Array, q: Float64Array, dot: num
  * starting from `x` and stopping when the residual over all axes is within tolerance of `rhs`.
  */
 function conjugateGradient(system: WarpSystem) {
-  const { inverseDiagonal: m, rhs, x, r, z, p, q } = system;
+  if (system.run) return system.run(solverIterations, solverTolerance);
+  const { inverseDiagonal: m, rhs, x, r, p, q } = system;
+  // Once each matrix product is consumed, reuse its slots for the preconditioned residual.
+  const z = q;
   const dot = [0, 0, 0];
   multiply(system, x, q, dot);
   let rz0 = 0,
@@ -496,9 +476,9 @@ function conjugateGradient(system: WarpSystem) {
     r[o] = r0;
     r[o + 1] = r1;
     r[o + 2] = r2;
-    z[o] = p[o] = z0;
-    z[o + 1] = p[o + 1] = z1;
-    z[o + 2] = p[o + 2] = z2;
+    p[o] = z0;
+    p[o + 1] = z1;
+    p[o + 2] = z2;
     rz0 += r0 * z0;
     rz1 += r1 * z1;
     rz2 += r2 * z2;

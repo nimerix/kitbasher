@@ -1,28 +1,9 @@
+import { kernelFactory, page } from './geometry-kernel';
 import type { VertexNormals } from './refine-curvature';
 import type { RefineMesh, RefineTopology } from './refine-mesh';
 import binary from './refine-wasm';
 
-const page = 65536;
-const maxBytes = 128 * 1024 * 1024;
-let compiled: WebAssembly.Module | undefined;
-
-/** Share only the compiled code. Release each job's private memory with the job. */
-function createKernel(bytes: number) {
-  // Page zero holds the kernel stack. The build checks that it fits.
-  if (bytes + page > maxBytes || typeof WebAssembly === 'undefined') return null;
-  try {
-    if (!compiled) {
-      const source = atob(binary);
-      compiled = new WebAssembly.Module(Uint8Array.from(source, (c) => c.charCodeAt(0)));
-    }
-    const memory = new WebAssembly.Memory({ initial: 1 + Math.ceil(bytes / page) });
-    const instance = new WebAssembly.Instance(compiled, { env: { memory } });
-    return { buffer: memory.buffer, exports: instance.exports };
-  } catch {
-    // Content policy or memory pressure can preclude WebAssembly.
-    return null;
-  }
-}
+const createKernel = kernelFactory(binary);
 
 /** Use the compiled inner loop only for meshes large enough to amortize copying. */
 export function curvatureKernel(
