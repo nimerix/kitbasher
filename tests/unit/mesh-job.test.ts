@@ -39,6 +39,34 @@ describe('mesh workers', () => {
   }
   const options = { mode: 'decimate' as const, ratio: 0.5, error: 0.01, lockBorder: true };
 
+  it('shares only compiled code after disposal and retries without it on a clone error', async () => {
+    const worker = mockWorker();
+    const source = new BoxGeometry();
+    const first = processMeshInWorker(source, options);
+    const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    worker.onmessage!({
+      data: { geometry: snapshotGeometry(new BoxGeometry()), module, error: 0 },
+    });
+    (await first).geometry.dispose();
+    source.dispose();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+
+    const replacement = mockWorker();
+    replacement.postMessage.mockImplementationOnce(() => {
+      throw new DOMException('Module cloning unavailable', 'DataCloneError');
+    });
+    const other = new BoxGeometry(2, 3, 4);
+    const second = processMeshInWorker(other, options);
+    const [[original], [fallback]] = replacement.postMessage.mock.calls;
+    expect(original.module).toBe(module);
+    expect(original.mesh.positions).toBe(other.attributes.position.array);
+    expect(fallback.module).toBeUndefined();
+    expect(fallback.mesh).toBe(original.mesh);
+    replacement.onmessage!({ data: { geometry: snapshotGeometry(new BoxGeometry()), error: 0 } });
+    (await second).geometry.dispose();
+    other.dispose();
+  });
+
   it('claims a prepared source without resending live data or starting a second task', async () => {
     const worker = mockWorker();
     const source = new BoxGeometry();

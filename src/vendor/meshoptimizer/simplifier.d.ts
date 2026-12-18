@@ -8,7 +8,9 @@ export type Flags = SimplifierFlags;
 
 export const MeshoptSimplifier: {
 	supported: boolean;
-	ready: Promise<void>;
+	initialize: (module?: WebAssembly.Module) => Promise<void>;
+	readonly ready: Promise<void>;
+	readonly module?: WebAssembly.Module;
 
 	compactMesh: (indices: Uint32Array) => [Uint32Array, number];
 	generatePositionRemap: (vertex_positions: Float32Array, vertex_positions_stride: number) => Uint32Array;

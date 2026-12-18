@@ -42,6 +42,22 @@ function keepWorker(worker: Worker, source: BufferGeometry, key: string) {
   idle = entry;
 }
 
+// Cache only immutable code across worker lifetimes. Never retain the
+// worker heap, user geometry or a running operation in this cache.
+let compiled: WebAssembly.Module | undefined;
+function postMeshJob(worker: Worker, request: object) {
+  if (compiled) {
+    try {
+      worker.postMessage({ ...request, module: compiled });
+      return;
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== 'DataCloneError') throw error;
+      compiled = undefined;
+    }
+  }
+  worker.postMessage(request);
+}
+
 const createWorker = () =>
   new Worker(new URL('./mesh-processing.worker.ts', import.meta.url), { type: 'module' });
 
@@ -76,7 +92,7 @@ export function prepareMeshWorker(source: BufferGeometry) {
     worker.onerror = worker.onmessageerror = () => {
       if (idle?.worker === worker) idle?.release();
     };
-    worker.postMessage({ mesh, key, retain: true });
+    postMeshJob(worker, { mesh, key, retain: true });
     keepWorker(worker, source, key);
   } catch {
     worker?.terminate();
@@ -157,6 +173,7 @@ export function processMeshInWorker(
           try {
             if (data.errorMessage) throw new Error(data.errorMessage);
             const result = { geometry: restoreGeometry(data.geometry), error: data.error };
+            if (data.module) compiled = data.module;
             finish(true);
             if (owned) completeTask(taskId, 'Mesh ready to review and apply.');
             resolve(result);
@@ -172,7 +189,7 @@ export function processMeshInWorker(
           ? Object.values(mesh).reduce((sum, array) => sum + (array?.byteLength ?? 0), 0)
           : 0;
         reusable = size <= 128 * 1024 * 1024;
-        worker.postMessage({ mesh, key, retain: reusable, options });
+        postMeshJob(worker, { mesh, key, retain: reusable, options });
       };
       if (liveSession) {
         void processMeshLocally(geometry, options, localController.signal)

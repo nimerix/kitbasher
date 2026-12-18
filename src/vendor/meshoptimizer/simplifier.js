@@ -17,12 +17,19 @@ var MeshoptSimplifier = (function () {
 		};
 	}
 
-	var instance;
+	// Each worker owns its memory. Later workers may receive the compiled
+	// module from a previous job without retaining its instance or mesh.
+	var instance, compiled, ready;
 
-	var ready = WebAssembly.instantiate(unpack(wasm), {}).then(function (result) {
-		instance = result.instance;
-		instance.exports.__wasm_call_ctors();
-	});
+	function initialize(module) {
+		if (!ready)
+			ready = WebAssembly.instantiate(module || unpack(wasm), {}).then(function (result) {
+				compiled = module || result.module;
+				instance = module ? result : result.instance;
+				instance.exports.__wasm_call_ctors();
+			});
+		return ready;
+	}
 
 	function unpack(data) {
 		var result = new Uint8Array(data.length);
@@ -368,7 +375,13 @@ var MeshoptSimplifier = (function () {
 	};
 
 	return {
-		ready: ready,
+		initialize: initialize,
+		get ready() {
+			return initialize();
+		},
+		get module() {
+			return compiled;
+		},
 		supported: true,
 
 		compactMesh: function (indices) {

@@ -26,6 +26,10 @@ scores both directions during that traversal. Other edges still use the
 upstream seam, border, lock and attribute rules. Keep candidate order, tie
 handling, the capacity check and the error limits aligned with upstream.
 
+The binding initializes on first use. A dedicated worker may receive the
+compiled module from a previous job. Each instance allocates a separate
+heap. If cloning the module fails, the worker uses the embedded bytes.
+
 To regenerate the embedded WASM from this repository's root, use a clean
 checkout of the pinned upstream commit and WASI SDK 32.0. Set
 `meshoptimizer_checkout` and `wasi_sdk_dir` to their absolute paths, then run:
