@@ -1,12 +1,26 @@
 import { Box3, BufferAttribute, Sphere, Vector3, type BufferGeometry } from 'three';
 
+/** True when reading the backing array gives exactly the public component values. */
+export function directAttribute(attribute: unknown): attribute is BufferAttribute {
+  return (
+    attribute instanceof BufferAttribute &&
+    !attribute.normalized &&
+    Number.isInteger(attribute.count) &&
+    attribute.count * attribute.itemSize === attribute.array.length &&
+    attribute.getX === BufferAttribute.prototype.getX &&
+    attribute.getY === BufferAttribute.prototype.getY &&
+    attribute.getZ === BufferAttribute.prototype.getZ &&
+    attribute.getW === BufferAttribute.prototype.getW &&
+    attribute.getComponent === BufferAttribute.prototype.getComponent
+  );
+}
+
 /** Only bypass Three's attribute accessors for tightly packed XYZ floats. */
 export function packedVectors(geometry: BufferGeometry, name: string) {
   const attribute = geometry.getAttribute(name);
   if (
-    attribute instanceof BufferAttribute &&
+    directAttribute(attribute) &&
     attribute.itemSize === 3 &&
-    !attribute.normalized &&
     attribute.array instanceof Float32Array
   )
     return attribute.array;

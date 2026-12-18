@@ -124,7 +124,11 @@ it.skipIf(!bench)(
     const result: Record<string, unknown> = {
       triangles: geometry.getAttribute('position').count / 3,
     };
-    const [model, build] = time(() => buildRefineModel(refineModelInput(geometry, matrix)));
+    const [model, build] = time(() => {
+      const [input, prepared] = time(() => refineModelInput(geometry, matrix));
+      result.refineModelInput = prepared;
+      return buildRefineModel(input);
+    });
     result.buildRefineModel = build;
     const { mesh, topology, noise } = model;
     // A 40 mm line along the rounded edge where the two planes meet.

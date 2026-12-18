@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Matrix4 } from 'three';
+import { directAttribute } from './mesh-arrays';
 import type { ReconstructionPreview } from './reconstruct/preview';
 import { type CleanInput, type CleanResult, cleanSurface } from './refine-clean';
 import { type DetectOptions, type RefineProposal, detectFeatures } from './refine-detect';
@@ -39,23 +40,33 @@ const getters = ['getX', 'getY', 'getZ', 'getW'] as const;
 /** Copies of what buildRefineMesh reads from the geometry, so the buffers can be transferred. */
 export function refineModelInput(geometry: BufferGeometry, matrixWorld: Matrix4): RefineModelInput {
   const position = geometry.getAttribute('position');
-  const Positions = position.array instanceof Float32Array ? Float32Array : Float64Array;
-  let positions: Float32Array | Float64Array = new Positions(position.count * 3);
-  for (let v = 0; v < position.count; v++)
-    for (let k = 0; k < 3; k++) {
-      const value = position[getters[k]](v);
-      const i = v * 3 + k;
-      positions[i] = value;
-      // An accessor may decode float32 storage to a value that needs a double.
-      if (positions[i] !== value && value === value) {
-        positions = Float64Array.from(positions);
+  let positions: Float32Array | Float64Array;
+  if (
+    directAttribute(position) &&
+    position.itemSize === 3 &&
+    (position.array instanceof Float32Array || position.array instanceof Float64Array)
+  ) {
+    positions = position.array.slice();
+  } else {
+    const Positions = position.array instanceof Float32Array ? Float32Array : Float64Array;
+    positions = new Positions(position.count * 3);
+    for (let v = 0; v < position.count; v++)
+      for (let k = 0; k < 3; k++) {
+        const value = position[getters[k]](v);
+        const i = v * 3 + k;
         positions[i] = value;
+        // An accessor may decode float32 storage to a value that needs a double.
+        if (positions[i] !== value && value === value) {
+          positions = Float64Array.from(positions);
+          positions[i] = value;
+        }
       }
-    }
+  }
   const source = geometry.getAttribute('color');
   const colorSize = source ? source.itemSize : 0;
   let color: Float32Array | null = null;
-  if (source) {
+  if (directAttribute(source) && source.array instanceof Float32Array) color = source.array.slice();
+  else if (source) {
     color = new Float32Array(source.count * colorSize);
     for (let v = 0; v < source.count; v++)
       for (let k = 0; k < colorSize; k++)

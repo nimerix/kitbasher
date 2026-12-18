@@ -1,6 +1,6 @@
-import { BufferAttribute, type BufferGeometry, type Group, REVISION } from 'three';
+import { type BufferAttribute, type BufferGeometry, type Group, REVISION } from 'three';
 import { GLTFExporter, type GLTFWriter } from 'three/addons/exporters/GLTFExporter.js';
-import { positionBounds } from './mesh-arrays';
+import { directAttribute, positionBounds } from './mesh-arrays';
 
 // The exporter plugin API hands us the per-export writer. Keep Three in
 // charge of the document, attribute sharing, materials and normal repair.
@@ -40,19 +40,7 @@ function extrema(array: Float32Array | Uint32Array | Uint16Array, size: number) 
 
 function packedValues(attribute: BufferAttribute, index: boolean) {
   const { array, itemSize, count } = attribute;
-  if (
-    !(attribute instanceof BufferAttribute) ||
-    attribute.normalized ||
-    !count ||
-    !Number.isInteger(count) ||
-    count * itemSize !== array.length ||
-    !(array.buffer instanceof ArrayBuffer) ||
-    attribute.getX !== BufferAttribute.prototype.getX ||
-    attribute.getY !== BufferAttribute.prototype.getY ||
-    attribute.getZ !== BufferAttribute.prototype.getZ ||
-    attribute.getW !== BufferAttribute.prototype.getW
-  )
-    return;
+  if (!directAttribute(attribute) || !count || !(array.buffer instanceof ArrayBuffer)) return;
   if (index) {
     if (itemSize === 1 && (array instanceof Uint32Array || array instanceof Uint16Array))
       return array;

@@ -97,6 +97,44 @@ describe('buildRefineModel', () => {
     expect(packed.mesh.position).toEqual(direct.mesh.position);
   });
 
+  it('preserves getter overrides on tightly packed attributes', () => {
+    class Offset extends BufferAttribute {
+      override getX(i: number) {
+        return super.getX(i) + 1e-9;
+      }
+    }
+    class Tint extends BufferAttribute {
+      override getW(i: number) {
+        return super.getW(i) * 0.25;
+      }
+    }
+    const geometry = new BoxGeometry();
+    const source = geometry.attributes.position;
+    geometry.setAttribute('position', new Offset(source.array, 3));
+    geometry.setAttribute('color', new Tint(new Float32Array(4 * source.count).fill(1), 4));
+    const input = refineModelInput(geometry, placed);
+    expect(input.positions).toBeInstanceOf(Float64Array);
+    expect(input.positions[0]).toBe(source.getX(0) + 1e-9);
+    expect(input.color?.[3]).toBe(0.25);
+    expectSameModel(geometry, placed);
+  });
+
+  it('copies just the active float views before transferring a model', () => {
+    const geometry = new BoxGeometry();
+    const { array, count } = geometry.attributes.position;
+    const positions = new Float32Array(16 + array.length);
+    positions.set(array, 8);
+    const colors = new Float32Array(count * 3 + 2).fill(0.25);
+    geometry.setAttribute('position', new BufferAttribute(positions.subarray(8, -8), 3));
+    geometry.setAttribute('color', new BufferAttribute(colors.subarray(1, -1), 3));
+    const packed = refineModelInput(geometry, placed);
+    positions.fill(0);
+    colors.fill(0);
+    expect(packed.positions).toEqual(array);
+    expect(packed.color).toEqual(new Float32Array(count * 3).fill(0.25));
+    expect(packed.positions.byteLength).toBe(packed.positions.buffer.byteLength);
+  });
+
   it('copies the source arrays', () => {
     const geometry = colouredIndexedBox();
     const input = refineModelInput(geometry, placed);
