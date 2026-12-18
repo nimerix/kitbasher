@@ -177,6 +177,7 @@ export const assemblyGuides: DocArticle[] = [
           'Within reach, a marked point takes priority over paths and paint. A whole surface comes last. Turn off Snap to surface if only marked areas should catch the point.',
           'At a point pivot, drag to turn the part or enter an angle under Rotation. Position and the Move step buttons stay disabled until you release the snap or switch off Model snapping.',
           'Use Rotate to turn around the current contact on a line, curve or surface. Moving the target carries the attached part with it.',
+          'When you move several parts, a snapped part stays with its parent. Include the parent in the move or release the snap first. The inspector identifies parts that will stay behind.',
         ],
       },
       {

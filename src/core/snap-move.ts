@@ -1,5 +1,10 @@
 import { Quaternion, Vector3 } from 'three';
-import { anchorError, isJointConnected, translationIsPinned } from './constraints';
+import {
+  anchorError,
+  isJointConnected,
+  movesWithAncestor,
+  translationIsPinned,
+} from './constraints';
 import { partMatrix, partSize, poseAtPivot, quat, uid, vec } from './geometry';
 import { hiddenByIsolation } from './isolation';
 import { nearestSnap, slideSnap } from './snapping';
@@ -56,6 +61,29 @@ export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
       !translationIsPinned(scene.parts, scene.joints, part.id) &&
       (!targetId || !excludedTargets(state, part.id).has(targetId)),
   );
+}
+
+/** A group translation preserves existing snap joints and moves the other parts freely. */
+export function snapMoveNotice(scene: SceneDocument, moving: ReadonlySet<string>) {
+  if (moving.size < 2) return null;
+  const held = scene.joints.filter(
+    (j) =>
+      j.snap &&
+      isJointConnected(j) &&
+      moving.has(j.childId) &&
+      !movesWithAncestor(scene.joints, j.childId, moving),
+  );
+  if (!held.length) return null;
+  const part = scene.parts.find((p) => p.id === held[0].childId)!;
+  if (held.length > 1)
+    return `${part.name} and ${held.length - 1} more stay snapped. Include their parents or release their snaps.`;
+  const parent = scene.parts.find((p) => p.id === held[0].parentId)!;
+  const remedy = parent.locked
+    ? 'Unlock and include'
+    : !parent.visible
+      ? 'Show and include'
+      : 'Include';
+  return `${part.name} stays snapped to ${parent.name}. ${remedy} ${parent.name} in the move or release the snap.`;
 }
 
 function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 1)) {
