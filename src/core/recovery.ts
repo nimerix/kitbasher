@@ -20,10 +20,15 @@ interface RecoverySnapshot {
 
 const meshes = 'geometries';
 
+// Store small sections directly to avoid separate Blob reads for tiny
+// parts. Larger records keep a Blob handle until their batch is decoded.
+const inlineBytes = 16 * 1024;
 interface StoredMesh {
   layout: GeometryLayout;
-  data: Blob;
+  data: Blob | ArrayBuffer;
 }
+const byteLength = ({ data }: StoredMesh) =>
+  data instanceof ArrayBuffer ? data.byteLength : data.size;
 type StoredPart = Omit<Part, 'geometry'> & { geometry: string };
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -65,7 +70,7 @@ function* batches(records: Iterable<MeshRecord>) {
   let batch: MeshRecord[] = [];
   let bytes = 0;
   for (const record of records) {
-    const size = record[1].data.size;
+    const size = byteLength(record[1]);
     if (batch.length && bytes + size > byteLimit) {
       yield batch;
       batch = [];
@@ -88,15 +93,27 @@ function* missingMeshes(
 ): Generator<MeshRecord> {
   for (const [key, geometry] of geometries) {
     if (stored.has(key)) continue;
-    const body: BlobPart[] = [];
-    const { layout } = appendGeometry(geometry, body, 0);
-    yield [key, { layout, data: new Blob(body) }];
+    const body: Uint8Array<ArrayBuffer>[] = [];
+    const { layout, end } = appendGeometry(geometry, body, 0);
+    if (end > inlineBytes) {
+      yield [key, { layout, data: new Blob(body) }];
+      continue;
+    }
+    const bytes = new Uint8Array(end);
+    let offset = 0;
+    for (const chunk of body) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    yield [key, { layout, data: bytes.buffer }];
   }
 }
 
 async function storeMeshes(db: IDBDatabase, batch: MeshRecord[]) {
   // Do all asynchronous checks before starting the transaction so it stays active.
-  await Promise.all(batch.map(([, record]) => assertReadable(record.data)));
+  const checks = [];
+  for (const [, { data }] of batch) if (data instanceof Blob) checks.push(assertReadable(data));
+  if (checks.length) await Promise.all(checks);
   const transaction = db.transaction(meshes, 'readwrite');
   const done = finished(transaction);
   const store = transaction.objectStore(meshes);
@@ -121,7 +138,7 @@ async function commitScene(db: IDBDatabase, file: object, keys: Set<string>) {
     for (const key of stored) if (!keys.has(key as string)) store.delete(key);
   }
   await done;
-  return complete;
+  return complete ? null : stored;
 }
 
 /** A failed write must not leave partial meshes holding the storage quota. */
@@ -153,15 +170,15 @@ async function writeRecovery({ scene, driveFile, driveSaved }: RecoverySnapshot)
   const keys = new Set(geometries.keys());
   const db = await openDatabase();
   try {
-    // Another window sharing this save can remove meshes between these steps.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const stored = new Set(
-        await requested(db.transaction(meshes).objectStore(meshes).getAllKeys()),
-      );
+    // Most edits can publish the metadata in this first transaction.
+    // Otherwise use its key snapshot to find missing meshes, then check
+    // again atomically in case another window replaced the save.
+    let stored = await commitScene(db, file, keys);
+    for (let attempt = 0; stored && attempt < 3; attempt++) {
       for (const batch of batches(missingMeshes(geometries, stored))) await storeMeshes(db, batch);
-      if (await commitScene(db, file, keys)) return;
+      stored = await commitScene(db, file, keys);
     }
-    throw new Error('Another window keeps replacing the local save.');
+    if (stored) throw new Error('Another window keeps replacing the local save.');
   } catch (error) {
     await removeOrphanMeshes(db).catch(() => {});
     throw error;
@@ -212,7 +229,7 @@ export async function readRecovery(): Promise<RecoverySnapshot | null> {
     const geometries = new Map<string, BufferGeometry>();
     const validated = records.map((record, i): MeshRecord => {
       if (!record) throw new Error('The local save is missing a mesh.');
-      validateLayout(record.layout, 0, record.data.size);
+      validateLayout(record.layout, 0, byteLength(record));
       return [keys[i], record];
     });
     for (const batch of batches(validated)) {

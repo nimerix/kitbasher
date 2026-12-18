@@ -172,8 +172,10 @@ history, invalidation and implementation limits independently of these timings.
 ### Geometry and files
 
 - Read small scene sections together after validating every layout. Keep
-  independent transferable arrays. Batch local recovery writes and publish
-  the replacement only when its meshes are ready. Unused positions in a
+  independent transferable arrays. Store up to 16 KiB of sections directly
+  in a mesh's recovery record. Recheck and publish pose edits in a single
+  transaction, writing missing meshes in bounded batches before retrying.
+  See [autosave compatibility](scene-format.md#autosave). Unused positions in a
   packed table must not expand the visible mesh bounds.
 - Reuse the position table for meshoptimizer vertex and index encoding.
   On reopen, expand shared positions in tiles. Generate missing flat normals

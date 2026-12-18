@@ -178,6 +178,94 @@ test('autosave writes each mesh once, however many edits follow', async ({ page 
   await expect.poll(async () => (await storedRecovery(page)).meshes).toBe(14);
 });
 
+test('pose edits publish in one transaction and recover mixed mesh storage', async ({ page }) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const result = await page.evaluate(async () => {
+    const recoveryPath = '/src/core/recovery.ts';
+    const storePath = '/src/core/store.ts';
+    const geometryPath = '/src/core/geometry.ts';
+    const { saveRecovery, readRecovery }: typeof import('../../src/core/recovery') = await import(
+      recoveryPath
+    );
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    const { deserializeGeometry }: typeof import('../../src/core/geometry') = await import(
+      geometryPath
+    );
+    const base = useEditor.getState().scene.parts[0];
+    const small = deserializeGeometry({
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      indices: new Uint16Array([0, 1, 2]),
+      colors: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    });
+    const scene = {
+      name: 'Both storage types',
+      joints: [],
+      parts: [small, small.clone(), small].map((geometry, i) => ({
+        ...base,
+        id: 'part' + i,
+        geometry,
+      })),
+    };
+    await saveRecovery(scene);
+    // Simulate an older save that stored even a single triangle in a Blob.
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open('kitbasher-workbench');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('geometries', 'readwrite');
+        const store = tx.objectStore('geometries');
+        const key = scene.parts[1].geometry.uuid;
+        const get = store.get(key);
+        get.onsuccess = () => {
+          const record = get.result;
+          if (!(record.data instanceof ArrayBuffer)) return tx.abort();
+          store.put({ ...record, data: new Blob([record.data]) }, key);
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error('Expected inline bytes'));
+        db.close();
+      };
+    });
+    const original = IDBDatabase.prototype.transaction;
+    let transactions = 0;
+    try {
+      IDBDatabase.prototype.transaction = function (...args) {
+        transactions++;
+        return original.apply(this, args);
+      };
+      scene.parts[0].position = [7, 2, 3];
+      await saveRecovery(scene);
+    } finally {
+      IDBDatabase.prototype.transaction = original;
+    }
+    const parts = (await readRecovery())!.scene.parts;
+    return {
+      transactions,
+      moved: parts[0].position,
+      shared: parts[0].geometry === parts[2].geometry,
+      distinct: parts[0].geometry !== parts[1].geometry,
+      values: parts.map(({ geometry }) => [
+        geometry.index!.getX(2),
+        geometry.getAttribute('color').getY(1),
+      ]),
+    };
+  });
+  expect(result).toEqual({
+    transactions: 1,
+    moved: [7, 2, 3],
+    shared: true,
+    distinct: true,
+    values: [
+      [2, 1],
+      [2, 1],
+      [2, 1],
+    ],
+  });
+});
+
 test('a failed batch discards earlier orphan meshes and keeps the last complete save', async ({
   page,
 }) => {

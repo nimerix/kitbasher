@@ -259,11 +259,20 @@ function sectionReader(source: Blob, base: number, progress?: (length: number) =
 }
 
 export function readGeometry(
-  source: Blob,
+  source: Blob | ArrayBuffer,
   layout: GeometryLayout,
   base = 0,
   onBytes?: (length: number) => void,
 ) {
+  if (source instanceof ArrayBuffer) {
+    return decodeGeometry(layout, async (offset, length) => {
+      const start = base + offset;
+      const buffer = source.slice(start, start + length);
+      if (buffer.byteLength !== length) throw new Error(incomplete);
+      onBytes?.(length);
+      return buffer;
+    });
+  }
   return decodeGeometry(layout, sectionReader(source, base, onBytes));
 }
 
