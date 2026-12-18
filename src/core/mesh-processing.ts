@@ -50,27 +50,46 @@ export const wasmMeshKernels: MeshKernelBackend = {
   },
 };
 
-/** Exact position welding makes triangle-soup scans usable by the simplifier. */
-function weldedIndices(data: BinaryGeometry) {
-  const remap = MeshoptSimplifier.generatePositionRemap(data.positions, 3);
-  const count = data.indices?.length ?? data.positions.length / 3;
-  const indices = new Uint32Array(count);
-  for (let i = 0; i < count; i++) indices[i] = remap[data.indices?.[i] ?? i];
-  return indices;
-}
-
-function compact(data: BinaryGeometry, indices: Uint32Array): BinaryGeometry {
-  const [remap, count] = MeshoptSimplifier.compactMesh(indices);
-  const copy = (source?: Float32Array) => {
-    if (!source) return undefined;
+/** Compact in first-corner order. For input without indices each preceding
+ * representative has already been replaced by its final destination. */
+function compact(data: BinaryGeometry, reduced?: Uint32Array): BinaryGeometry {
+  const elements = data.positions.length / 3;
+  const weld = reduced ? undefined : MeshoptSimplifier.generatePositionRemap(data.positions, 3);
+  const source = reduced ?? data.indices;
+  // Both the kernel result and the position remap are owned here. An
+  // indexed input needs a fresh buffer to avoid modifying the live scene.
+  const indices = reduced ?? (source ? new Uint32Array(source.length) : weld!);
+  const originals = new Uint32Array(Math.min(elements, indices.length));
+  let count = 0;
+  if (source) {
+    const remap = new Uint32Array(elements);
+    for (let i = 0; i < source.length; i++) {
+      const vertex = weld ? weld[source[i]] : source[i];
+      let id = remap[vertex];
+      if (!id) {
+        originals[count] = vertex;
+        remap[vertex] = id = ++count;
+      }
+      indices[i] = id - 1;
+    }
+  } else {
+    for (let i = 0; i < indices.length; i++) {
+      const first = indices[i];
+      if (first === i) {
+        originals[count] = i;
+        indices[i] = count++;
+      } else indices[i] = indices[first];
+    }
+  }
+  const copy = (values?: Float32Array) => {
+    if (!values) return;
     const target = new Float32Array(count * 3);
-    for (let i = 0; i < remap.length; i++) {
-      if (remap[i] === 0xffffffff) continue;
-      const from = i * 3,
-        to = remap[i] * 3;
-      target[to] = source[from];
-      target[to + 1] = source[from + 1];
-      target[to + 2] = source[from + 2];
+    for (let i = 0; i < count; i++) {
+      const from = originals[i] * 3,
+        to = i * 3;
+      target[to] = values[from];
+      target[to + 1] = values[from + 1];
+      target[to + 2] = values[from + 2];
     }
     return target;
   };
@@ -134,7 +153,7 @@ export class MeshProcessor {
       onProgress?.('Loading mesh processor');
       await MeshoptSimplifier.ready;
       onProgress?.('Welding identical vertices');
-      this.prepared = compact(this.data!, weldedIndices(this.data!));
+      this.prepared = compact(this.data!);
       this.data = undefined;
     } else onProgress?.('Reusing prepared mesh');
     const data = this.prepared;
@@ -142,6 +161,12 @@ export class MeshProcessor {
     if (options.mode === 'decimate') {
       const target = Math.max(3, Math.floor((indices.length / 3) * options.ratio) * 3);
       onProgress?.('Reducing triangles');
+      // At 100% the welded mesh already has first-reference order and
+      // no unreferenced vertices. Give the caller a transferable copy.
+      if (target === indices.length && this.kernels === wasmMeshKernels) {
+        onProgress?.('Packing reduced mesh');
+        return { mesh: structuredClone(data), error: 0 };
+      }
       const [reduced, deviation] = await this.kernels.reduce(
         data,
         target,

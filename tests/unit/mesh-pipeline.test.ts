@@ -29,6 +29,7 @@ import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topolog
 import { exportStl } from '../../src/core/files';
 import type { Part } from '../../src/core/types';
 import { evaluateBoolean } from '../../src/core/boolean';
+import { MeshoptSimplifier } from '../../src/vendor/meshoptimizer/simplifier';
 import { MAX_REMESH_RESOLUTION } from '../../src/core/remesh-settings';
 
 const part = (geometry: BufferGeometry, mirrored = false): Part => ({
@@ -296,6 +297,39 @@ describe('lossless mesh preparation', () => {
 });
 
 describe('prepared mesh reuse', () => {
+  it('preserves first-reference vertex order, colors, normals and signed zero at 100%', async () => {
+    await MeshoptSimplifier.ready;
+    const shapes = [new BoxGeometry(5, 4, 3, 4, 3, 2), new SphereGeometry(5, 24, 16)];
+    for (const shape of shapes)
+      for (const geometry of [shape, shape.toNonIndexed()]) {
+        const data = binaryGeometry(geometry);
+        data.colors = Float32Array.from(data.positions, (_, i) => (i % 53) / 53);
+        data.indices?.reverse();
+        const before = structuredClone(data);
+        const weld = MeshoptSimplifier.generatePositionRemap(data.positions, 3);
+        const indices = data.indices ? Uint32Array.from(data.indices, (i) => weld[i]) : weld;
+        const [remap] = MeshoptSimplifier.compactMesh(indices);
+        const processor = new MeshProcessor(data);
+        const options = { mode: 'decimate' as const, ratio: 1, error: 0.001, lockBorder: true };
+        const actual = await processor.process(options);
+        expect(actual.error).toBe(0);
+        expect(actual.mesh.indices).toEqual(indices);
+        for (const name of ['positions', 'normals', 'colors'] as const) {
+          const expected = new Float32Array(actual.mesh[name]!.length);
+          for (let i = 0; i < remap.length; i++)
+            if (remap[i] !== 0xffffffff)
+              expected.set(data[name]!.subarray(i * 3, i * 3 + 3), remap[i] * 3);
+          expect(actual.mesh[name]).toEqual(expected);
+        }
+        const shared = structuredClone(actual, {
+          transfer: Object.values(actual.mesh).map((a) => a!.buffer),
+        });
+        expect(await processor.process(options)).toEqual(shared);
+        expect(data).toEqual(before);
+        geometry.dispose();
+      }
+  });
+
   it('returns the same reduction and remesh as cold processing, including after transfer', async () => {
     const data = binaryGeometry(new BoxGeometry(10, 10, 10, 24, 24, 24).toNonIndexed());
     const before = structuredClone(data);
