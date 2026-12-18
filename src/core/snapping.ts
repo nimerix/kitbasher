@@ -164,7 +164,8 @@ function crossedGuide(
     const reaches = (box: Box3) => {
       bounds.copy(box).applyMatrix4(matrix);
       if (bounds.distanceToPoint(middle) > radius + 1e-10) return false;
-      bounds.expandByScalar(range);
+      // Rounding a box edge inward can hide a face parallel to the drag.
+      bounds.expandByScalar(range + 1e-10);
       if (bounds.containsPoint(motion.start)) return true;
       return (
         !!ray.intersectBox(bounds, entry) &&

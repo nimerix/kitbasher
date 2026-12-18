@@ -119,6 +119,28 @@ describe('model snap geometry', () => {
     expect(hit?.point.toArray()).toEqual([-1, -1, 1]);
   });
 
+  it.each(['surface', 'painted area'])(
+    'catches the first %s on a drag parallel to two faces',
+    (kind) => {
+      const surface = kind === 'surface';
+      const box = (id: string, position: Vec3): Part => ({
+        ...part(id, surface ? [] : [{ id: `${id}-top`, kind: 'area', faces: [4, 5] }]),
+        position,
+      });
+      const first = box('first', [0, -1.28, 0]);
+      const second = box('second', [0.2, -1.2, 0]);
+      const source = part('source', [point('tip', [0, 0, 0])]);
+      const at = (x: number): Part => ({ ...source, position: [x, 0.45, 0] });
+      // The first top face plus its 0.73 mm gap rounds just below the drag height.
+      const hit = nearestSnap(at(-0.65), [first, second], 1, surface, undefined, {
+        from: at(-1.35),
+        continuous: true,
+      });
+      expect(hit?.part.id).toBe(first.id);
+      expect(hit?.point.toArray()).toEqual([-1, -0.28, 0]);
+    },
+  );
+
   it('chooses the closest pair of points in world millimeters and skips hidden or excluded parts', () => {
     const source = part('source', [point('far', [0, -1, 0]), point('tip', [1, 0, 0])]);
     source.scale = [-2, 1, 1];
