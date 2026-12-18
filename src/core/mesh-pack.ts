@@ -2,7 +2,13 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
-import { flatFaceReader, matchesFlatNormals, positionTable } from './packing-kernel';
+import {
+  encodeValues,
+  flatFaceReader,
+  matchesFlatNormals,
+  positionTable,
+  type PositionTable,
+} from './packing-kernel';
 import { binaryGeometry, maxBufferBytes } from './geometry';
 import type { BinaryGeometry, PackedAttribute, PackedBlock, PackedLayout } from './types';
 
@@ -85,7 +91,11 @@ function search(values: Uint32Array, count: number, limit: number) {
 }
 
 /** The distinct positions and which one each vertex uses, when that at least halves them. */
-async function weld(values: Uint32Array, indexed: boolean, pause: Pause) {
+async function weld(
+  values: Uint32Array,
+  indexed: boolean,
+  pause: Pause,
+): Promise<PositionTable | undefined> {
   const count = values.length / 3;
   // A mesh with an index has usually shared its vertices already. Its first vertices show
   // whether it has, before a search of all of them is paid for.
@@ -184,19 +194,22 @@ function plainBlocks(values: ArrayBufferView, width: number, perBlock: number, d
  * smaller still, but a mesh with nothing repeated would then save and open more slowly than it
  * did before it was packed.
  */
-async function packValues(values: Uint32Array, shared: boolean, data: Uint8Array[], pause: Pause) {
+async function packValues(
+  values: Uint32Array,
+  shared: boolean,
+  data: Uint8Array[],
+  pause: Pause,
+  encode = encodeValues,
+) {
   if (!shared) return plainBlocks(values, 12, valuesPerBlock, data);
   const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
   const blocks: PackedBlock[] = [];
   for (let start = 0; start < values.length / 3; start += valuesPerBlock) {
     const count = Math.min(valuesPerBlock, values.length / 3 - start);
-    const block = MeshoptEncoder.encodeVertexBufferLevel(
-      bytes.subarray(start * 12, (start + count) * 12),
-      count,
-      12,
-      vertexCodecLevel,
-      1,
-    );
+    const source = bytes.subarray(start * 12, (start + count) * 12);
+    const block =
+      encode(source) ??
+      MeshoptEncoder.encodeVertexBufferLevel(source, count, 12, vertexCodecLevel, 1);
     data.push(block);
     blocks.push([count, block.length]);
     await pause();
@@ -205,11 +218,7 @@ async function packValues(values: Uint32Array, shared: boolean, data: Uint8Array
 }
 
 /** Which distinct position each vertex uses, compressed: neighbors mostly name neighbors. */
-async function packMap(
-  table: { map: Uint32Array; encodeMap?: (start: number, size: number) => Uint8Array | null },
-  data: Uint8Array[],
-  pause: Pause,
-) {
+async function packMap(table: PositionTable, data: Uint8Array[], pause: Pause) {
   const { map } = table;
   const bytes = new Uint8Array(map.buffer, map.byteOffset, map.byteLength);
   const blocks: PackedBlock[] = [];
@@ -253,7 +262,13 @@ async function pack(geometry: BufferGeometry, pause: Pause): Promise<PackedMesh>
   }
   await pause();
   const positions: PackedLayout['positions'] = {
-    blocks: await packValues(welded?.distinct ?? bits(mesh.positions), !!welded, data, pause),
+    blocks: await packValues(
+      welded?.distinct ?? bits(mesh.positions),
+      !!welded,
+      data,
+      pause,
+      welded?.encodePositions,
+    ),
   };
   if (welded) positions.map = await packMap(welded, data, pause);
   const layout: PackedMesh['layout'] = { length: 0, vertices, positions };

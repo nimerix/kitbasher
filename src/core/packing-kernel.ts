@@ -4,6 +4,35 @@ import binary from './packing-wasm';
 const kernel = kernelFactory(binary);
 type Pause = () => Promise<void>;
 
+export interface PositionTable {
+  distinct: Uint32Array;
+  map: Uint32Array;
+  encodeMap?: (start: number, size: number) => Uint8Array | null;
+  encodePositions?: typeof encodeValues;
+}
+
+type Job = NonNullable<ReturnType<typeof kernel>>;
+
+function writeValues(job: Job, block: Uint8Array, output: number, room: number) {
+  if (block.buffer !== job.buffer || block.byteLength % 12 || block.byteOffset < page) return null;
+  const vertices = job.exports.vertices as (...args: number[]) => number;
+  const bytes = vertices(block.byteOffset, block.byteLength / 12, output, room);
+  return bytes ? new Uint8Array(job.buffer, output, bytes).slice() : null;
+}
+
+/** Large attributes without a position table. Each block holds at most
+ * 1M triples, so this workspace never exceeds 25 MiB. */
+export function encodeValues(block: Uint8Array) {
+  const count = block.byteLength / 12;
+  if (!Number.isInteger(count) || count < 4096 || count > 2 ** 20) return null;
+  const room = block.byteLength + 3 * Math.ceil(count / 256) + 25;
+  const job = kernel(block.byteLength + room);
+  if (!job) return null;
+  const input = new Uint8Array(job.buffer, page, block.byteLength);
+  input.set(block);
+  return writeValues(job, input, page + block.byteLength, room);
+}
+
 /** Null selects the portable search. Undefined means there were too few repeats to pack.
  * Only the table and outputs are long-lived. Stream the source through a small window. */
 export async function positionTable(values: Uint32Array, pause: Pause) {
@@ -48,6 +77,11 @@ export async function positionTable(values: Uint32Array, pause: Pause) {
   };
   return {
     encodeMap,
+    encodePositions: (block: Uint8Array) =>
+      block.byteOffset >= distinctAt &&
+      block.byteOffset + block.byteLength <= distinctAt + total * 12
+        ? writeValues(job, block, page, capacity * 4)
+        : null,
     distinct: new Uint32Array(job.buffer, distinctAt, total * 3),
     map: new Uint32Array(job.buffer, mapAt, count),
   };

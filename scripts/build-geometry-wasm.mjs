@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
-  packing: ['search', 'matches', 'faces', 'weld', 'sequence'],
+  packing: ['search', 'matches', 'faces', 'weld', 'sequence', 'vertices'],
   proximity: ['sweep'],
   refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit'],
   spatial: ['build'],
@@ -23,7 +23,7 @@ for (const [name, exports] of Object.entries({
       [
         '--target=wasm32-unknown-unknown',
         '-O3',
-        ...(name === 'warp' || name === 'spatial' || name === 'refine' ? ['-msimd128'] : []),
+        ...(name !== 'proximity' ? ['-msimd128'] : []),
         '-ffp-contract=off',
         '-ffreestanding',
         '-fno-builtin',

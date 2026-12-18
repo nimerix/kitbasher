@@ -29,9 +29,12 @@ The browser, workers and server bundles use the checked-in modules
 `src/core/*-wasm.ts`. Rebuild them with `node scripts/build-geometry-wasm.mjs`
 after editing any of the following sources.
 
-- `packing.c` finds identical positions and checks flat normals for scene saves. It writes meshoptimizer v1.3 index sequences into the unused hash buckets
-  (see [license](../src/vendor/meshoptimizer/LICENSE.md)). It expands packed
-  faces and rebuilds their normals when reopening a scene.
+- `packing.c` finds identical positions and checks flat normals for scene saves.
+  It writes meshoptimizer 1.3 index sequences and level 1 vertex blocks for
+  12-byte triples (see [license](../src/vendor/meshoptimizer/LICENSE.md)).
+  The encoder reuses the hash buckets after the last lookup. Separate
+  attributes use at most 25 MiB per block. It expands packed faces and
+  rebuilds their normals when reopening a scene.
   Its topology lookup walks corners in face order and shares the position table
   implementation. Exact export, seam welding and Boolean operations use their
   own comparison rules. More than 2.5 million distinct positions or a quantized
@@ -45,8 +48,9 @@ The script needs Clang with a wasm32 target and `wasm-ld`. Set `CLANG` and
 `WASM_LD` to override their paths. Keep the default floating-point order
 and disable fused multiply-add.
 
-Each job has private memory capped at 128 MiB. Warp and spatial indexing use
-SIMD. Warp shares work vectors with JavaScript across drag frames. All five
+Each job has private memory capped at 128 MiB. Packing, Refine, Warp and
+spatial indexing use SIMD. Warp shares work vectors with JavaScript across
+drag frames. All five
 kernels fall back to JavaScript if the module cannot run. The separate
 meshoptimizer codec used by scene files still requires WebAssembly.
 

@@ -12,7 +12,12 @@ import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { strFromU8, unzipSync } from 'fflate';
 import { export3mf, exportStl } from '../../src/core/files';
 import { computedNormals } from '../../src/core/mesh-arrays';
-import { flatFaceReader, matchesFlatNormals, positionTable } from '../../src/core/packing-kernel';
+import {
+  encodeValues,
+  flatFaceReader,
+  matchesFlatNormals,
+  positionTable,
+} from '../../src/core/packing-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
   parseScene,
@@ -437,6 +442,48 @@ describe('packed meshes', () => {
     expect(encodeMap(-1, 1)).toBeNull();
     expect(encodeMap(1, map.length)).toBeNull();
     expect(encodeMap(0, NaN)).toBeNull();
+  });
+
+  it('reproduces each meshoptimizer vertex block tail and keeps earlier output intact', async () => {
+    await MeshoptEncoder.ready;
+    let state = 72942;
+    const bytes = new Uint8Array(12 * (4096 + 255) + 5).subarray(5);
+    // Each column mixes zero groups, bit-packed groups, spills and literals.
+    for (let i = 0; i < bytes.length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const bits = (Math.floor(i / (16 * 12)) + (i % 12)) % 9;
+      bytes[i] = (bytes[i - 12] ?? 0) + ((state >>> 24) & ((1 << bits) - 1));
+    }
+    const whole = encodeValues(bytes);
+    for (let tail = 0; tail < 256; tail++) {
+      const count = 4096 + tail;
+      const block = bytes.subarray(0, count * 12);
+      const packed = tail === 255 ? whole : encodeValues(block);
+      const reference = MeshoptEncoder.encodeVertexBufferLevel(block, count, 12, 1, 1);
+      expect(Buffer.from(packed!).equals(Buffer.from(reference))).toBe(true);
+    }
+    expect(encodeValues(bytes.subarray(1))).toBeNull();
+    expect(encodeValues(bytes.subarray(0, 36))).toBeNull();
+  });
+
+  it('encodes in the spent hash buckets only when the block fits', async () => {
+    await MeshoptEncoder.ready;
+    const repeated = new Uint32Array(3 * 2 ** 17);
+    for (let i = 0; i < 2 ** 16; i++) {
+      repeated[3 * i] = i;
+      repeated[3 * (i + 2 ** 16)] = i;
+    }
+    const table = (await positionTable(repeated, async () => {}))!;
+    const { distinct } = table;
+    const all = new Uint8Array(distinct.buffer, distinct.byteOffset, distinct.byteLength);
+    expect(table.encodePositions(all)).toBeNull();
+    expect(table.encodePositions(new Uint8Array(12))).toBeNull();
+    const block = all.subarray(12, 12 * 32769);
+    const packed = table.encodePositions(block)!;
+    table.encodeMap(0, table.map.length);
+    const reference = MeshoptEncoder.encodeVertexBufferLevel(block, 32768, 12, 1, 1);
+    expect(Buffer.from(packed).equals(Buffer.from(reference))).toBe(true);
+    expect(distinct).toEqual(repeated.subarray(0, distinct.length));
   });
 
   it('expands tiles in place with exact flat normals and checks every corner id', async () => {
