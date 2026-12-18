@@ -282,11 +282,32 @@ struct RowMask
 	unsigned int bits[8];
 };
 
+// The direct grid is already small enough for every voxel. Initialize
+// only touched cells. Both grid layouts compact to the same row order.
+template <bool Direct>
+static unsigned int sampleVoxel(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, unsigned int row, int column, int resolution)
+{
+	unsigned int index = row * resolution + column;
+	if (Direct)
+	{
+		unsigned int& word = mask[row].bits[column >> 5];
+		unsigned int bit = 1u << (column & 31);
+		if (!(word & bit))
+		{
+			word |= bit;
+			memset(&voxels[index], 0, sizeof(Voxel));
+		}
+		return index;
+	}
+	assert(grid[index] != 0 && grid[index] != 0xff);
+	return rowmap[row] + (grid[index] - 1);
+}
+
 // Sample long, narrow triangles. Each rounded coordinate is monotone
 // along the short edge. Find the end of a run by comparing the raw
 // coordinates, since clamping before comparison could hide a crossing.
 // The occupancy pass groups whole voxels, the second pass groups octants.
-template <bool Accumulate>
+template <bool Accumulate, bool Direct = false>
 static void voxelizeThin(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, int resolution, float scale, int samples, float sr, float weight, bool along_u, float sx, float sy, float sz, float ex, float ey, float ez, float fx, float fy, float fz)
 {
 	struct Run
@@ -341,9 +362,7 @@ static void voxelizeThin(RowMask* mask, const unsigned char* grid, const unsigne
 			mask[row].bits[(x + 1) >> 5] |= 1u << ((x + 1) & 31);
 			return Run{0, end};
 		}
-		unsigned int index = row * resolution + x + 1;
-		assert(grid[index] != 0 && grid[index] != 0xff);
-		unsigned int cell = rowmap[row] + (grid[index] - 1);
+		unsigned int cell = sampleVoxel<Direct>(mask, grid, rowmap, voxels, row, x + 1, resolution);
 		voxels[cell].octants |= 1 << ((p.x & 1) | ((p.y & 1) << 1) | ((p.z & 1) << 2));
 		return Run{cell, end};
 	};
@@ -395,7 +414,7 @@ static void voxelizeThin(RowMask* mask, const unsigned char* grid, const unsigne
 	}
 }
 
-template <bool Accumulate>
+template <bool Accumulate, bool Direct = false>
 static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, Quadric* quadrics, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	(void)vertex_count;
@@ -452,68 +471,79 @@ static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned in
 		// Leave the solve and debug passes on the general sampler.
 		if (samples >= 32 && options == 0 && (el2 < fl2 ? el2 : fl2) <= max_edge * max_edge / (48.f * 48.f))
 		{
-			voxelizeThin<Accumulate>(mask, grid, rowmap, voxels, resolution, scale, samples, sr, weight, el2 < fl2, sx, sy, sz, ex, ey, ez, fx, fy, fz);
+			voxelizeThin<Accumulate, Direct>(mask, grid, rowmap, voxels, resolution, scale, samples, sr, weight, el2 < fl2, sx, sy, sz, ex, ey, ez, fx, fy, fz);
 			continue;
 		}
 
-		for (int u = 0; u <= samples; ++u)
+		// Keep the lookup inline in WASM, including the three-sample case.
+		auto sample = [&](float px, float py, float pz) __attribute__((always_inline))
 		{
-			float su = float(u) * sr;
-			float rx = sx + su * ex, ry = sy + su * ey, rz = sz + su * ez;
-			for (int v = 0; v <= samples - u; ++v)
+			// compute coordinates with an extra bit to use in octant mask
+			int hx = int(px * (scale * 2));
+			int hy = int(py * (scale * 2));
+			int hz = int(pz * (scale * 2));
+			int x = hx >> 1, y = hy >> 1, z = hz >> 1;
+
+			// safety: rounding errors and non-finite inputs may produce out of bounds coordinates, so we clamp them
+			int cutoff = resolution - 3;
+			x = unsigned(x) < unsigned(cutoff) ? x : cutoff;
+			y = unsigned(y) < unsigned(cutoff) ? y : cutoff;
+			z = unsigned(z) < unsigned(cutoff) ? z : cutoff;
+
+			unsigned int row = y + 1 + resolution * (z + 1);
+
+			if (Accumulate)
 			{
-				float sv = float(v) * sr;
-				float px = rx + sv * fx;
-				float py = ry + sv * fy;
-				float pz = rz + sv * fz;
+				unsigned int cell = sampleVoxel<Direct>(mask, grid, rowmap, voxels, row, x + 1, resolution);
+				Voxel& vox = voxels[cell];
 
-				// compute coordinates with an extra bit to use in octant mask
-				int hx = int(px * (scale * 2));
-				int hy = int(py * (scale * 2));
-				int hz = int(pz * (scale * 2));
-				int x = hx >> 1, y = hy >> 1, z = hz >> 1;
-
-				// safety: rounding errors and non-finite inputs may produce out of bounds coordinates, so we clamp them
-				int cutoff = resolution - 3;
-				x = unsigned(x) < unsigned(cutoff) ? x : cutoff;
-				y = unsigned(y) < unsigned(cutoff) ? y : cutoff;
-				z = unsigned(z) < unsigned(cutoff) ? z : cutoff;
-
-				size_t row = (y + 1) + size_t(resolution) * (z + 1);
-				size_t idx = (x + 1) + size_t(resolution) * row;
-
-				if (Accumulate)
+				if (options & (meshopt_RemeshSolve | meshopt_RemeshInternalDebug))
 				{
-					assert(grid[idx] != 0 && grid[idx] != 0xff);
-					unsigned int cell = rowmap[row] + (grid[idx] - 1);
-					Voxel& vox = voxels[cell];
-
-					if (options & (meshopt_RemeshSolve | meshopt_RemeshInternalDebug))
-					{
-						vox.x = (unsigned char)x;
-						vox.y = (unsigned char)y;
-						vox.z = (unsigned char)z;
-					}
-					vox.octants |= 1 << ((hx & 1) | ((hy & 1) << 1) | ((hz & 1) << 2));
-
-					voxelAccumulate(vox, px, py, pz, weight);
-
-					if (options & meshopt_RemeshSolve)
-					{
-						float distance = nx * px + ny * py + nz * pz;
-						voxelAccumulateQ(quadrics[cell], nx, ny, nz, -distance, weight);
-					}
+					vox.x = (unsigned char)x;
+					vox.y = (unsigned char)y;
+					vox.z = (unsigned char)z;
 				}
-				else
+				vox.octants |= 1 << ((hx & 1) | ((hy & 1) << 1) | ((hz & 1) << 2));
+
+				voxelAccumulate(vox, px, py, pz, weight);
+
+				if (options & meshopt_RemeshSolve)
 				{
-					mask[row].bits[(x + 1) >> 5] |= 1u << ((x + 1) & 31);
+					float distance = nx * px + ny * py + nz * pz;
+					voxelAccumulateQ(quadrics[cell], nx, ny, nz, -distance, weight);
+				}
+			}
+			else
+			{
+				mask[row].bits[(x + 1) >> 5] |= 1u << ((x + 1) & 31);
+			}
+		};
+
+		// A sub-voxel triangle has only three samples. Keep the order of
+		// the nested loops, including the same single-precision rounding.
+		if (samples == 1 && options == 0)
+		{
+			sample(sx, sy, sz);
+			sample(sx + fx, sy + fy, sz + fz);
+			sample(sx + ex, sy + ey, sz + ez);
+		}
+		else
+		{
+			for (int u = 0; u <= samples; ++u)
+			{
+				float su = float(u) * sr;
+				float rx = sx + su * ex, ry = sy + su * ey, rz = sz + su * ez;
+				for (int v = 0; v <= samples - u; ++v)
+				{
+					float sv = float(v) * sr;
+					sample(rx + sv * fx, ry + sv * fy, rz + sv * fz);
 				}
 			}
 		}
 	}
 }
 
-static size_t rowpack(unsigned char* grid, unsigned int* rowmap, const RowMask* mask, int resolution)
+static size_t rowpack(unsigned char* grid, unsigned int* rowmap, const RowMask* mask, int resolution, Voxel* direct)
 {
 	size_t result = 0;
 	size_t slice = size_t(resolution) * size_t(resolution);
@@ -528,7 +558,13 @@ static size_t rowpack(unsigned char* grid, unsigned int* rowmap, const RowMask* 
 		int count = 0;
 		for (int w = 0; w < words; ++w)
 			for (unsigned int v = mask[i].bits[w]; v; v &= v - 1)
-				data[w * 32 + __builtin_ctz(v)] = (unsigned char)++count;
+				{
+					int x = w * 32 + __builtin_ctz(v);
+					// Forward traversal never overwrites a later source cell.
+					if (direct)
+						direct[result + count] = direct[i * resolution + x];
+					data[x] = (unsigned char)++count;
+				}
 		assert(count < 255);
 		rowmap[i] = count ? unsigned(result) : ~0u;
 		result += count;
@@ -864,28 +900,37 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	float offset[3] = {};
 	float scale = measureGrid(vertex_positions, vertex_count, vertex_positions_stride, resolution, offset);
 
-	// rasterize triangles into the voxel grid: in the first pass, this simply tags occupied voxels
+	// Rasterize triangles into the voxel grid. The two-pass sampler initially tags occupied voxels.
 	size_t rows = size_t(resolution) * size_t(resolution);
 	unsigned char* grid = allocator.allocate<unsigned char>(rows * resolution);
 	RowMask* mask = allocator.allocate<RowMask>(rows);
 	memset(mask, 0, rows * sizeof(RowMask));
 
-	voxelize<false>(mask, NULL, NULL, NULL, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
+	// The full grid fits the occupied-voxel budget up through 128 cubed.
+	// Prefer one sampling pass for dense inputs with at least one corner per two cells.
+	size_t cells = rows * resolution;
+	bool direct = destination && options == 0 && cells <= 2097152 && index_count >= cells / 2;
+	Voxel* voxels = NULL;
+	if (direct)
+	{
+		voxels = allocator.allocate<Voxel>(cells);
+		voxelize<true, true>(mask, NULL, NULL, voxels, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
+	}
+	else
+		voxelize<false>(mask, NULL, NULL, NULL, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
 
 	// compute row offsets for occupied voxels; also stores ~0u for empty rows to accelerate further processing
 	unsigned int* rowmap = allocator.allocate<unsigned int>(rows);
-	size_t voxel_count = rowpack(grid, rowmap, mask, resolution);
+	size_t voxel_count = rowpack(grid, rowmap, mask, resolution, voxels);
 
 #if TRACE
 	printf("remesher: %zu voxels occupied\n", voxel_count);
 #endif
 
-	// allocate additional voxel data for each occupied voxel; this can be filled in the second pass to compute positions
-	// note that we only do this if we need to compute output triangles; counting runs skip it for performance
-	Voxel* voxels = NULL;
+	// A two-pass sampler needs storage only at occupied cells. Count-only calls skip this allocation.
 	Quadric* quadrics = NULL;
 
-	if (destination)
+	if (destination && !direct)
 	{
 		// Retain the original limit of 128 MiB divided by 64 bytes per voxel.
 		static_assert(sizeof(Voxel) <= 20, "Dense voxels must fit in 40 MiB.");
@@ -912,7 +957,7 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	}
 
 	// accumulate voxel positions: in the second pass, this computes enough data in each voxel to calculate positions
-	if (voxels)
+	if (voxels && !direct)
 		voxelize<true>(NULL, grid, rowmap, voxels, quadrics, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
 
 	// compute final voxel positions; each voxel has a single resulting position that will be emitted during polygonization

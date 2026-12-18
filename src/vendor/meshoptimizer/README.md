@@ -19,9 +19,15 @@ coordinates are monotone along that edge. Binary search finds each boundary
 using the same single-precision coordinates as the general sampler. Centroid
 updates still visit every sample in the original order.
 
-The first sampling pass checks the 2,097,152 occupied voxel limit before
-allocating up to 40 MiB for centroid and octant data. Only the optional
-quadric solver allocates its extra 80 MiB. At resolution 256 the byte grid
+For dense inputs with at least one triangle corner per two grid cells, the
+default sampler can accumulate positions on the first pass if the entire
+grid fits the 2,097,152 voxel limit. It reserves the grid, initializes
+touched cells and compacts them in row order. This can use more memory than
+storing only occupied cells. The two-pass sampler checks the same limit
+before allocating its occupied cells.
+
+Centroid and octant data use at most 40 MiB. Only the optional quadric
+solver allocates its extra 80 MiB. At resolution 256 the byte grid
 takes 16 MiB, both sets of row masks take 4 MiB and the row map and queue
 take less than 1 MiB. Including the output arena, remeshing workspace is
 bounded to about 96 MiB by default or 176 MiB with the solver, excluding

@@ -68,6 +68,29 @@ describe('triangle reduction', () => {
 });
 
 describe('bounded remeshing binding', () => {
+  it('compacts the single-pass grid in the same order as the two-pass grid', async () => {
+    await Promise.all([original.ready, bounded.ready]);
+    const resolution = 48;
+    const threshold = resolution ** 3 / 2;
+    for (const shape of [
+      new SphereGeometry(8, 80, 64),
+      new CylinderGeometry(1, 1, 100, 32).rotateZ(0.2),
+    ]) {
+      const positions = shape.attributes.position.array as Float32Array;
+      const source = new Uint32Array(shape.index!.array);
+      // Degenerate faces have no effect on the samples. Add just enough
+      // to cross the threshold without changing the input surface.
+      const padded = new Uint32Array(threshold);
+      padded.set(source);
+      const reference = bytes(original.remesh(source, positions, 3, resolution));
+      for (const indices of [padded, padded.subarray(0, threshold - 3)]) {
+        expect(bytes(bounded.remesh(indices, positions, 3, resolution)).equals(reference)).toBe(
+          true,
+        );
+      }
+    }
+  });
+
   it('keeps the sample order on narrow triangles in either direction', async () => {
     await Promise.all([original.ready, bounded.ready]);
     const rod = new CylinderGeometry(1, 1, 100, 32).rotateX(0.2).rotateZ(0.7);

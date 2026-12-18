@@ -67,11 +67,16 @@ describe.skipIf(!nativeMeshExecutable())('native kernels', () => {
         if (expected.error !== null) expect(result.error).toBeCloseTo(expected.error, 6);
       }
     });
-  it('matches WASM on long, narrow triangles at the dense resolution limit', async () => {
-    const mesh = binaryGeometry(
+  it.each([
+    [
+      'long thin triangles',
       new CylinderGeometry(1, 1, 100, 32).rotateX(0.2).translate(4, 5, 6),
-    );
-    const options = { mode: 'remesh', resolution: DENSE_REMESH_RESOLUTION } as const;
+      DENSE_REMESH_RESOLUTION,
+    ],
+    ['many short triangles', new BoxGeometry(10, 8, 12, 32, 32, 32), 32],
+  ] as const)('matches WASM remeshing on %s', async (_, geometry, resolution) => {
+    const mesh = binaryGeometry(geometry);
+    const options = { mode: 'remesh', resolution } as const;
     const expected = await new MeshProcessor(mesh).process(options);
     const result = await runCompute({ kind: 'process', mesh, options });
     expect(result.backend).toBe('native');
