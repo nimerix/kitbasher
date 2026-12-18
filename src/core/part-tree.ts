@@ -13,6 +13,13 @@ export function partIds(ids: readonly string[]) {
   return set;
 }
 
+/** Index a snapshot when a command looks up many part ids. */
+export function partLookup(parts: Part[], lookups: number) {
+  if (lookups <= 4) return (id: string) => parts.find((part) => part.id === id);
+  const byId = new Map(parts.map((part) => [part.id, part]));
+  return (id: string) => byId.get(id);
+}
+
 type GroupedScene = Pick<SceneDocument, 'parts' | 'groups'>;
 
 /** The scene's groups that have parts. A part's `groupId` that names no group is ignored. */

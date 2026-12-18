@@ -33,6 +33,7 @@ import {
 import { contactBrush, activeBrush } from '../core/editor-brush';
 import { editorCommands, executeEditorCommand } from '../core/commands';
 import type { CommandContext, CommandId } from '../core/commands';
+import { partIds } from '../core/part-tree';
 import { useEditor } from '../core/store';
 import type { EditorContextMenu as MenuLocation } from '../core/store';
 import { BrushSettings } from './BrushSettings';
@@ -101,7 +102,7 @@ function OpenContextMenu({
   const [position, setPosition] = useState({ left: location.x, top: location.y });
   const context = { ...actions, point: location.point };
   const commands = editorCommands(context);
-  const selected = state.scene.parts.filter((part) => state.selected.includes(part.id));
+  const selected = state.scene.parts.filter((part) => partIds(state.selected).has(part.id));
   const hasSelection = selected.length > 0;
   const unlocked = selected.some((part) => !part.locked);
   const close = useCallback((restore = false) => {

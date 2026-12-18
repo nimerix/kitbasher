@@ -1,7 +1,7 @@
 import { downloadScene } from './files';
 import { driveAutosave, useDrive } from './drive-sync';
 import { nextIsolation } from './isolation';
-import { canGroup, canUngroup } from './part-tree';
+import { canGroup, canUngroup, partIds } from './part-tree';
 import { matchKeyAction } from './keybindings';
 import type { KeyActionId, KeyInput } from './keybindings';
 import { primaryShortcutText, usePreferences } from './preferences';
@@ -141,7 +141,8 @@ export interface CommandContext {
 
 export function editorCommands(context: CommandContext = {}) {
   const state = useEditor.getState();
-  const selected = state.scene.parts.filter((part) => state.selected.includes(part.id));
+  const ids = partIds(state.selected);
+  const selected = state.scene.parts.filter((part) => ids.has(part.id));
   const hasSelection = selected.length > 0;
   const editable = selected.some((part) => !part.locked);
   const idle = !state.busy;
@@ -297,9 +298,7 @@ export function editorCommands(context: CommandContext = {}) {
     hideOthers: command(
       'Hide others',
       state.hideOthers,
-      idle &&
-        hasSelection &&
-        state.scene.parts.some((part) => part.visible !== state.selected.includes(part.id)),
+      idle && hasSelection && state.scene.parts.some((part) => part.visible !== ids.has(part.id)),
     ),
     isolate: command(
       state.isolated && !canIsolate ? 'Exit isolation' : 'Isolate selected',

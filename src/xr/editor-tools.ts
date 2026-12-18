@@ -5,6 +5,7 @@ import { poseAtPivot, quat, worldPoint } from '../core/geometry';
 import { hiddenByIsolation } from '../core/isolation';
 import { hasAlignmentView, partDisplay } from '../core/alignment-visibility';
 import { resolvePart } from '../core/references';
+import { partIds, partLookup } from '../core/part-tree';
 import { useEditor } from '../core/store';
 import { completedSurfacePairs } from '../core/surfaces';
 import type { AlignmentMode, Part, SurfaceMethod, SurfacePoint, Tool, Vec3 } from '../core/types';
@@ -76,9 +77,11 @@ export interface XRAdjustmentGesture {
 export function xrFinishAdjustment(gesture: XRAdjustmentGesture) {
   const state = useEditor.getState();
   if (!state.view.clip.enabled || !gesture.patches) return;
+  const live = partLookup(state.scene.parts, gesture.patches.length);
+  const initial = partLookup(gesture.baseline, gesture.patches.length);
   const patches = gesture.patches.filter(({ id }) => {
-    const current = state.scene.parts.find((part) => part.id === id);
-    const start = gesture.baseline.find((part) => part.id === id);
+    const current = live(id);
+    const start = initial(id);
     return current && start && current.geometry === start.geometry;
   });
   if (!patches.length) return;
@@ -358,7 +361,7 @@ export function xrToolButtons(): XRToolButton[] {
       button('anchorRebase', 'Hold current pose', editable && !!anchor),
     ];
   }
-  const selected = state.scene.parts.filter((part) => state.selected.includes(part.id));
+  const selected = state.scene.parts.filter((part) => partIds(state.selected).has(part.id));
   return [
     button('duplicate', 'Duplicate', selected.length > 0),
     button('isolate', 'Isolate', selected.length > 0 || !!state.isolated, !!state.isolated),
@@ -445,7 +448,7 @@ export function xrRunToolAction(action: XRToolAction) {
     case 'lock':
       state.patchParts(state.selected, {
         locked: !state.scene.parts
-          .filter((part) => state.selected.includes(part.id))
+          .filter((part) => partIds(state.selected).has(part.id))
           .every((part) => part.locked),
       });
       break;
@@ -518,7 +521,7 @@ export function xrAdjust(
   }
   const parts = state.scene.parts.filter(
     (part) =>
-      state.selected.includes(part.id) &&
+      partIds(state.selected).has(part.id) &&
       part.visible &&
       !part.locked &&
       !hiddenByIsolation(state.isolated, state.nearbyParts, part.id),
@@ -541,10 +544,16 @@ export function xrAdjust(
   const rotationAxis = axis === 'x' ? selectedAxis : selectedAxis === 'x' ? 'z' : 'x';
   direction[rotate ? rotationAxis : translationAxis] = 1;
   const rotation = new Quaternion().setFromAxisAngle(direction, (step * Math.PI) / 4);
+  const parents =
+    (scaling || rotate) && parts.length > 1
+      ? new Map(state.scene.joints.filter(isJointConnected).map((joint) => [joint.childId, joint]))
+      : null;
   const patches = parts.map((part): { id: string; patch: Partial<Part> } => {
-    const joint = state.scene.joints.find(
-      (joint) => joint.childId === part.id && isJointConnected(joint),
-    );
+    const joint = parents
+      ? parents.get(part.id)
+      : parts.length === 1 && (scaling || rotate)
+        ? state.scene.joints.find((joint) => joint.childId === part.id && isJointConnected(joint))
+        : undefined;
     if (scaling) {
       const factor = Math.exp(step * 0.5);
       const scale = part.scale.map(

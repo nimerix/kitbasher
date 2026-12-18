@@ -272,6 +272,13 @@ describe('isolation settings and fields', () => {
     expect(nextIsolation(parts, ['a', 'hidden'], ['a'])).toBeNull();
   });
 
+  it('keeps request order when indexing an isolated group and drops missing or hidden parts', () => {
+    const { parts } = fixture();
+    const ordered = nearbySpec(parts, ['missing', 'b', 'hidden', 'a', 'gone'], 2)!;
+    expect(ordered.parts).toEqual(['b', 'a']);
+    expect(sameField(ordered, nearbySpec(parts, ['b', 'a'], 2)!)).toBe(true);
+  });
+
   it('rides the field on the first part, so moving the isolated parts together keeps it', () => {
     const { parts } = fixture();
     const spec = nearbySpec(parts, ['a', 'b', 'hidden'], 2)!;

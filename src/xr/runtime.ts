@@ -3,6 +3,7 @@ import type { Camera, Mesh, Scene, WebGLRenderer } from 'three';
 import { treeOf } from '../core/clipping';
 import { sceneBounds, triangleCount } from '../core/geometry';
 import { partDisplay } from '../core/alignment-visibility';
+import { partIds } from '../core/part-tree';
 import { canRedo, canUndo, useEditor } from '../core/store';
 import { readFace } from '../core/surfaces';
 import type { Part, Quat, SurfacePoint, Tool, Vec3 } from '../core/types';
@@ -491,7 +492,7 @@ export class XRRuntime {
   private navigationBounds(selection = false) {
     const state = useEditor.getState();
     const parts = state.scene.parts.filter(
-      (part) => this.shown(part, state) && (!selection || state.selected.includes(part.id)),
+      (part) => this.shown(part, state) && (!selection || partIds(state.selected).has(part.id)),
     );
     return selection && !parts.length ? new Box3() : sceneBounds(parts);
   }
@@ -753,7 +754,7 @@ export class XRRuntime {
     const part = state.scene.parts.find((candidate) => candidate.id === hover.id);
     if (!part || part.locked || state.view.explode > 0 || state.view.inspection.enabled)
       return false;
-    if (!state.selected.includes(part.id)) {
+    if (!partIds(state.selected).has(part.id)) {
       state.select(part.id);
       state = useEditor.getState();
     }
@@ -763,7 +764,7 @@ export class XRRuntime {
       by,
       start: state.scene.parts.filter(
         (candidate) =>
-          state.selected.includes(candidate.id) &&
+          partIds(state.selected).has(candidate.id) &&
           !candidate.locked &&
           this.shown(candidate, state),
       ),
