@@ -157,14 +157,22 @@ class BrushGraph {
       for (let e = start + 1; e <= start + 3; e++) {
         let link = page[e & pageMask];
         if (link === e) continue;
-        // Consume each non-manifold fan once, including a face that repeats an edge.
-        const fan = pages[link >>> pageShift][link & pageMask] !== e;
-        if (fan) {
-          fans ??= new Set();
-          if (fans.has(e)) continue;
+        // A reciprocal link has exactly one neighbor.
+        const first = pages[link >>> pageShift],
+          slot = link & pageMask;
+        if (first[slot] === e) {
+          if (first[slot & ~3] === stroke) {
+            if (!grow) return true;
+            first[slot & ~3] = 0;
+            queue.push(link >>> 2);
+          }
+          continue;
         }
+        // Consume each non-manifold fan once, including a face that repeats an edge.
+        fans ??= new Set();
+        if (fans.has(e)) continue;
         do {
-          if (fan) fans!.add(link);
+          fans.add(link);
           const other = pages[link >>> pageShift],
             offset = link & pageMask & ~3;
           if (other[offset] === stroke) {
@@ -190,7 +198,7 @@ class BrushGraph {
     this.pages[(4 * seed) >>> pageShift][(4 * seed) & pageMask] = 0;
     const queue = [seed];
     this.walk(queue, stroke, true);
-    if (queue.length < 512) return queue.sort((a, b) => a - b);
+    if (queue.length < 32) return queue.sort((a, b) => a - b);
     const sorted = new Uint32Array(queue).sort();
     for (let i = 0; i < sorted.length; i++) queue[i] = sorted[i];
     return queue;
@@ -268,7 +276,6 @@ export function facesUnderBrush(
   const localSphere = new Sphere(vec(hit.point), radius / Math.min(...part.scale.map(Math.abs)));
   const closest = new Vector3(),
     side = new Vector3(),
-    candidateNormal = new Vector3(),
     world = new Triangle();
   const outsidePlane = (point: Vector3) =>
     Math.abs(side.subVectors(point, planePoint).dot(planeNormal)) > plane!.distance + 1e-8;
@@ -276,16 +283,32 @@ export function facesUnderBrush(
     stroke = graph.begin();
   const test = (triangle: Triangle, face: number) => {
     // The same cross product gives both the area and the unit normal.
-    candidateNormal
-      .subVectors(triangle.c, triangle.b)
-      .cross(side.subVectors(triangle.a, triangle.b));
-    const twiceArea = candidateNormal.length();
+    const ux = triangle.c.x - triangle.b.x,
+      uy = triangle.c.y - triangle.b.y,
+      uz = triangle.c.z - triangle.b.z;
+    const vx = triangle.a.x - triangle.b.x,
+      vy = triangle.a.y - triangle.b.y,
+      vz = triangle.a.z - triangle.b.z;
+    const nx = uy * vz - uz * vy,
+      ny = uz * vx - ux * vz,
+      nz = ux * vy - uy * vx;
+    const twiceArea = Math.sqrt(nx * nx + ny * ny + nz * nz);
     if (twiceArea < 2e-14) return false;
-    candidateNormal
-      .multiplyScalar(1 / twiceArea)
-      .applyMatrix3(normalMatrix)
-      .normalize();
-    if (candidateNormal.dot(normal) < 0.2) return false;
+    // Preserve the rounding of Triangle.getNormal followed by applying
+    // the normal matrix, including at brush and seed-plane thresholds.
+    const inverseArea = 1 / twiceArea,
+      x = nx * inverseArea,
+      y = ny * inverseArea,
+      z = nz * inverseArea,
+      e = normalMatrix.elements;
+    const tx = e[0] * x + e[3] * y + e[6] * z,
+      ty = e[1] * x + e[4] * y + e[7] * z,
+      tz = e[2] * x + e[5] * y + e[8] * z;
+    const scale = 1 / (Math.sqrt(tx * tx + ty * ty + tz * tz) || 1);
+    const wx = tx * scale,
+      wy = ty * scale,
+      wz = tz * scale;
+    if (wx * normal.x + wy * normal.y + wz * normal.z < 0.2) return false;
     world.a.copy(triangle.a).applyMatrix4(matrix);
     // Any vertex inside proves intersection. A constrained brush still
     // needs all three vertices to stay within the seed plane's tolerance.
@@ -297,7 +320,7 @@ export function facesUnderBrush(
     world.c.copy(triangle.c).applyMatrix4(matrix);
     if (
       plane?.enabled &&
-      (candidateNormal.dot(planeNormal) < cosine - 1e-10 ||
+      (wx * planeNormal.x + wy * planeNormal.y + wz * planeNormal.z < cosine - 1e-10 ||
         outsidePlane(world.a) ||
         outsidePlane(world.b) ||
         outsidePlane(world.c))
