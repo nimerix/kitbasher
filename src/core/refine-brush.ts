@@ -45,35 +45,40 @@ export function smoothDab(mesh: RefineMesh, topology: RefineTopology, dab: Dab):
   if (!brush.vertices.length) return new Uint32Array(0);
   const scale = Math.max(radius, smoothScale(meanEdge(mesh, topology, brush.vertices)));
   const read = walkUnderBrush(mesh, topology, triangle, center, radius + scale).vertices;
-  const patch = patchOf(mesh, topology, read);
-  const { slots } = patch;
-  const free = new Uint8Array(read.length);
-  const weight = new Float64Array(read.length);
-  brush.vertices.forEach((v, i) => {
-    if (mesh.crease[v]) return;
-    free[slots[v]] = 1;
-    weight[slots[v]] = strength * brush.falloff[i];
-  });
-  const target = smoothTargets(
-    patch.mesh,
-    patch.topology,
-    patch.read,
-    free,
-    scale,
-    1,
-    patch.crease,
-  );
-  const { position } = mesh;
+  const slots = slotsFor(mesh, topology);
+  read.forEach((v, i) => (slots[v] = i));
   const moves = new Float64Array(brush.vertices.length * 3);
-  brush.vertices.forEach((v, i) => {
-    const k = slots[v];
-    if (!free[k]) return;
-    // A vertex no fit reached comes back as its own position rounded to float.
-    if ([0, 1, 2].every((a) => target[k * 3 + a] === Math.fround(position[v * 3 + a]))) return;
-    for (let a = 0; a < 3; a++)
-      moves[i * 3 + a] = weight[k] * (target[k * 3 + a] - position[v * 3 + a]);
-  });
-  patch.release();
+  try {
+    const free = new Uint8Array(read.length);
+    const weight = new Float64Array(read.length);
+    brush.vertices.forEach((v, i) => {
+      if (mesh.crease[v]) return;
+      free[slots[v]] = 1;
+      weight[slots[v]] = strength * brush.falloff[i];
+    });
+    const { position } = mesh;
+    const target = smoothTargets(
+      mesh,
+      topology,
+      read,
+      free,
+      scale,
+      1,
+      mesh.crease,
+      position,
+      slots,
+    );
+    brush.vertices.forEach((v, i) => {
+      const k = slots[v];
+      if (!free[k]) return;
+      // A vertex no fit reached comes back as its own position rounded to float.
+      if ([0, 1, 2].every((a) => target[k * 3 + a] === Math.fround(position[v * 3 + a]))) return;
+      for (let a = 0; a < 3; a++)
+        moves[i * 3 + a] = weight[k] * (target[k * 3 + a] - position[v * 3 + a]);
+    });
+  } finally {
+    for (const v of read) slots[v] = -1;
+  }
   return settle(mesh, topology, brush.vertices, moves);
 }
 
@@ -315,89 +320,6 @@ function meanEdge(mesh: RefineMesh, topology: RefineTopology, vertices: Uint32Ar
     }
   }
   return count ? sum / count : 0;
-}
-
-/**
- * A small mesh of the `read` vertices and every triangle around them, renumbered so `smoothTargets`
- * allocates and walks only this patch, never the whole mesh. `read` are its first vertices, in order.
- * `slots` maps a welded vertex to its patch vertex until `release`.
- */
-function patchOf(mesh: RefineMesh, topology: RefineTopology, read: Uint32Array) {
-  const slots = slotsFor(mesh, topology);
-  const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
-  const globals: number[] = Array.from(read);
-  read.forEach((v, i) => (slots[v] = i));
-  const { triangle: stamp, mark } = nextMark(mesh, topology);
-  const corners: number[] = [];
-  for (const v of read)
-    for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++) {
-      const t = trianglesOf[j];
-      if (stamp[t] === mark) continue;
-      stamp[t] = mark;
-      for (let c = 0; c < 3; c++) {
-        const w = mesh.weldOf[mesh.corners[t * 3 + c]];
-        if (slots[w] < 0) {
-          slots[w] = globals.length;
-          globals.push(w);
-        }
-        corners.push(slots[w]);
-      }
-    }
-  const count = globals.length;
-  const triangleCount = corners.length / 3;
-  const position = new Float64Array(count * 3);
-  const crease = new Uint8Array(count);
-  globals.forEach((v, i) => {
-    for (let a = 0; a < 3; a++) position[i * 3 + a] = mesh.position[v * 3 + a];
-    crease[i] = mesh.crease[v];
-  });
-  const patchStart = new Uint32Array(count + 1);
-  for (const c of corners) patchStart[c + 1]++;
-  for (let i = 0; i < count; i++) patchStart[i + 1] += patchStart[i];
-  const patchTriangles = new Uint32Array(corners.length);
-  const fill = patchStart.slice(0, count);
-  for (let c = 0; c < corners.length; c++) patchTriangles[fill[corners[c]]++] = (c / 3) | 0;
-  // Neighbours of the read vertices only: the fits never walk from a vertex outside them.
-  const neighbourStartOut = new Uint32Array(count + 1);
-  const list: number[] = [];
-  for (let i = 0; i < count; i++) {
-    neighbourStartOut[i] = list.length;
-    if (i >= read.length) continue;
-    const v = globals[i];
-    for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) list.push(slots[neighbours[j]]);
-  }
-  neighbourStartOut[count] = list.length;
-  const identity = Uint32Array.from({ length: count }, (_, i) => i);
-  const patchMesh: RefineMesh = {
-    ...mesh,
-    position,
-    weldedCount: count,
-    weldOf: identity,
-    vertexCount: count,
-    corners: Uint32Array.from(corners),
-    triangleCount,
-    color: null,
-    colorSize: 0,
-    touched: new Uint8Array(count),
-    crease,
-    sourceVertexCount: count,
-    sourceTriangleCount: triangleCount,
-  };
-  return {
-    mesh: patchMesh,
-    topology: {
-      triangleStart: patchStart,
-      trianglesOf: patchTriangles,
-      neighbourStart: neighbourStartOut,
-      neighbours: Uint32Array.from(list),
-    },
-    read: Uint32Array.from({ length: read.length }, (_, i) => i),
-    crease,
-    slots,
-    release: () => {
-      for (const v of globals) slots[v] = -1;
-    },
-  };
 }
 
 /** `fitShape`'s robust plane through the vertices: a point on it and its unit normal. */

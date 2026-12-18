@@ -6,6 +6,7 @@ import {
   fitShape,
   projectToShape,
   shapeDistance,
+  selectInPlace,
   shapeNormal,
 } from './refine-fit';
 import {
@@ -524,7 +525,17 @@ function smoothBase(
   const offsetUsed: { limit: number | null } = { limit: null };
   let start = position;
   if (input.keepDetail) {
-    const base = smoothTargets(mesh, topology, vertices, free, 2 * scale, smoothRounds, crease);
+    const base = smoothTargets(
+      mesh,
+      topology,
+      vertices,
+      free,
+      2 * scale,
+      smoothRounds,
+      crease,
+      position,
+      region.indexOf,
+    );
     const offset = new Float64Array(count);
     const points = new Float32Array(count * 3);
     for (let i = 0; i < count; i++) {
@@ -552,7 +563,17 @@ function smoothBase(
           for (let axis = 0; axis < 3; axis++) start[vertices[i] * 3 + axis] = base[i * 3 + axis];
     }
   }
-  const target = smoothTargets(mesh, topology, vertices, free, scale, smoothRounds, crease, start);
+  const target = smoothTargets(
+    mesh,
+    topology,
+    vertices,
+    free,
+    scale,
+    smoothRounds,
+    crease,
+    start,
+    region.indexOf,
+  );
   const move = new Float64Array(count * 3);
   for (let i = 0; i < count; i++)
     if (free[i])
@@ -938,7 +959,7 @@ function collapsed(
   const { position, corners, weldOf } = mesh;
   const { triangleStart, trianglesOf } = topology;
   const failed = new Set<number>();
-  const checked = new Set<number>();
+  const checked = new Uint8Array(mesh.triangleCount);
   const was = new Float64Array(9),
     now = new Float64Array(9);
   for (let i = 0; i < vertices.length; i++) {
@@ -952,8 +973,8 @@ function collapsed(
       continue;
     for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++) {
       const t = trianglesOf[j];
-      if (checked.has(t)) continue;
-      checked.add(t);
+      if (checked[t]) continue;
+      checked[t] = 1;
       for (let c = 0; c < 3; c++) {
         const w = weldOf[corners[t * 3 + c]];
         const k = indexOf[w];
@@ -1078,8 +1099,7 @@ function medianEdge(mesh: RefineMesh, triangles: Uint32Array) {
       );
     }
   });
-  lengths.sort();
-  return lengths.length ? lengths[lengths.length >> 1] : 0;
+  return lengths.length ? selectInPlace(lengths, lengths.length >> 1) : 0;
 }
 
 /** Smoothstep of the distance along the surface from the border. A larger possible move
@@ -1137,7 +1157,7 @@ function surfaceDistance(
     for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
       const w = neighbours[j];
       const k = indexOf[w];
-      if (k < 0) continue;
+      if (k < 0 || distance[k] <= d) continue;
       const next =
         d +
         Math.hypot(
