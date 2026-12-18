@@ -8,6 +8,7 @@ import {
   cloneRefineMesh,
   moveVertex,
 } from './refine-mesh';
+import { normalPairs, filterPairs } from './refine-filter';
 import { sharpenKernel } from './refine-kernel';
 import { foldedFanTest, repairScanFolds } from './refine-folds';
 import { exclusionWeights } from './refine-exclude';
@@ -508,13 +509,17 @@ function cleanPass(
   const reduced = new Uint8Array(count);
   holdFolds(work, start, position, reduced, polishing);
   report(0.97);
+  if (!polishing) work.pairs = null;
   const flipped =
     finish && (plan.rounds || plan.sharpen)
       ? alignEdges(work, start, position)
       : new Uint32Array(0);
   if (polishing) {
     check();
-    if (flipped.length) indexFaces(work.corners, work.faceStart, work.faces);
+    if (flipped.length) {
+      work.pairs = undefined;
+      indexFaces(work.corners, work.faceStart, work.faces);
+    }
     const aligned = position.slice();
     let done = 0;
     const normals = filterNormals(
@@ -578,6 +583,7 @@ const changed = (a: Float64Array, b: Float64Array, i: number) =>
  * `fixed` marks the vertices the base smoothing must hold, those with a neighbour outside the set.
  */
 interface WorkingSet {
+  pairs?: ReturnType<typeof normalPairs>;
   count: number;
   /** Welded vertex of each local vertex, ascending. */
   vertex: Uint32Array;
@@ -829,6 +835,9 @@ function filterNormals(
   const spacing = samples ? total / samples : 1;
   const spatial = 1 / (2 * spacing * spacing);
   const similar = 1 / (2 * normalRange * normalRange);
+  if (work.pairs === undefined && rounds >= 2) work.pairs = normalPairs(faceStart, faces, corners);
+  if (work.pairs)
+    return filterPairs(work.pairs, normal, centre, area, spatial, similar, rounds, progress);
   let current = normal;
   let next = new Float64Array(n * 3);
   for (let round = 0; round < rounds; round++) {
