@@ -7,10 +7,12 @@ import {
   reconstructionDefaults,
   type CleanSettings,
 } from '../../src/core/refine-clean-settings';
+import { cutSphere } from '../helpers/cut-sphere';
 import { modelOf } from '../helpers/refine';
 import { rippledSphere, rivetedPlate, scannedTube } from '../helpers/soft-edges';
 
 const runs = Number(process.env.KITBASHER_RECONSTRUCTION_RUNS ?? 0);
+const largeRuns = Number(process.env.KITBASHER_LARGE_CLEAN_RUNS ?? 0);
 const cleanRuns = Number(process.env.KITBASHER_CLEAN_RUNS ?? 0);
 
 it.skipIf(!runs)(
@@ -42,6 +44,15 @@ it.skipIf(!cleanRuns)(
     }
   },
   600000,
+);
+
+it.skipIf(!largeRuns)(
+  'measures whole-surface filtering on the 3M-triangle Refine scan',
+  () => {
+    benchmark('scan-clean', cutSphere(), cleanDefaults, largeRuns);
+    benchmark('scan-hard', cutSphere(), hardSurfaceDefaults, largeRuns);
+  },
+  1800000,
 );
 
 function benchmark(

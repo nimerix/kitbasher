@@ -92,6 +92,7 @@ KITBASHER_MESH_BENCH=local KITBASHER_DENSE_BENCH=1 npx vitest run tests/unit/mes
 KITBASHER_SPARSE_BENCH=1 npx vitest run tests/unit/mesh-pipeline-benchmark.test.ts --reporter=verbose
 KITBASHER_BENCH=local KITBASHER_CLIP_RUNS=31 npx vitest run tests/unit/scan-benchmark.test.ts --reporter=verbose
 KITBASHER_RECONSTRUCTION_RUNS=7 KITBASHER_CLEAN_RUNS=9 npx vitest run tests/unit/reconstruction-benchmark.test.ts --reporter=verbose
+KITBASHER_LARGE_CLEAN_RUNS=3 npx vitest run tests/unit/reconstruction-benchmark.test.ts --reporter=verbose
 KITBASHER_REFINE_BENCH=local npx vitest run tests/unit/refine-benchmark.test.ts
 KITBASHER_WARP_BENCH=local npx vitest run tests/unit/warp-benchmark.test.ts
 KITBASHER_SCULPT_BENCH=1 npx vitest run tests/unit/sculpt-benchmark.test.ts
@@ -101,8 +102,8 @@ KITBASHER_ACCELERATION_BENCH=1 npx vitest run tests/unit/acceleration-benchmark.
 
 To compare the same fixtures, extract `git archive b4afd49` to a clean
 directory. Install dependencies and build there before copying the new
-`*-benchmark.test.ts` files into its unit tests. For the old scan benchmark
-retain the original spy on `tree.closestPointToPoint` and omit the new
+`*-benchmark.test.ts` files and `tests/helpers/cut-sphere.ts` into matching paths.
+For the old scan benchmark retain the original spy on `tree.closestPointToPoint` and omit the new
 `pointQuery` import. The index diagnostic compares the two implementations
 directly in the current tree. The native diagnostic needs a matching build
 of the compute worker and writes `/tmp/kitbasher-integrated-acceleration.json`.
