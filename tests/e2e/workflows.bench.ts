@@ -606,3 +606,96 @@ test('changes the cut plane and previews keyed pieces in the solid worker', asyn
   console.log(JSON.stringify({ digests: result.digests }));
   report(result.samples);
 });
+
+test('reconstructs a scan and adjusts the strength of the same pass', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl }) => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new SphereGeometry(12, 192, 96);
+    const point = geometry.attributes.position;
+    for (let j = 0; j < point.count; j++) {
+      const x = point.getX(j),
+        y = point.getY(j),
+        z = point.getZ(j);
+      const r = 1 + 0.006 * Math.sin(x * 3) * Math.cos(y * 4) * Math.sin(z * 3);
+      point.setXYZ(j, x * r, y * r, z * r);
+    }
+    geometry.computeVertexNormals();
+    const part: Part = {
+      ...editor().scene.parts[0],
+      geometry,
+      id: 'scan',
+      name: 'Scan',
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      locked: false,
+      visible: true,
+    };
+    const first: Record<string, number> = {},
+      samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    let digest = '';
+    for (let run = 0; run <= 7; run++) {
+      editor().setScene({ name: 'Scan', parts: [part], joints: [] });
+      editor().select('scan');
+      await commit();
+      const finish = async (key: string, start: number) => {
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const time = performance.now() - start;
+        if (run) (samples[key] ??= []).push(time);
+        else first[key] = time;
+      };
+      const begin = performance.now();
+      if (!editor().startRefine()) throw Error('Unable to enter Refine');
+      while (editor().refine?.stage !== 'ready') {
+        if (!editor().refine || performance.now() - begin > 15000)
+          throw Error('Refine failed to prepare the scan');
+        await commit();
+      }
+      editor().setRefineMode('clean');
+      await finish('enterRefine', begin);
+      const start = editor().refine!.model!.mesh.position;
+      let full = 0;
+      for (const strength of [1, 0.5]) {
+        editor().setRefineClean({
+          reconstruction: {
+            strength,
+            outside: 0,
+            feather: 0.5,
+            bridge: true,
+            detail: 1,
+            heal: false,
+            subdivide: false,
+          },
+        });
+        const before = performance.now();
+        await editor().cleanRefine(strength === 1 ? 'add' : 'update');
+        await finish(strength === 1 ? 'reconstruct' : 'adjustFit', before);
+        const { model, undo } = editor().refine!;
+        if (undo.length !== 1) throw Error('Expected a single editable pass');
+        const positions = model!.mesh.position;
+        let movement = 0;
+        for (let j = 0; j < positions.length; j++) movement += Math.abs(start[j] - positions[j]);
+        if (strength === 1) full = movement;
+        else {
+          if (!(movement > 0 && movement < full)) throw Error('No change in fit strength');
+          const hash = await crypto.subtle.digest('SHA-256', positions.slice().buffer);
+          const current = Array.from(new Uint8Array(hash), (v) =>
+            v.toString(16).padStart(2, '0'),
+          ).join('');
+          if (digest && current !== digest) throw Error('The adjusted geometry changed');
+          digest = current;
+        }
+      }
+      const before = performance.now();
+      if (!editor().applyRefine()) throw Error('Unable to apply the fit');
+      await finish('applyFit', before);
+    }
+    return { samples, first, digest };
+  });
+  console.log(JSON.stringify({ first: result.first, digest: result.digest }));
+  report(result.samples);
+});
