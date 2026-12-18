@@ -245,6 +245,27 @@ describe('binary scene files', () => {
     expect(new Set(restored.parts.map((p) => p.geometry)).size).toBe(1);
   });
 
+  it.each([2, 3])(
+    'reads adjacent version %i attributes together and keeps each buffer transferable',
+    async (version) => {
+      const source = scene(Array.from({ length: 80 }, (_, i) => part(String(i))));
+      const file = version === 2 ? rawSceneFile(source) : await sceneFileBlob(source);
+      const reads = vi.spyOn(file, 'slice');
+      const actual = await readSceneFile(file);
+      // Prefix, header, then one bounded read for all these small meshes.
+      expect(reads).toHaveBeenCalledTimes(3);
+      const first = actual.parts[0].geometry;
+      const positions = values(first, 'position');
+      structuredClone(positions, { transfer: [positions.buffer] });
+      expect(positions.byteLength).toBe(0);
+      expect(values(first, 'normal')).toEqual(values(source.parts[0].geometry, 'normal'));
+      expect(values(actual.parts[1].geometry, 'position')).toEqual(
+        values(source.parts[1].geometry, 'position'),
+      );
+      expect(first.index?.array).toEqual(source.parts[0].geometry.index?.array);
+    },
+  );
+
   it('only writes the meshes of the parts it is given', async () => {
     const included = part('a');
     const subset = sceneSubset(scene([included, part('b', new SphereGeometry(5))]), [included]);

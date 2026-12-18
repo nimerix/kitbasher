@@ -191,23 +191,61 @@ export async function readBytes(
   length = source.size,
   onBytes?: (length: number) => void,
 ) {
+  if (length && length <= blobChunkBytes) {
+    const buffer = await source.slice(start, start + length).arrayBuffer();
+    if (buffer.byteLength !== length) throw new Error(incomplete);
+    onBytes?.(length);
+    return buffer;
+  }
   const data = new Uint8Array(length);
   for (let done = 0; done < length; done += blobChunkBytes) {
     const end = Math.min(done + blobChunkBytes, length);
-    data.set(new Uint8Array(await source.slice(start + done, start + end).arrayBuffer()), done);
+    const chunk = await source.slice(start + done, start + end).arrayBuffer();
+    if (chunk.byteLength !== end - done) throw new Error(incomplete);
+    data.set(new Uint8Array(chunk), done);
     onBytes?.(end - done);
   }
   return data.buffer;
 }
 
-export async function readGeometry(
+// A scene can contain thousands of tiny attributes. Read neighboring sections
+// together, keeping the buffers independently transferable to workers. Large
+// sections go directly to their final buffers and retain chunked progress.
+function sectionReader(source: Blob, base: number, progress?: (length: number) => void) {
+  const windowBytes = 1024 * 1024;
+  let buffer: ArrayBuffer | undefined;
+  let from = 0;
+  let paused = performance.now();
+  return async (offset: number, length: number) => {
+    const start = base + offset;
+    if (!buffer || start < from || start + length > from + buffer.byteLength) {
+      if (length >= windowBytes / 4 || start + length === source.size)
+        return readBytes(source, start, length, progress);
+      from = start;
+      buffer = await readBytes(source, start, Math.min(windowBytes, source.size - start));
+      paused = performance.now();
+    } else if (performance.now() - paused >= packingSliceMs) {
+      // Decoding many buffered meshes no longer yields on every attribute.
+      await new Promise((resolve) => setTimeout(resolve));
+      paused = performance.now();
+    }
+    const result = buffer.slice(start - from, start - from + length);
+    progress?.(length);
+    return result;
+  };
+}
+
+export function readGeometry(
   source: Blob,
   layout: GeometryLayout,
   base = 0,
   onBytes?: (length: number) => void,
 ) {
-  const bytes = ({ offset, length }: GeometrySection) =>
-    readBytes(source, base + offset, length, onBytes);
+  return decodeGeometry(layout, sectionReader(source, base, onBytes));
+}
+
+async function decodeGeometry(layout: GeometryLayout, read: ReturnType<typeof sectionReader>) {
+  const bytes = ({ offset, length }: GeometrySection) => read(offset, length);
   const data: BinaryGeometry = { positions: new Float32Array(await bytes(layout.positions)) };
   if (layout.normals) data.normals = new Float32Array(await bytes(layout.normals));
   if (layout.colors) data.colors = new Float32Array(await bytes(layout.colors));
@@ -266,17 +304,16 @@ export async function readSceneFile(
     onProgress?.(header.bodyLength ? read / header.bodyLength : 1);
   };
   const geometries: BufferGeometry[] = [];
+  const readSection = sectionReader(file, bodyStart, progress);
   if (packed) {
     await meshCodecs();
     for (const layout of header.geometries as PackedLayout[])
       geometries.push(
-        await unpackMesh(layout, (start, length) =>
-          readBytes(file, bodyStart + layout.offset + start, length, progress),
-        ),
+        await unpackMesh(layout, (start, length) => readSection(layout.offset + start, length)),
       );
   } else
     for (const layout of header.geometries as GeometryLayout[])
-      geometries.push(await readGeometry(file, layout, bodyStart, progress));
+      geometries.push(await decodeGeometry(layout, readSection));
   return parseSceneDocument(header, version, (reference) => {
     const geometry = Number.isInteger(reference) ? geometries[reference as number] : undefined;
     if (!geometry) throw new Error('The scene contains invalid part data.');

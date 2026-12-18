@@ -178,6 +178,45 @@ test('autosave writes each mesh once, however many edits follow', async ({ page 
   await expect.poll(async () => (await storedRecovery(page)).meshes).toBe(14);
 });
 
+test('a failed batch discards earlier orphan meshes and keeps the last complete save', async ({
+  page,
+}) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const before = await storedRecovery(page);
+  await page.evaluate(async () => {
+    const path = '/src/core/store.ts';
+    const { useEditor }: typeof import('../../src/core/store') = await import(path);
+    const editor = useEditor.getState();
+    const source = editor.scene.parts.find((p) => p.id === 'head')!;
+    const original = IDBObjectStore.prototype.put;
+    let written = 0;
+    IDBObjectStore.prototype.put = function (...args: [unknown, IDBValidKey?]) {
+      if (this.name === 'geometries' && ++written === 35) {
+        IDBObjectStore.prototype.put = original;
+        throw new DOMException('No space', 'QuotaExceededError');
+      }
+      return original.apply(this, args);
+    };
+    editor.setScene({
+      name: 'Pending',
+      joints: [],
+      parts: Array.from({ length: 40 }, (_, i) => ({
+        ...source,
+        id: String(i),
+        geometry: source.geometry.clone(),
+        visible: false,
+      })),
+    });
+  });
+  await expect(page.getByText('Recovery unavailable · save a scene file')).toBeVisible();
+  expect(await storedRecovery(page)).toEqual(before);
+  await page.reload();
+  await expect(page.getByText('Recovered your local assembly')).toBeVisible();
+  await expect(page.locator('.part-select[title="Torso shell"]')).toBeVisible();
+});
+
 test('a failed mesh write keeps the previous save and recovers later', async ({ page }) => {
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
