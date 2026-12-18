@@ -749,7 +749,7 @@ export function placeClear(options: {
   settle?: boolean;
   /** Start of the gesture, so final checks do not accept overlap introduced by coarse steps. */
   baseline?: Part[];
-}): { parts: Part[]; report: ClipReport | null } {
+}): { parts: Part[]; report: ClipReport | null; interrupted?: boolean } {
   const { parts, ids, place, mode } = options;
   const started = performance.now();
   const overlap = Math.max(0, options.overlap);
@@ -857,6 +857,7 @@ export function placeClear(options: {
   let clear: Step | null = null;
   let best: Step | null = null;
   let last: Step | null = null;
+  let interrupted = false;
   let stride = 1;
   for (let iteration = 0; ; iteration++) {
     const remaining = travel(state, target, radius);
@@ -878,12 +879,14 @@ export function placeClear(options: {
     last = { placed, contacts, excess };
     if (excess <= slop) clear = last;
     if (!best || excess < best.excess) best = last;
+    if (excess <= slop && remaining < 1e-7) break;
     if (
-      (excess <= slop && remaining < 1e-7) ||
       iteration >= budget ||
       (iteration > 0 && options.budget && performance.now() - started >= options.budget)
-    )
+    ) {
+      interrupted = gesture && !options.settle;
       break;
+    }
 
     const reach = Math.max(band * 0.9, Math.min(excess * 1.05, bandMax));
     // Get clear first, then close in on the request.
@@ -1021,6 +1024,8 @@ export function placeClear(options: {
       : [];
   return {
     parts: moved < 1e-9 ? open : result.placed,
+    // Only an unfinished, unobstructed preview can keep advancing on the next sample.
+    interrupted: interrupted && result === last && result.placed !== parts && !blockers.length,
     report: {
       depth: deepest(result.contacts),
       moved: moved < 1e-9 ? 0 : moved,
