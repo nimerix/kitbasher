@@ -18,7 +18,7 @@ export interface WarpModelInput {
   normals: Float32Array | null;
   /** partMatrix(part).elements */
   matrix: number[];
-  faces: number[] | null;
+  faces: ArrayLike<number> | null;
   density: number;
   /** Feathered edge width in mm, for painted faces. 0 or absent keeps the painted edge fixed. */
   feather?: number;

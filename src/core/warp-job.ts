@@ -81,7 +81,13 @@ export function buildWarpModelJob(
       const transfer = new Set<ArrayBufferLike>([input.positions.buffer]);
       if (input.index) transfer.add(input.index.buffer);
       if (input.normals) transfer.add(input.normals.buffer);
-      worker.postMessage(input, [...transfer] as ArrayBuffer[]);
+      // Preserve all numeric face IDs, including invalid entries ignored by
+      // the region builder, without serializing a large JS array elementwise.
+      if (input.faces && input.faces.length >= 4096) {
+        const faces = new Float64Array(input.faces);
+        transfer.add(faces.buffer);
+        worker.postMessage({ ...input, faces }, [...transfer] as ArrayBuffer[]);
+      } else worker.postMessage(input, [...transfer] as ArrayBuffer[]);
     } catch (error) {
       finish(error);
     }

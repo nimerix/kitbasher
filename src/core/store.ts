@@ -1146,6 +1146,10 @@ export function refitWarpTree(source: BufferGeometry, geometry: BufferGeometry) 
 
 function warpPreview(source: BufferGeometry, output: WarpOutput) {
   const preview = new BufferGeometry();
+  // The preview starts at rest. A moved vertex expands a private copy
+  // of these bounds on the first edit.
+  preview.boundingBox = source.boundingBox?.clone() ?? null;
+  preview.boundingSphere = source.boundingSphere?.clone() ?? null;
   preview.setAttribute('position', new BufferAttribute(output.positions, 3));
   if (output.normals) preview.setAttribute('normal', new BufferAttribute(output.normals, 3));
   preview.setIndex(source.index);

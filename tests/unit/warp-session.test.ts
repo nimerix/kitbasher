@@ -2435,12 +2435,20 @@ describe('warp handles', () => {
 
   it('shares immutable rest coordinates and edits only the private preview buffers', async () => {
     const a = plate('a', 0, 32);
+    a.geometry.computeBoundingBox();
+    a.geometry.computeBoundingSphere();
+    const box = a.geometry.boundingBox!.clone(),
+      sphere = a.geometry.boundingSphere!.clone();
     const { position, normal } = a.geometry.attributes;
     const positions = position.array.slice(),
       normals = normal.array.slice();
     setup([a], ['a']);
     await warpDisc(a, 0, 0, 14);
     const { model, output, preview } = session();
+    expect(preview!.boundingBox).toEqual(box);
+    expect(preview!.boundingSphere).toEqual(sphere);
+    expect(preview!.boundingBox).not.toBe(a.geometry.boundingBox);
+    expect(preview!.boundingSphere).not.toBe(a.geometry.boundingSphere);
     expect(model!.positions).toBe(position.array);
     expect(model!.normals).toBe(normal.array);
     expect(output!.positions.buffer).not.toBe(position.array.buffer);
@@ -2452,6 +2460,8 @@ describe('warp handles', () => {
     expect(output!.positions).not.toEqual(positions);
     expect(output!.normals).not.toEqual(normals);
     editor().cancelWarp();
+    expect(a.geometry.boundingBox).toEqual(box);
+    expect(a.geometry.boundingSphere).toEqual(sphere);
     expect(position.array).toEqual(positions);
     expect(normal.array).toEqual(normals);
   });

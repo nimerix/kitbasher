@@ -452,8 +452,12 @@ describe('buildWarpModelJob', () => {
     }
     vi.stubGlobal('Worker', FakeWorker);
     const signal = new AbortController().signal;
-    const first = buildWarpModelJob(input, signal);
+    const faces = Array.from({ length: 5000 }, (_, i) => i - 1);
+    const first = buildWarpModelJob({ ...input, faces }, signal);
     const worker = workers[0];
+    const [request, buffers] = worker.postMessage.mock.calls[0];
+    expect(Array.from(request.faces)).toEqual(faces);
+    expect(buffers).toContain(request.faces.buffer);
     worker.onmessage!({ data: { model, heapBytes: 32 * 1024 * 1024 } });
     const previous = await first;
     expect(worker.terminate).not.toHaveBeenCalled();
