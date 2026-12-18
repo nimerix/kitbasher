@@ -26,7 +26,11 @@ import { geometryKey, restoreGeometry, snapshotGeometry } from '../../src/core/g
 import { assertClosed, mergedPart } from '../../src/core/merge';
 import { MeshProcessor, processMesh } from '../../src/core/mesh-processing';
 import { weldPositions } from '../../src/core/packing-kernel';
-import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
+import {
+  hasClosedEdges,
+  weldedPositionIndex,
+  weldedVertexIndex,
+} from '../../src/core/mesh-topology';
 import { exportStl } from '../../src/core/files';
 import type { Part } from '../../src/core/types';
 import { evaluateBoolean } from '../../src/core/boolean';
@@ -267,6 +271,11 @@ describe('lossless mesh preparation', () => {
     expect(Array.from(weldedPositionIndex(geometry, 'exact').indices)).toEqual([0, 1, 0, 2, 3, 2]);
     geometry.setIndex([4, 5, 3, 0, 2, 1]);
     expect(Array.from(weldedPositionIndex(geometry, 'exact').indices)).toEqual([0, 1, 1, 2, 2, 3]);
+    geometry.setIndex([5, 3, 0]);
+    expect(weldedVertexIndex(geometry)).toEqual({
+      vertices: 4,
+      indices: new Uint32Array([0, 1, 0, 2, 3, 2]),
+    });
     geometry.setIndex([4, 5, 6]);
     expect(() => weldedPositionIndex(geometry)).toThrow('invalid triangle indices');
   });

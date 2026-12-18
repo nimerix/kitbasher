@@ -9,8 +9,21 @@ export function weldedPositionIndex(
   geometry: BufferGeometry,
   mode: 'closed' | 'csg' | 'exact' = 'closed',
 ) {
-  const position = geometry.getAttribute('position'),
-    source = geometry.index;
+  return positionIndex(geometry, geometry.index, mode);
+}
+
+/** Sculpt needs one ID per render vertex, including unused vertices. Its
+ * separate fan pass uses the original corners to determine connectivity. */
+export function weldedVertexIndex(geometry: BufferGeometry) {
+  return positionIndex(geometry, null, 'exact');
+}
+
+function positionIndex(
+  geometry: BufferGeometry,
+  source: BufferGeometry['index'],
+  mode: 'closed' | 'csg' | 'exact',
+) {
+  const position = geometry.getAttribute('position');
   const count = source?.count ?? position.count;
   if (count >= 65_536 && position.count > 0 && position.count <= count) {
     const packed = packedVectors(geometry, 'position');

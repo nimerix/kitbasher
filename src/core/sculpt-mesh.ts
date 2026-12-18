@@ -17,6 +17,7 @@ import {
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { refitSpatialIndex } from './spatial-index';
+import { weldedVertexIndex } from './mesh-topology';
 import { packedVectors, setMeshBounds } from './mesh-arrays';
 import type { SculptBrush } from './types';
 
@@ -103,42 +104,6 @@ export const sculptFaceLimit = 1_200_000;
 
 const maskName = 'sculptMask';
 
-/** Exact coincident vertices share connectivity without welding a nearby thin shell. */
-function weldVertices(position: Attribute) {
-  const capacity = 2 ** Math.ceil(Math.log2(Math.max(16, position.count * 1.5)));
-  const table = new Uint32Array(capacity);
-  const weldOf = new Uint32Array(position.count);
-  const coordinate = new Float64Array(1);
-  const bits = new Uint32Array(coordinate.buffer);
-  function hash(value: number) {
-    coordinate[0] = value || 0;
-    const mixed = Math.imul(bits[0] ^ bits[1], 0x85ebca6b);
-    return mixed ^ (mixed >>> 16);
-  }
-  let count = 0;
-  for (let vertex = 0; vertex < position.count; vertex++) {
-    const x = position.getX(vertex);
-    const y = position.getY(vertex);
-    const z = position.getZ(vertex);
-    let slot = (hash(x) ^ Math.imul(hash(y), 31) ^ Math.imul(hash(z), 961)) & (capacity - 1);
-    while (table[slot]) {
-      const candidate = table[slot] - 1;
-      if (
-        position.getX(candidate) === x &&
-        position.getY(candidate) === y &&
-        position.getZ(candidate) === z
-      )
-        break;
-      slot = (slot + 1) & (capacity - 1);
-    }
-    if (!table[slot]) {
-      table[slot] = vertex + 1;
-      weldOf[vertex] = count++;
-    } else weldOf[vertex] = weldOf[table[slot] - 1];
-  }
-  return { weldOf, count };
-}
-
 /** CSR incidence stays compact for indexed scans and for duplicated render vertices at seams. */
 function buildFaceIncidence(weldOf: Uint32Array, weldCount: number, corners: ArrayLike<number>) {
   const faceStart = new Uint32Array(weldCount + 1);
@@ -151,8 +116,9 @@ function buildFaceIncidence(weldOf: Uint32Array, weldCount: number, corners: Arr
 }
 
 /** Link corners through edges, then give each disconnected fan its own render vertex. */
-function weldSeams(position: Attribute, corners: Uint32Array) {
-  const { weldOf: coordinateOf, count } = weldVertices(position);
+function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
+  const position = geometry.getAttribute('position');
+  const { indices: coordinateOf, vertices: count } = weldedVertexIndex(geometry);
   const { faceStart, incidentFaces } = buildFaceIncidence(coordinateOf, count, corners);
   const parent = new Uint32Array(corners.length);
   for (let i = 0; i < parent.length; i++) parent[i] = i;
@@ -597,10 +563,7 @@ export class SculptMesh {
 
   private buildIncidence() {
     const faces = (this.geometry.index!.array as Uint32Array).subarray(0, this.faceCount * 3);
-    const { weldOf, representative, adjacent, copies } = weldSeams(
-      this.attribute('position'),
-      faces,
-    );
+    const { weldOf, representative, adjacent, copies } = weldSeams(this.geometry, faces);
     if (copies.length) {
       this.ensureCapacity(this.vertexCount + copies.length, this.faceCount);
       for (const attribute of Object.values(this.geometry.attributes) as BufferAttribute[]) {
