@@ -41,6 +41,15 @@ function guideDescription(guide: SnapGuide) {
   }
 }
 
+function moverHint(free: Part[], attached: Part[]) {
+  if (free.length === 1)
+    return `Choose ${free[0].name} above, click Move part, then drag its point here.`;
+  if (free.length) return 'Choose a part marked (snap point) above, then click Move part.';
+  if (!attached.length) return 'Place a point on a free, visible part to snap it here.';
+  const name = attached.length === 1 ? attached[0].name : 'a part marked (snapped)';
+  return `Choose ${name} above, click Move part, then Release snap to move it here.`;
+}
+
 function GuideList({ part, readOnly }: { part: Part; readOnly: boolean }) {
   const active = useEditor((s) => s.activeSnap);
   const count = { point: 0, line: 0, curve: 0, area: 0 };
@@ -87,11 +96,12 @@ export function SnapControls() {
   const readOnly = explode > 0 || !!part?.locked || !!hidden;
   const hasPoint = part?.snaps?.some((guide) => guide.kind === 'point');
   const targetId = count && !hasPoint && !hidden ? part?.id : undefined;
-  const sources = useMemo(
+  const { free: sources, attached } = useMemo(
     () => snapSources({ scene, isolated, nearbyParts }, targetId),
     [scene, isolated, nearbyParts, targetId],
   );
   const movers = new Set(sources);
+  const releasable = new Set(targetId && !sources.length ? attached : []);
   return (
     <>
       <Section title="Place guides">
@@ -182,7 +192,13 @@ export function SnapControls() {
             {parts.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
-                {p.locked ? ' (locked)' : movers.has(p) ? ' (snap point)' : ''}
+                {p.locked
+                  ? ' (locked)'
+                  : movers.has(p)
+                    ? ' (snap point)'
+                    : releasable.has(p)
+                      ? ' (snapped)'
+                      : ''}
               </option>
             ))}
           </select>
@@ -208,11 +224,7 @@ export function SnapControls() {
         {targetId && !draft && !explode && (
           <p className="anchor-help" role="status">
             {!modelSnap && 'Turn on Model snapping. '}
-            {sources.length === 1
-              ? `Choose ${sources[0].name} above, click Move part, then drag its point here.`
-              : sources.length
-                ? 'Choose a part marked (snap point) above, then click Move part.'
-                : 'Place a point on a free, visible part to snap it here.'}
+            {moverHint(sources, attached)}
           </p>
         )}
         {part && count ? (
