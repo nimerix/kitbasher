@@ -18,6 +18,20 @@ function copyArrays(buffer: ArrayBuffer, offset: number, arrays: ArrayBufferView
   return addresses;
 }
 
+// On triangulated grids most rows have six neighbours and repeat the
+// same visit pattern. Avoid writing already visited vertices there. Scans
+// with irregular valence benefit from processing two candidates at a time.
+function regularRows(start: Uint32Array) {
+  const count = start.length - 1;
+  let six = 0;
+  for (let i = 0; i < count; i++) if (start[i + 1] - start[i] === 6) six++;
+  return Number(six >= count * 0.9);
+}
+
+// Both traversals reserve one extra queue entry for a duplicate candidate
+// at the very end of a walk that reaches every vertex.
+const traversalBytes = (count: number) => count * 8 + 4;
+
 /** The normal and position snapshots stay fixed until every sharpen displacement is known. */
 export function sharpenKernel(
   position: Float64Array,
@@ -32,13 +46,16 @@ export function sharpenKernel(
   const count = start.length - 1;
   if (count < 4096) return null;
   const arrays = [position, normal, start, neighbours];
-  const kernel = createKernel(arrays.reduce((bytes, a) => bytes + a.byteLength, count * 8));
+  const kernel = createKernel(
+    arrays.reduce((bytes, a) => bytes + a.byteLength, traversalBytes(count)),
+  );
   if (!kernel) return null;
   const [p, n, offsets, links, queue] = copyArrays(kernel.buffer, page, arrays);
-  const stamps = queue + count * 4;
+  const stamps = queue + (count + 1) * 4;
+  const regular = regularRows(start);
   const sharpen = kernel.exports.sharpen as (...params: number[]) => number;
   return (v: number) =>
-    sharpen(v, radius2, rings, strength, limit, p, n, offsets, links, queue, stamps);
+    sharpen(v, radius2, rings, strength, limit, p, n, offsets, links, queue, stamps, regular);
 }
 
 /** Use the compiled inner loop only for meshes large enough to amortize copying. */
@@ -58,10 +75,11 @@ export function curvatureKernel(
     n.byteLength +
     neighbourStart.byteLength +
     neighbours.byteLength +
-    count * 8;
+    traversalBytes(count);
   const kernel = createKernel(bytes);
   if (!kernel) return null;
   const { buffer } = kernel;
+  const regular = regularRows(neighbourStart);
   const ring = kernel.exports.ring as (...params: number[]) => void;
   const out = new Float64Array(buffer, page, 7);
   for (let i = 0; i < count; i++) if (neighbourStart[i] !== neighbourStart[i + 1]) normals.of(i);
@@ -75,7 +93,7 @@ export function curvatureKernel(
   // starts at zero. Give repeated visits to the same vertex independent marks.
   let mark = 0;
   const queue = offset,
-    stamps = queue + count * 4;
+    stamps = queue + (count + 1) * 4;
   return (
     v: number,
     limit: number,
@@ -103,6 +121,7 @@ export function curvatureKernel(
       queue,
       stamps,
       out.byteOffset,
+      regular,
     );
     return out;
   };

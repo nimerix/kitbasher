@@ -31,6 +31,25 @@ describe('Refine curvature kernel', () => {
     }
   });
 
+  it('can fill the entire traversal queue and then visit its last layer', () => {
+    // Two poles and a single equator. Every sample is within two hops.
+    const { mesh, topology } = modelOf(new SphereGeometry(1, 4096, 2));
+    const normals = new VertexNormals(mesh, topology);
+    const ring = curvatureKernel(mesh, topology, normals);
+    expect(ring).toBeTypeOf('function');
+    for (const v of [0, 37, mesh.weldedCount - 1, 0]) {
+      let xx = 0,
+        yy = 0;
+      for (let i = 0; i < mesh.weldedCount; i++) {
+        xx += (mesh.position[i * 3] - mesh.position[3 * v]) ** 2;
+        yy += (mesh.position[i * 3 + 1] - mesh.position[3 * v + 1]) ** 2;
+      }
+      const sums = ring!(v, 9, 1, 0, 0, 0, 1, 0);
+      expect(sums[0]).toBeCloseTo(xx, 7);
+      expect(sums[2]).toBeCloseTo(yy, 7);
+    }
+  });
+
   it('keeps repeated vertex queries independent on a large selection', () => {
     const { mesh, topology, step } = modelOf(new SphereGeometry(3, 96, 64));
     const all = vertexCurvature(mesh, topology, 3 * step);

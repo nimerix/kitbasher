@@ -2,53 +2,97 @@
 // arrays in a private WebAssembly memory. All offsets into them are 32-bit.
 typedef unsigned int u32;
 
+// Gather one breadth-first layer in encounter order. Most edges point to
+// already visited vertices. Overwrite the same slot for those duplicates,
+// including the spare slot after a completely filled queue. Each caller
+// compacts the accepted candidates in place before expanding again.
+static inline u32 expand(u32 head, u32 end, u32 mark,
+                         const u32 *restrict start, const u32 *restrict neighbours,
+                         u32 *restrict queue, u32 *restrict stamp, u32 regular) {
+    u32 candidates = end;
+    if (regular) {
+        while (head < end) {
+            const u32 u = queue[head++];
+            for (u32 t = start[u]; t < start[u+1]; t++) {
+                const u32 v = neighbours[t];
+                if (stamp[v] != mark) {
+                    queue[candidates++] = v;
+                    stamp[v] = mark;
+                }
+            }
+        }
+        return candidates;
+    }
+    while (head < end) {
+        const u32 u = queue[head++];
+        u32 t = start[u];
+        const u32 to = start[u+1];
+        for (; t + 1 < to; t += 2) {
+            const u32 a = neighbours[t], b = neighbours[t+1];
+            const u32 freshA = stamp[a] != mark;
+            const u32 freshB = (stamp[b] != mark) & (a != b);
+            stamp[a] = mark;
+            stamp[b] = mark;
+            queue[candidates] = a;
+            candidates += freshA;
+            queue[candidates] = b;
+            candidates += freshB;
+        }
+        if (t < to) {
+            const u32 v = neighbours[t];
+            queue[candidates] = v;
+            candidates += stamp[v] != mark;
+            stamp[v] = mark;
+        }
+    }
+    return candidates;
+}
+
 // Keep the same neighbour order, precision and order of operations as the
 // JavaScript fallback. The compiler must not contract multiply and add.
 void ring(u32 v, u32 mark, double limit,
           double ex, double ey, double ez, double fx, double fy, double fz,
           const double *position, const float *normal,
           const u32 *start, const u32 *neighbours,
-          u32 *queue, u32 *stamp, double *out) {
+          u32 *queue, u32 *stamp, double *out, u32 regular) {
     const double px = position[3*v], py = position[3*v+1], pz = position[3*v+2];
     const double nx = normal[3*v], ny = normal[3*v+1], nz = normal[3*v+2];
-    double sxx = 0, sxy = 0, syy = 0, sxu = 0, syu = 0, sxw = 0, syw = 0;
+    typedef double pair __attribute__((ext_vector_type(2)));
+    const pair vx = {ex, fx}, vy = {ey, fy}, vz = {ez, fz};
+    pair xx = {0,0}, usum = {0,0}, wsum = {0,0};
+    double syy = 0;
     u32 tail = 1;
     queue[0] = v;
     stamp[v] = mark;
-    for (u32 head = 0; head < tail; head++) {
-        const u32 u = queue[head];
-        for (u32 j = start[u]; j < start[u+1]; j++) {
-            const u32 w = neighbours[j];
-            if (stamp[w] == mark) continue;
-            stamp[w] = mark;
+    for (u32 head = 0; head < tail;) {
+        const u32 end = tail;
+        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, regular);
+        head = end;
+        for (u32 q = end; q < candidates; q++) {
+            const u32 w = queue[q];
             const double dx = position[3*w] - px;
             const double dy = position[3*w+1] - py;
             const double dz = position[3*w+2] - pz;
             if (dx*dx + dy*dy + dz*dz > limit) continue;
             queue[tail++] = w;
-            const double x = dx*ex + dy*ey + dz*ez;
-            const double y = dx*fx + dy*fy + dz*fz;
+            const pair xy = dx*vx + dy*vy + dz*vz;
             const double mx = normal[3*w] - nx;
             const double my = normal[3*w+1] - ny;
             const double mz = normal[3*w+2] - nz;
-            const double du = mx*ex + my*ey + mz*ez;
-            const double dw = mx*fx + my*fy + mz*fz;
-            sxx += x*x;
-            sxy += x*y;
-            syy += y*y;
-            sxu += x*du;
-            syu += y*du;
-            sxw += x*dw;
-            syw += y*dw;
+            const pair change = mx*vx + my*vy + mz*vz;
+            xx += xy.x * xy;
+            syy += xy.y * xy.y;
+            usum += change.x * xy;
+            wsum += change.y * xy;
         }
     }
-    out[0] = sxx;
-    out[1] = sxy;
+    out[0] = xx.x;
+    out[1] = xx.y;
     out[2] = syy;
-    out[3] = sxu;
-    out[4] = syu;
-    out[5] = sxw;
-    out[6] = syw;
+    out[3] = usum.x;
+    out[4] = usum.y;
+    out[5] = wsum.x;
+    out[6] = wsum.y;
 }
 
 // Visit the weighted neighbourhood of one smoothing anchor. The host clears
@@ -97,7 +141,7 @@ static inline double clamp01(double a) {
 
 double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
                const double *restrict p, const double *restrict normal, const u32 *restrict start,
-               const u32 *restrict neighbours, u32 *restrict queue, u32 *restrict stamp) {
+               const u32 *restrict neighbours, u32 *restrict queue, u32 *restrict stamp, u32 regular) {
     const u32 k = 3 * i, mark = i + 1;
     const double x = p[k], y = p[k + 1], z = p[k + 2];
     const double nx = normal[k], ny = normal[k + 1], nz = normal[k + 2];
@@ -108,41 +152,37 @@ double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
     u32 head = 0, tail = 1;
     for (u32 r = 0; r < rings && head < tail; r++) {
         const u32 end = tail;
-        while (head < end) {
-            const u32 u = queue[head++];
-            for (u32 t = start[u]; t < start[u + 1]; t++) {
-                const u32 v = neighbours[t], j = 3 * v;
-                if (stamp[v] == mark)
-                    continue;
-                stamp[v] = mark;
-                const double dx = p[j] - x, dy = p[j + 1] - y, dz = p[j + 2] - z;
-                const double d2 = dx * dx + dy * dy + dz * dz;
-                if (d2 >= radius2)
-                    continue;
-                const double mx = normal[j], my = normal[j + 1], mz = normal[j + 2];
-                const double dot = min(1, nx * mx + ny * my + nz * mz);
-                if (!r)
-                    nearest = min(nearest, dot);
-                const double w = 1 - d2 / radius2;
-                total += w;
-                if (dot <= 0.15)
-                    continue;
-                queue[tail++] = v;
-                const double here = -(nx * dx + ny * dy + nz * dz),
-                             there = mx * dx + my * dy + mz * dz;
-                bend += w * (1 - dot);
-                // dot is capped at one, so this ratio is already at most one.
-                step += w * max(0, (dot - 0.65) / 0.35) * (here - there) / 2;
-                if (dot >= 0.965 || here * there <= 0)
-                    continue;
-                const double turn = w * min(min(1, (0.965 - dot) / 0.1), (dot - 0.15) / 0.25);
-                corner += turn * __builtin_copysign(1.0, here) *
-                          min(__builtin_fabs(here), __builtin_fabs(there) / dot);
-                sx += turn * (mx - dot * nx);
-                sy += turn * (my - dot * ny);
-                sz += turn * (mz - dot * nz);
-                spread += turn * __builtin_sqrt(1 - dot * dot);
-            }
+        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, regular);
+        head = end;
+        for (u32 q = end; q < candidates; q++) {
+            const u32 v = queue[q], j = 3 * v;
+            const double dx = p[j] - x, dy = p[j + 1] - y, dz = p[j + 2] - z;
+            const double d2 = dx * dx + dy * dy + dz * dz;
+            if (d2 >= radius2)
+                continue;
+            const double mx = normal[j], my = normal[j + 1], mz = normal[j + 2];
+            const double dot = min(1, nx * mx + ny * my + nz * mz);
+            if (!r)
+                nearest = min(nearest, dot);
+            const double w = 1 - d2 / radius2;
+            total += w;
+            if (dot <= 0.15)
+                continue;
+            queue[tail++] = v;
+            const double here = -(nx * dx + ny * dy + nz * dz),
+                         there = mx * dx + my * dy + mz * dz;
+            bend += w * (1 - dot);
+            // dot is capped at one, so this ratio is already at most one.
+            step += w * max(0, (dot - 0.65) / 0.35) * (here - there) / 2;
+            if (dot >= 0.965 || here * there <= 0)
+                continue;
+            const double turn = w * min(min(1, (0.965 - dot) / 0.1), (dot - 0.15) / 0.25);
+            corner += turn * __builtin_copysign(1.0, here) *
+                      min(__builtin_fabs(here), __builtin_fabs(there) / dot);
+            sx += turn * (mx - dot * nx);
+            sy += turn * (my - dot * ny);
+            sz += turn * (mz - dot * nz);
+            spread += turn * __builtin_sqrt(1 - dot * dot);
         }
     }
     if (!(total > 0 && bend > 0))

@@ -23,7 +23,7 @@ for (const [name, exports] of Object.entries({
       [
         '--target=wasm32-unknown-unknown',
         '-O3',
-        ...(name === 'warp' || name === 'spatial' ? ['-msimd128'] : []),
+        ...(name === 'warp' || name === 'spatial' || name === 'refine' ? ['-msimd128'] : []),
         '-ffp-contract=off',
         '-ffreestanding',
         '-fno-builtin',
