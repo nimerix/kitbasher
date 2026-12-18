@@ -248,6 +248,34 @@ export function contiguousRemainder(geometry: BufferGeometry, faces: number[], s
   return largest;
 }
 
+function brushNormal(triangle: Triangle, normalMatrix: Matrix3, out: Vector3) {
+  // The same cross product gives both the area and the unit normal.
+  const ux = triangle.c.x - triangle.b.x,
+    uy = triangle.c.y - triangle.b.y,
+    uz = triangle.c.z - triangle.b.z;
+  const vx = triangle.a.x - triangle.b.x,
+    vy = triangle.a.y - triangle.b.y,
+    vz = triangle.a.z - triangle.b.z;
+  const nx = uy * vz - uz * vy,
+    ny = uz * vx - ux * vz,
+    nz = ux * vy - uy * vx;
+  const twiceArea = Math.sqrt(nx * nx + ny * ny + nz * nz);
+  if (twiceArea < 2e-14) return false;
+  // Preserve the rounding of Triangle.getNormal followed by applying
+  // the normal matrix, including at brush and seed-plane thresholds.
+  const inverseArea = 1 / twiceArea,
+    x = nx * inverseArea,
+    y = ny * inverseArea,
+    z = nz * inverseArea,
+    e = normalMatrix.elements;
+  const tx = e[0] * x + e[3] * y + e[6] * z,
+    ty = e[1] * x + e[4] * y + e[7] * z,
+    tz = e[2] * x + e[5] * y + e[8] * z;
+  const scale = 1 / (Math.sqrt(tx * tx + ty * ty + tz * tz) || 1);
+  out.set(tx * scale, ty * scale, tz * scale);
+  return true;
+}
+
 /** A connected world-size brush, optionally clipped to the patch's fixed seed plane. */
 export function facesUnderBrush(
   part: Part,
@@ -276,39 +304,15 @@ export function facesUnderBrush(
   const localSphere = new Sphere(vec(hit.point), radius / Math.min(...part.scale.map(Math.abs)));
   const closest = new Vector3(),
     side = new Vector3(),
+    candidateNormal = new Vector3(),
     world = new Triangle();
   const outsidePlane = (point: Vector3) =>
     Math.abs(side.subVectors(point, planePoint).dot(planeNormal)) > plane!.distance + 1e-8;
   const graph = faceAdjacency(part.geometry),
     stroke = graph.begin();
   const test = (triangle: Triangle, face: number) => {
-    // The same cross product gives both the area and the unit normal.
-    const ux = triangle.c.x - triangle.b.x,
-      uy = triangle.c.y - triangle.b.y,
-      uz = triangle.c.z - triangle.b.z;
-    const vx = triangle.a.x - triangle.b.x,
-      vy = triangle.a.y - triangle.b.y,
-      vz = triangle.a.z - triangle.b.z;
-    const nx = uy * vz - uz * vy,
-      ny = uz * vx - ux * vz,
-      nz = ux * vy - uy * vx;
-    const twiceArea = Math.sqrt(nx * nx + ny * ny + nz * nz);
-    if (twiceArea < 2e-14) return false;
-    // Preserve the rounding of Triangle.getNormal followed by applying
-    // the normal matrix, including at brush and seed-plane thresholds.
-    const inverseArea = 1 / twiceArea,
-      x = nx * inverseArea,
-      y = ny * inverseArea,
-      z = nz * inverseArea,
-      e = normalMatrix.elements;
-    const tx = e[0] * x + e[3] * y + e[6] * z,
-      ty = e[1] * x + e[4] * y + e[7] * z,
-      tz = e[2] * x + e[5] * y + e[8] * z;
-    const scale = 1 / (Math.sqrt(tx * tx + ty * ty + tz * tz) || 1);
-    const wx = tx * scale,
-      wy = ty * scale,
-      wz = tz * scale;
-    if (wx * normal.x + wy * normal.y + wz * normal.z < 0.2) return false;
+    if (!brushNormal(triangle, normalMatrix, candidateNormal) || candidateNormal.dot(normal) < 0.2)
+      return false;
     world.a.copy(triangle.a).applyMatrix4(matrix);
     // Any vertex inside proves intersection. A constrained brush still
     // needs all three vertices to stay within the seed plane's tolerance.
@@ -320,7 +324,7 @@ export function facesUnderBrush(
     world.c.copy(triangle.c).applyMatrix4(matrix);
     if (
       plane?.enabled &&
-      (wx * planeNormal.x + wy * planeNormal.y + wz * planeNormal.z < cosine - 1e-10 ||
+      (candidateNormal.dot(planeNormal) < cosine - 1e-10 ||
         outsidePlane(world.a) ||
         outsidePlane(world.b) ||
         outsidePlane(world.c))
