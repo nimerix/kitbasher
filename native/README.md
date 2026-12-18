@@ -29,7 +29,7 @@ after editing any of the following sources.
 
 - `packing.c` finds identical positions and checks flat normals for scene saves.
 - `proximity.c` sweeps distances through a preview grid.
-- `refine.c` computes curvature and gathers weighted neighborhoods.
+- `refine.c` computes curvature, gathers weighted neighborhoods and sharpens bends.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
 

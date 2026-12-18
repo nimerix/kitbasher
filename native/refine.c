@@ -82,3 +82,75 @@ u32 gather(u32 v, double radius, u32 capacity, const u32 *start,
     }
     return count;
 }
+
+// Sharpen's connected search. Record a neighbour on first sight even if it
+// falls outside the sphere. Count a wall in the average but never cross it.
+static inline double min(double a, double b) {
+    return __builtin_wasm_min_f64(a, b);
+}
+static inline double max(double a, double b) {
+    return __builtin_wasm_max_f64(a, b);
+}
+static inline double clamp01(double a) {
+    return a > 0 ? min(1, a) : 0;
+}
+
+double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
+               const double *restrict p, const double *restrict normal, const u32 *restrict start,
+               const u32 *restrict neighbours, u32 *restrict queue, u32 *restrict stamp) {
+    const u32 k = 3 * i, mark = i + 1;
+    const double x = p[k], y = p[k + 1], z = p[k + 2];
+    const double nx = normal[k], ny = normal[k + 1], nz = normal[k + 2];
+    double nearest = 1, bend = 0, step = 0, corner = 0, total = 0;
+    double sx = 0, sy = 0, sz = 0, spread = 0;
+    queue[0] = i;
+    stamp[i] = mark;
+    u32 head = 0, tail = 1;
+    for (u32 r = 0; r < rings && head < tail; r++) {
+        const u32 end = tail;
+        while (head < end) {
+            const u32 u = queue[head++];
+            for (u32 t = start[u]; t < start[u + 1]; t++) {
+                const u32 v = neighbours[t], j = 3 * v;
+                if (stamp[v] == mark)
+                    continue;
+                stamp[v] = mark;
+                const double dx = p[j] - x, dy = p[j + 1] - y, dz = p[j + 2] - z;
+                const double d2 = dx * dx + dy * dy + dz * dz;
+                if (d2 >= radius2)
+                    continue;
+                const double mx = normal[j], my = normal[j + 1], mz = normal[j + 2];
+                const double dot = min(1, nx * mx + ny * my + nz * mz);
+                if (!r)
+                    nearest = min(nearest, dot);
+                const double w = 1 - d2 / radius2;
+                total += w;
+                if (dot <= 0.15)
+                    continue;
+                queue[tail++] = v;
+                const double here = -(nx * dx + ny * dy + nz * dz),
+                             there = mx * dx + my * dy + mz * dz;
+                bend += w * (1 - dot);
+                // dot is capped at one, so this ratio is already at most one.
+                step += w * max(0, (dot - 0.65) / 0.35) * (here - there) / 2;
+                if (dot >= 0.965 || here * there <= 0)
+                    continue;
+                const double turn = w * min(min(1, (0.965 - dot) / 0.1), (dot - 0.15) / 0.25);
+                corner += turn * __builtin_copysign(1.0, here) *
+                          min(__builtin_fabs(here), __builtin_fabs(there) / dot);
+                sx += turn * (mx - dot * nx);
+                sy += turn * (my - dot * ny);
+                sz += turn * (mz - dot * nz);
+                spread += turn * __builtin_sqrt(1 - dot * dot);
+            }
+        }
+    }
+    if (!(total > 0 && bend > 0))
+        return 0;
+    const double balance =
+        spread ? clamp01(1 - (sx * sx + sy * sy + sz * sz) / (spread * spread)) : 0;
+    const double variation = bend / total;
+    const double shallow = min(min(1, variation / 0.01), 0.045 / variation);
+    const double height = (2.6 * balance * corner + 3.5 * shallow * step) / total;
+    return strength * clamp01((nearest - 0.55) / 0.35) * max(-limit, min(limit, height));
+}

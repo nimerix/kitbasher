@@ -1,9 +1,12 @@
 import { SphereGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { cleanSurface, cleanDefaults } from '../../src/core/refine-clean';
 import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature';
 import { smoothTargets } from '../../src/core/refine-smooth';
+import * as kernels from '../../src/core/refine-kernel';
 import { curvatureKernel, smoothingKernel } from '../../src/core/refine-kernel';
 import { modelOf } from '../helpers/refine';
+import { rivetedPlate } from '../helpers/soft-edges';
 
 describe('Refine curvature kernel', () => {
   it('matches the portable search byte for byte, including high-valence poles', () => {
@@ -82,5 +85,41 @@ describe('Refine smoothing kernel', () => {
   it('leaves small and oversized searches to the portable path', () => {
     expect(smoothingKernel(200, 1200, 1)).toBeNull();
     expect(smoothingKernel(4096, 12_000_000, 1)).toBeNull();
+  });
+});
+
+describe('Clean sharpen kernel', () => {
+  it('keeps vertices, diagonal flips and held faces identical for shallow steps and high-valence poles', () => {
+    for (const geometry of [
+      rivetedPlate({ step: 0.083 }).geometry,
+      new SphereGeometry(2.5, 128, 64),
+    ]) {
+      const { mesh, topology, noise, step } = modelOf(geometry);
+      expect(mesh.weldedCount).toBeGreaterThan(4096);
+      const run = () =>
+        cleanSurface(mesh, topology, noise, step, {
+          ...cleanDefaults,
+          triangles: null,
+          sharpen: 1,
+          size: 12 * step,
+        });
+      const prepare = vi.spyOn(kernels, 'sharpenKernel');
+      try {
+        const actual = run();
+        expect(prepare).toHaveReturnedWith(expect.any(Function));
+        vi.stubGlobal('WebAssembly', undefined);
+        const expected = run();
+        expect(prepare).toHaveLastReturnedWith(null);
+        for (const key of ['moved', 'position', 'triangles', 'corners'] as const) {
+          expect(Buffer.from(actual[key].buffer).equals(Buffer.from(expected[key].buffer))).toBe(
+            true,
+          );
+        }
+        expect(actual.held).toBe(expected.held);
+      } finally {
+        prepare.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    }
   });
 });

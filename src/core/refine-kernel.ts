@@ -5,6 +5,42 @@ import binary from './refine-wasm';
 
 const createKernel = kernelFactory(binary);
 
+function copyArrays(buffer: ArrayBuffer, offset: number, arrays: ArrayBufferView[]) {
+  const addresses = arrays.map((array) => {
+    const address = offset;
+    new Uint8Array(buffer, offset, array.byteLength).set(
+      new Uint8Array(array.buffer, array.byteOffset, array.byteLength),
+    );
+    offset += array.byteLength;
+    return address;
+  });
+  addresses.push(offset);
+  return addresses;
+}
+
+/** The normal and position snapshots stay fixed until every sharpen displacement is known. */
+export function sharpenKernel(
+  position: Float64Array,
+  normal: Float64Array,
+  start: Uint32Array,
+  neighbours: Uint32Array,
+  radius2: number,
+  rings: number,
+  strength: number,
+  limit: number,
+) {
+  const count = start.length - 1;
+  if (count < 4096) return null;
+  const arrays = [position, normal, start, neighbours];
+  const kernel = createKernel(arrays.reduce((bytes, a) => bytes + a.byteLength, count * 8));
+  if (!kernel) return null;
+  const [p, n, offsets, links, queue] = copyArrays(kernel.buffer, page, arrays);
+  const stamps = queue + count * 4;
+  const sharpen = kernel.exports.sharpen as (...params: number[]) => number;
+  return (v: number) =>
+    sharpen(v, radius2, rings, strength, limit, p, n, offsets, links, queue, stamps);
+}
+
 /** Use the compiled inner loop only for meshes large enough to amortize copying. */
 export function curvatureKernel(
   mesh: RefineMesh,
@@ -28,20 +64,13 @@ export function curvatureKernel(
   const { buffer } = kernel;
   const ring = kernel.exports.ring as (...params: number[]) => void;
   const out = new Float64Array(buffer, page, 7);
-  let offset = page + out.byteLength;
-  const copy = (array: ArrayBufferView) => {
-    const address = offset;
-    new Uint8Array(buffer, offset, array.byteLength).set(
-      new Uint8Array(array.buffer, array.byteOffset, array.byteLength),
-    );
-    offset += array.byteLength;
-    return address;
-  };
   for (let i = 0; i < count; i++) if (neighbourStart[i] !== neighbourStart[i + 1]) normals.of(i);
-  const points = copy(position),
-    directions = copy(n),
-    starts = copy(neighbourStart),
-    links = copy(neighbours);
+  const [points, directions, starts, links, offset] = copyArrays(buffer, page + out.byteLength, [
+    position,
+    n,
+    neighbourStart,
+    neighbours,
+  ]);
   // Each vertex can be enqueued at most once per ring. The stamp array
   // starts at zero. Give repeated visits to the same vertex independent marks.
   let mark = 0;

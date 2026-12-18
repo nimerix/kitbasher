@@ -8,6 +8,7 @@ import {
   cloneRefineMesh,
   moveVertex,
 } from './refine-mesh';
+import { sharpenKernel } from './refine-kernel';
 import { foldedFanTest, repairScanFolds } from './refine-folds';
 import { exclusionWeights } from './refine-exclude';
 import { squareCorners } from './refine-square';
@@ -897,11 +898,25 @@ function sharpenBends(
   const radius2 = radius * radius;
   const limit = Math.min(step, radius / 4);
   const offset = new Float64Array(count);
-  const stamp = new Int32Array(count).fill(-1);
-  const queue = new Uint32Array(count);
+  const sharpen = sharpenKernel(
+    p,
+    normal,
+    neighbourStart,
+    neighbours,
+    radius2,
+    sharpenRings,
+    strength,
+    limit,
+  );
+  const stamp = new Int32Array(sharpen ? 0 : count).fill(-1);
+  const queue = new Uint32Array(sharpen ? 0 : count);
   for (let i = 0; i < count; i++) {
     if ((i & 8191) === 0) progress(i / count);
     if (!weight[i]) continue;
+    if (sharpen) {
+      offset[i] = sharpen(i);
+      continue;
+    }
     const k = i * 3;
     const nx = normal[k],
       ny = normal[k + 1],

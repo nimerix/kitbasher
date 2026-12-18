@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
   packing: ['search', 'matches'],
   proximity: ['sweep'],
-  refine: ['ring', 'gather'],
+  refine: ['ring', 'gather', 'sharpen'],
   spatial: ['build'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin'],
 })) {
