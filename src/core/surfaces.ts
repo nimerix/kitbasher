@@ -14,6 +14,28 @@ export function readFace(geometry: BufferGeometry, face: number, triangle = new 
   return triangle;
 }
 
+/** Preserve the first occurrence and summation order for both patch solvers.
+ * Avoid a hash entry per face in broad strokes and a full-mesh allocation for tiny ones. */
+export function patchFaceOrder(geometry: BufferGeometry, faces: number[], message: string) {
+  const limit = triangleCount(geometry);
+  const order = new Uint32Array(Math.min(faces.length, Math.ceil(limit)));
+  const dense = limit <= faces.length * 8 ? new Uint8Array(Math.ceil(limit)) : undefined;
+  const sparse = dense ? undefined : new Set<number>();
+  let n = 0;
+  for (const face of faces) {
+    if (!Number.isInteger(face) || face < 0 || face >= limit) throw new Error(message);
+    if (dense) {
+      if (dense[face]) continue;
+      dense[face] = 1;
+    } else {
+      if (sparse!.has(face)) continue;
+      sparse!.add(face);
+    }
+    order[n++] = face;
+  }
+  return order.subarray(0, n);
+}
+
 // A broad stroke can still cover a whole scan, even when a BVH is available.
 export const maxPaintTriangles = 10_000_000;
 

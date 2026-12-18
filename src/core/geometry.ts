@@ -248,37 +248,79 @@ export function deserializeGeometry(
   return geometry;
 }
 
+type RegistrationOptions = { weights?: number[]; centers?: [Vector3, Vector3] };
+
+function centroid(points: Vector3[], total: number, weights?: number[]) {
+  const sum = new Vector3();
+  for (let i = 0; i < points.length; i++) sum.addScaledVector(points[i], weights?.[i] ?? 1);
+  return sum.multiplyScalar(1 / total);
+}
+
+function crossCovariance(
+  source: Vector3[],
+  target: Vector3[],
+  aCenter: Vector3,
+  bCenter: Vector3,
+  weights?: number[],
+) {
+  // Accumulate the weighted outer products in input order. A surface fit
+  // solves this repeatedly with thousands of points at every iteration.
+  let xx = 0,
+    xy = 0,
+    xz = 0,
+    yx = 0,
+    yy = 0,
+    yz = 0,
+    zx = 0,
+    zy = 0,
+    zz = 0;
+  for (let i = 0; i < source.length; i++) {
+    const a = source[i],
+      b = target[i],
+      weight = weights?.[i] ?? 1;
+    const ax = weight * (a.x - aCenter.x),
+      ay = weight * (a.y - aCenter.y),
+      az = weight * (a.z - aCenter.z);
+    const bx = b.x - bCenter.x,
+      by = b.y - bCenter.y,
+      bz = b.z - bCenter.z;
+    xx += ax * bx;
+    xy += ax * by;
+    xz += ax * bz;
+    yx += ay * bx;
+    yy += ay * by;
+    yz += ay * bz;
+    zx += az * bx;
+    zy += az * by;
+    zz += az * bz;
+  }
+  return new Matrix([
+    [xx, xy, xz],
+    [yx, yy, yz],
+    [zx, zy, zz],
+  ]);
+}
+
 /** Least-squares rigid registration (Kabsch); reflects neither shape nor scale. */
-export function rigidAlignment(
+export function rigidMatrix(
   source: Vector3[],
   target: Vector3[],
   stabilize = false,
-  options: { weights?: number[]; centers?: [Vector3, Vector3] } = {},
+  options: RegistrationOptions = {},
 ) {
   if (source.length !== target.length || source.length < (stabilize ? 1 : 3))
     throw new Error('Pick at least three matching point pairs.');
-  const weights = options.weights ?? source.map(() => 1);
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const weights = options.weights;
+  const total = weights?.reduce((sum, weight) => sum + weight, 0) ?? source.length;
   if (
-    weights.length !== source.length ||
-    !weights.every((w) => Number.isFinite(w) && w >= 0) ||
+    (weights &&
+      (weights.length !== source.length || !weights.every((w) => Number.isFinite(w) && w >= 0))) ||
     !(total > 0)
   )
     throw new Error('Alignment weights must be finite, nonnegative, and have a positive sum.');
-  const centroid = (points: Vector3[]) =>
-    points
-      .reduce((sum, p, i) => sum.addScaledVector(p, weights[i]), new Vector3())
-      .multiplyScalar(1 / total);
-  const aCenter = options.centers?.[0] ?? centroid(source),
-    bCenter = options.centers?.[1] ?? centroid(target);
-  const a = source.map((p) => p.clone().sub(aCenter)),
-    b = target.map((p) => p.clone().sub(bCenter));
-  const h = new Matrix(3, 3);
-  for (let i = 0; i < a.length; i++)
-    for (let r = 0; r < 3; r++)
-      for (let c = 0; c < 3; c++) {
-        h.set(r, c, h.get(r, c) + weights[i] * a[i].getComponent(r) * b[i].getComponent(c));
-      }
+  const aCenter = options.centers?.[0] ?? centroid(source, total, weights);
+  const bCenter = options.centers?.[1] ?? centroid(target, total, weights);
+  const h = crossCovariance(source, target, aCenter, bCenter, weights);
   // A tiny preference for the current orientation resolves free twist for one,
   // two, or collinear anchors without introducing arbitrary SVD rotations.
   if (stabilize) {
@@ -316,12 +358,24 @@ export function rigidAlignment(
   }
   const matrix = asMatrix4(rotation);
   matrix.setPosition(bCenter.clone().sub(aCenter.clone().applyMatrix4(matrix)));
-  const rms = Math.sqrt(
-    source.reduce(
-      (sum, p, i) => sum + weights[i] * p.clone().applyMatrix4(matrix).distanceToSquared(target[i]),
-      0,
-    ) / total,
-  );
+  return matrix;
+}
+
+export function rigidAlignment(
+  source: Vector3[],
+  target: Vector3[],
+  stabilize = false,
+  options: RegistrationOptions = {},
+) {
+  const matrix = rigidMatrix(source, target, stabilize, options);
+  const { weights } = options;
+  const total = weights?.reduce((sum, weight) => sum + weight, 0) ?? source.length;
+  const moved = new Vector3();
+  let squared = 0;
+  for (let i = 0; i < source.length; i++)
+    squared +=
+      (weights?.[i] ?? 1) * moved.copy(source[i]).applyMatrix4(matrix).distanceToSquared(target[i]);
+  const rms = Math.sqrt(squared / total);
   return { matrix, rms };
 }
 
