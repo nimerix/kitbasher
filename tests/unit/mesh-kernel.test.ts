@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   BoxGeometry,
+  CylinderGeometry,
   IcosahedronGeometry,
   PlaneGeometry,
   SphereGeometry,
@@ -67,6 +68,19 @@ describe('triangle reduction', () => {
 });
 
 describe('bounded remeshing binding', () => {
+  it('keeps the sample order on narrow triangles in either direction', async () => {
+    await Promise.all([original.ready, bounded.ready]);
+    const rod = new CylinderGeometry(1, 1, 100, 32).rotateX(0.2).rotateZ(0.7);
+    const positions = rod.attributes.position.array as Float32Array;
+    const indices = new Uint32Array(rod.index!.array);
+    for (const order of [indices, indices.slice().reverse()]) {
+      const result = bounded.remesh(order, positions, 3, 256);
+      const expected = original.remesh(order, positions, 3, 256);
+      expect(result.length).toBeGreaterThan(0);
+      expect(bytes(result).equals(bytes(expected))).toBe(true);
+    }
+  });
+
   it.each([24, 64, 128])('preserves exact output at resolution %s', async (resolution) => {
     await Promise.all([original.ready, bounded.ready]);
     for (const geometry of [new BoxGeometry(10, 8, 6), new SphereGeometry(10, 32, 24)]) {

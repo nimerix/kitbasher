@@ -13,6 +13,12 @@ both filled and empty corners. It retains the original sample and output
 order. Coordinate bytes fit because each row has at most 254 samples
 between two empty boundary cells.
 
+On long triangles with an edge at most 1/48 of the longest side, the
+default sampler groups runs of points in the same voxel or octant. Rounded
+coordinates are monotone along that edge. Binary search finds each boundary
+using the same single-precision coordinates as the general sampler. Centroid
+updates still visit every sample in the original order.
+
 The first sampling pass checks the 2,097,152 occupied voxel limit before
 allocating up to 120 MiB for the second pass. At resolution 256 the byte grid
 takes 16 MiB, both sets of row masks take 4 MiB and the row map and queue

@@ -278,6 +278,119 @@ struct RowMask
 	unsigned int bits[8];
 };
 
+// Sample long, narrow triangles. Each rounded coordinate is monotone
+// along the short edge. Find the end of a run by comparing the raw
+// coordinates, since clamping before comparison could hide a crossing.
+// The occupancy pass groups whole voxels, the second pass groups octants.
+template <bool Accumulate>
+static void voxelizeThin(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, int resolution, float scale, int samples, float sr, float weight, bool along_u, float sx, float sy, float sz, float ex, float ey, float ez, float fx, float fy, float fz)
+{
+	struct Run
+	{
+		unsigned int cell;
+		int end;
+	};
+	struct Point
+	{
+		int x, y, z;
+	};
+	// t is the fixed long-axis coordinate, k advances along the short axis.
+	auto run = [&](int t, int k) -> Run
+	{
+		auto point = [&](int sample) -> Point
+		{
+			float su = float(along_u ? sample : t) * sr;
+			float sv = float(along_u ? t : sample) * sr;
+			float px = (sx + su * ex) + sv * fx;
+			float py = (sy + su * ey) + sv * fy;
+			float pz = (sz + su * ez) + sv * fz;
+			return Point{int(px * (scale * 2)), int(py * (scale * 2)), int(pz * (scale * 2))};
+		};
+		Point p = point(k);
+		auto same = [p](Point q)
+		{
+			return (((q.x ^ p.x) | (q.y ^ p.y) | (q.z ^ p.z)) >> (Accumulate ? 0 : 1)) == 0;
+		};
+		int end = samples - t;
+		if (same(point(end)))
+			end++;
+		else
+		{
+			while (end - k > 1)
+			{
+				int mid = (end + k) / 2;
+				if (same(point(mid)))
+					k = mid;
+				else
+					end = mid;
+			}
+		}
+
+		int cutoff = resolution - 3;
+		int x = p.x >> 1, y = p.y >> 1, z = p.z >> 1;
+		x = unsigned(x) < unsigned(cutoff) ? x : cutoff;
+		y = unsigned(y) < unsigned(cutoff) ? y : cutoff;
+		z = unsigned(z) < unsigned(cutoff) ? z : cutoff;
+		unsigned int row = y + 1 + resolution * (z + 1);
+		if (!Accumulate)
+		{
+			mask[row].bits[(x + 1) >> 5] |= 1u << ((x + 1) & 31);
+			return Run{0, end};
+		}
+		unsigned int index = row * resolution + x + 1;
+		assert(grid[index] != 0 && grid[index] != 0xff);
+		unsigned int cell = rowmap[row] + (grid[index] - 1);
+		voxels[cell].octants |= 1 << ((p.x & 1) | ((p.y & 1) << 1) | ((p.z & 1) << 2));
+		return Run{cell, end};
+	};
+
+	// Only the first pass can change iteration order. The centroid needs
+	// every multiply and add, in the original u-major order.
+	if (!Accumulate)
+	{
+		for (int t = 0; t <= samples; ++t)
+			for (int k = 0; k <= samples - t;)
+				k = run(t, k).end;
+		return;
+	}
+
+	// At most two samples per grid cell, plus the far endpoint. With
+	// a short u edge each column keeps its run across successive rows.
+	assert(samples <= 2 * 256);
+	Run columns[2 * 256 + 1];
+	if (along_u)
+		for (int v = 0; v <= samples; ++v)
+			columns[v] = run(v, 0);
+	for (int u = 0; u <= samples; ++u)
+	{
+		float su = float(u) * sr;
+		float rx = sx + su * ex, ry = sy + su * ey, rz = sz + su * ez;
+		if (along_u)
+		{
+			for (int v = 0; v <= samples - u; ++v)
+			{
+				if (u == columns[v].end)
+					columns[v] = run(v, u);
+				float sv = float(v) * sr;
+				voxelAccumulate(voxels[columns[v].cell], rx + sv * fx, ry + sv * fy, rz + sv * fz, weight);
+			}
+		}
+		else
+		{
+			for (int v = 0; v <= samples - u;)
+			{
+				Run r = run(u, v);
+				Voxel& vox = voxels[r.cell];
+				for (; v < r.end; ++v)
+				{
+					float sv = float(v) * sr;
+					voxelAccumulate(vox, rx + sv * fx, ry + sv * fy, rz + sv * fz, weight);
+				}
+			}
+		}
+	}
+}
+
 template <bool Accumulate>
 static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, float scale, const float offset[3], unsigned int options)
 {
@@ -330,6 +443,14 @@ static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned in
 		// this division is on a critical path, and for dense input meshes the branch is almost never taken so it's worth skipping it
 		if (samples > 1)
 			sr = 1.f / float(samples);
+
+		// Run lookup pays off on long strips at roughly 48:1 or narrower.
+		// Leave the solve and debug passes on the general sampler.
+		if (samples >= 32 && options == 0 && (el2 < fl2 ? el2 : fl2) <= max_edge * max_edge / (48.f * 48.f))
+		{
+			voxelizeThin<Accumulate>(mask, grid, rowmap, voxels, resolution, scale, samples, sr, weight, el2 < fl2, sx, sy, sz, ex, ey, ez, fx, fy, fz);
+			continue;
+		}
 
 		for (int u = 0; u <= samples; ++u)
 		{
