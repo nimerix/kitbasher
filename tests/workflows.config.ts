@@ -6,6 +6,8 @@ const server = lighting.webServer;
 export default defineConfig({
   ...lighting,
   name: 'workflows',
+  // A trace copies the full parts panel after every shortcut on large assemblies.
+  use: { ...lighting.use, trace: 'off' },
   testMatch: 'workflows.bench.ts',
   outputDir: '../test-results-workflows',
   webServer:

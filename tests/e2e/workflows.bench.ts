@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { lightingScene } from './helpers/lighting';
-import type { Part, SceneDocument, Vec3 } from '../../src/core/types';
+import type { BinarySceneHeader, Part, SceneDocument, Vec3 } from '../../src/core/types';
 
 function report(samples: Record<string, number[]>) {
   const percentiles = Object.fromEntries(
@@ -1398,4 +1400,106 @@ test('opens and reconciles a saved scene with a simulated Drive response', async
   });
   console.log(JSON.stringify({ driveBytes: result.bytes, driveDigest: result.digest }));
   report(result.samples);
+});
+
+test('opens a saved assembly, selects all, duplicates and downloads a copy', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const count = 500;
+  const fixture = await scene.evaluateHandle(async ({ editor, commit, gl, part }, count) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const { sceneFileBlob }: typeof import('../../src/core/scene-file') = (window as any)
+      .__workflows;
+    const parts = Array.from({ length: count }, (_, i): Part => ({
+      id: 'p' + i,
+      name: 'Piece ' + i,
+      source: 'Box',
+      geometry: new BoxGeometry(2 + i / count, 2, 2, 3, 3, 3),
+      color: '#d98b52',
+      position: [(i % 25) * 4 - 48, 1, Math.floor(i / 25) * 4 - 38],
+      quaternion: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+      visible: true,
+      locked: false,
+    }));
+    const blob = await sceneFileBlob({ name: 'Plate', parts, joints: [] });
+    const file = new File([blob], 'Plate.kitbash');
+    const pixel = new Uint8Array(4);
+    return {
+      async open() {
+        const input = document.querySelector<HTMLInputElement>('input[accept=".kitbash"]')!;
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        // Confirm on the first frame with the dialog. Automation retries
+        // would add a variable delay between decoding and opening the scene.
+        const start = performance.now();
+        for (;;) {
+          await new Promise(requestAnimationFrame);
+          const button = document.querySelector<HTMLButtonElement>('[role=dialog] .button.primary');
+          if (button?.textContent?.trim() === 'Open scene' && !button.disabled) {
+            button.click();
+            return;
+          }
+          if (performance.now() - start > 10_000) throw Error('Missing Open scene confirmation');
+        }
+      },
+      async frame(expected: number, selected?: number) {
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const state = editor();
+        if (
+          state.scene.parts.length !== expected ||
+          !part(state.scene.parts[expected - 1].id) ||
+          document.querySelectorAll('.part-row[data-part-id]').length !== expected ||
+          (selected !== undefined &&
+            (state.selected.length !== selected ||
+              document.querySelectorAll('.part-row.selected').length !== selected)) ||
+          gl.getError() !== gl.NO_ERROR
+        )
+          throw Error('The edited plate did not reach the viewport and parts list');
+      },
+    };
+  }, count);
+  const save = page.locator('button[aria-label="Save scene"]');
+  const samples: Record<string, number[]> = {};
+  const digests = new Set<string>();
+  for (let run = 0; run <= 7; run++) {
+    const start = performance.now();
+    await fixture.evaluate((f) => f.open());
+    await fixture.evaluate((f, count) => f.frame(count), count);
+    await page.keyboard.press('ControlOrMeta+a');
+    await fixture.evaluate((f, count) => f.frame(count, count), count);
+    await page.keyboard.press('ControlOrMeta+d');
+    await fixture.evaluate((f, count) => f.frame(2 * count, count), count);
+    const saving = page.waitForEvent('download', { timeout: 10_000 });
+    await save.evaluate((button: HTMLButtonElement) => button.click());
+    const download = await saving;
+    const file = await download.path();
+    (samples[run ? 'assemblyEdit' : 'assemblyEditFirst'] ??= []).push(performance.now() - start);
+
+    const data = await readFile(file);
+    await download.delete();
+    const startOfBody = 24 + Number(data.readBigUInt64LE(16));
+    const header: BinarySceneHeader = JSON.parse(data.toString('utf8', 24, startOfBody));
+    expect(header.version).toBe(3);
+    expect(header.bodyLength).toBe(data.length - startOfBody);
+    expect(header.geometries).toHaveLength(count);
+    expect(new Set(header.parts.map((p) => p.id)).size).toBe(2 * count);
+    expect(header.parts.map((p) => p.geometry)).toEqual(
+      Array.from({ length: 2 * count }, (_, i) => i % count),
+    );
+    // Only the duplicate IDs are generated afresh on each run.
+    for (let i = count; i < header.parts.length; i++) header.parts[i].id = 'copy-' + i;
+    digests.add(
+      createHash('sha256')
+        .update(JSON.stringify(header))
+        .update(data.subarray(startOfBody))
+        .digest('hex'),
+    );
+  }
+  expect(digests.size).toBe(1);
+  console.log(JSON.stringify({ assemblyDigest: [...digests][0] }));
+  report(samples);
 });
