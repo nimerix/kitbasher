@@ -44,6 +44,41 @@ const curve: SnapGuide = {
 const area: SnapGuide = { id: 'paint', kind: 'area', faces: [0] };
 
 describe('model snap geometry', () => {
+  const corner: Vec3 = [1, 1, 0];
+  const targets: (SnapGuide | null)[] = [
+    point('corner', corner),
+    {
+      id: 'edge',
+      kind: 'line',
+      points: [
+        [1, 1, -1],
+        [1, 1, 1],
+      ],
+    },
+    { id: 'bend', kind: 'curve', points: [[0, 0, -1], corner, [0, 0, 1]] },
+    { id: 'patch', kind: 'area', faces: [0, 1, 4, 5] },
+    null,
+  ];
+  it.each(targets)('catches a short pass grazing %j between two out-of-range samples', (guide) => {
+    const target = part('target', guide ? [guide] : []);
+    const source = part('source', [point('tip', [0, 0, 0])]);
+    // A 0.72 mm drag across a box corner. The samples are 1.016 mm away, the middle 0.95 mm.
+    const sample = (along: number, gap: number): Part => ({
+      ...source,
+      position: [1 + (gap + along) / Math.SQRT2, 1 + (gap - along) / Math.SQRT2, 0],
+    });
+    const pass = (gap: number, continuous: boolean) =>
+      nearestSnap(sample(0.36, gap), [target], 1, !guide, undefined, {
+        from: sample(-0.36, gap),
+        continuous,
+      });
+    expect(pass(0.95, false)).toBeNull();
+    expect(pass(1.01, true)).toBeNull();
+    const hit = pass(0.95, true);
+    expect(hit?.guide).toBe(guide);
+    expect(hit?.point.distanceTo(vec(corner))).toBeLessThan(1e-8);
+  });
+
   it('chooses the closest pair of points in world millimeters and skips hidden or excluded parts', () => {
     const source = part('source', [point('far', [0, -1, 0]), point('tip', [1, 0, 0])]);
     source.scale = [-2, 1, 1];
