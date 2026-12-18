@@ -18,7 +18,7 @@ import {
   matchesFlatNormals,
   positionTable,
 } from '../../src/core/packing-kernel';
-import { indicesInRange } from '../../src/core/topology-kernel';
+import { indexedNormals, indicesInRange } from '../../src/core/topology-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
   appendGeometry,
@@ -441,6 +441,32 @@ describe('packed meshes', () => {
       expect(await check()).toBeNull();
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+
+  it('computes exact indexed normals across tiles and samples with late contributions', () => {
+    for (const ArrayType of [Uint16Array, Uint32Array]) {
+      const count = ArrayType === Uint16Array ? 48501 : 70501;
+      const points = new Float32Array(count * 3 + 2).subarray(2);
+      for (let i = 0; i < points.length; i++) points[i] = i % 31 ? Math.sin(i) : -0;
+      const ids = new ArrayType(10 * 3 * 16384 + 4).subarray(1);
+      for (let i = 0; i < ids.length; i++) ids[i] = 1 + ((i * 19) % (count - 1));
+      ids.set([0, 1, 2, 5, 5, 9, 12, 1, 12]);
+      ids.set([count - 1, 0, 4000], ids.length - 3);
+      for (const length of [3, 9216, points.length]) {
+        const actual = new Float32Array(length);
+        expect(indexedNormals(points, ids, actual)).toBe(true);
+        vi.stubGlobal('WebAssembly', undefined);
+        try {
+          expect(same(actual, computedNormals(points, ids, length))).toBe(true);
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      }
+      const unchanged = new Float32Array(3).fill(13);
+      ids[ids.length - 1] = count;
+      expect(indexedNormals(points, ids, unchanged)).toBe(false);
+      expect(Array.from(unchanged)).toEqual([13, 13, 13]);
     }
   });
 

@@ -80,3 +80,67 @@ u32 fits(const void *p, u32 count, u32 limit, u32 width) {
     }
     return 1;
 }
+
+// Accumulate each triangle in index order, rounding once per addition.
+// A partial check still visits every triangle incident on a sampled vertex.
+typedef struct {
+    float x, y, z;
+} Vec;
+static inline u32 accumulate(const Vec *positions, u32 vertices, const u32 *index, u32 count,
+                             Vec *out, u32 limit, int sample) {
+    for (u32 i = 0; i < count; i += 3) {
+        if (sample) {
+            while (i + 12 <= count) {
+                v128_t low =
+                    wasm_u32x4_min(wasm_v128_load(index + i), wasm_v128_load(index + i + 4));
+                low = wasm_u32x4_min(low, wasm_v128_load(index + i + 8));
+                if (wasm_v128_any_true(wasm_u32x4_lt(low, wasm_i32x4_splat(limit))))
+                    break;
+                i += 12;
+            }
+            if (i == count)
+                break;
+        }
+        u32 a = index[i], b = index[i + 1], c = index[i + 2];
+        if (sample && a >= limit && b >= limit && c >= limit)
+            continue;
+        if (a >= vertices || b >= vertices || c >= vertices)
+            return 0;
+        Vec p = positions[a], q = positions[b], r = positions[c];
+        double ux = (double)p.x - q.x, uy = (double)p.y - q.y, uz = (double)p.z - q.z;
+        double vx = (double)r.x - q.x, vy = (double)r.y - q.y, vz = (double)r.z - q.z;
+        double x = vy * uz - vz * uy, y = vz * ux - vx * uz, z = vx * uy - vy * ux;
+        // Repeated indices receive the same sum just once.
+        if (!sample || a < limit) {
+            out[a].x += x;
+            out[a].y += y;
+            out[a].z += z;
+        }
+        if ((!sample || b < limit) && b != a) {
+            out[b].x += x;
+            out[b].y += y;
+            out[b].z += z;
+        }
+        if ((!sample || c < limit) && c != a && c != b) {
+            out[c].x += x;
+            out[c].y += y;
+            out[c].z += z;
+        }
+    }
+    return 1;
+}
+
+u32 normals(const Vec *positions, u32 vertices, const u32 *index, u32 count, Vec *out, u32 limit,
+            u32 last) {
+    u32 ok = limit == vertices ? accumulate(positions, vertices, index, count, out, limit, 0)
+                               : accumulate(positions, vertices, index, count, out, limit, 1);
+    if (ok && last) {
+        for (u32 i = 0; i < limit; i++) {
+            double x = out[i].x, y = out[i].y, z = out[i].z;
+            double length = __builtin_sqrt(x * x + y * y + z * z);
+            double scale = length > 0 ? 1.0 / length : 1.0;
+            out[i] = (Vec){x * scale, y * scale, z * scale};
+        }
+    }
+    return ok;
+}

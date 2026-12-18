@@ -36,7 +36,9 @@ after editing any of the following sources.
   attributes use at most 25 MiB per block. On reopen, it expands shared
   positions and computes missing flat normals. Stored normals take precedence.
 - `topology.c` checks unsigned triangle indices in 256 KiB tiles and walks
-  corners in face order. It shares `position-table.h` with the scene encoder
+  corners in face order. It computes indexed normals with Float32 rounding
+  after each addition. Sampled normals still include triangles anywhere
+  in the index buffer. It shares `position-table.h` with the scene encoder
   so editing workers can omit the codec. Exact export, seam welding and Boolean operations use their
   own comparison rules. More than 2.5 million distinct positions or a quantized
   value outside the signed 32-bit range falls back to JavaScript.

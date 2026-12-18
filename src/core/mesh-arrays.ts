@@ -1,4 +1,5 @@
 import { Box3, BufferAttribute, Sphere, Vector3, type BufferGeometry } from 'three';
+import { indexedNormals } from './topology-kernel';
 
 /** True when reading the backing array gives exactly the public component values. */
 export function directAttribute(attribute: unknown): attribute is BufferAttribute {
@@ -111,6 +112,7 @@ export function computedNormals(
     flatNormals(positions.subarray(0, limit), normals);
     return normals;
   }
+  if (indexedNormals(positions, indices, normals)) return normals;
   for (let i = 0; i < indices.length; i += 3) {
     const a = indices[i] * 3,
       b = indices[i + 1] * 3,

@@ -84,3 +84,48 @@ export function weldPositions(
   }
   return { indices, vertices };
 }
+
+/** Accumulate normals from indexed triangles in file order. Stream the
+ * indices and keep all partial sums private until the last tile succeeds. */
+export function indexedNormals(
+  positions: Float32Array,
+  indices: ArrayLike<number>,
+  normals: Float32Array,
+) {
+  const count = indices.length;
+  if (
+    count < 400_000 ||
+    !(indices instanceof Uint32Array || indices instanceof Uint16Array) ||
+    count % 3 ||
+    positions.length % 3 ||
+    positions.length / 3 > count ||
+    normals.length % 3 ||
+    normals.length > positions.length
+  )
+    return false;
+
+  const tileSize = 3 * 16384;
+  const job = kernel(positions.byteLength + normals.byteLength + 4 * tileSize);
+  if (!job) return false;
+  const points = new Float32Array(job.buffer, page, positions.length);
+  const sums = new Float32Array(job.buffer, page + positions.byteLength, normals.length);
+  const ids = new Uint32Array(job.buffer, sums.byteOffset + sums.byteLength, tileSize);
+  points.set(positions);
+  const run = job.exports.normals as (...args: number[]) => number;
+  for (let i = 0; i < count; i += tileSize) {
+    const block = indices.subarray(i, i + tileSize);
+    ids.set(block);
+    const ok = run(
+      page,
+      positions.length / 3,
+      ids.byteOffset,
+      block.length,
+      sums.byteOffset,
+      normals.length / 3,
+      i + tileSize >= count ? 1 : 0,
+    );
+    if (!ok) return false;
+  }
+  normals.set(sums);
+  return true;
+}
