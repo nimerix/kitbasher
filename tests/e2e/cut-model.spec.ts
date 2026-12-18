@@ -82,6 +82,14 @@ test('cuts an imported STL, edits two keys, reviews the fit and saves undoable p
   await button(page, 'Back').click();
   await expect(cut(page).getByLabel('Key depth')).toHaveValue('2');
   await button(page, 'Preview cut').click();
+  await expect(button(page, 'Apply cut')).toBeVisible();
+  // Editing after a successful review must invalidate the previous pieces.
+  await button(page, 'Back').click();
+  await enter(page, 'Key depth', '40');
+  await button(page, 'Preview cut').click();
+  await expect(cut(page).getByRole('alert')).toContainText('break through');
+  await enter(page, 'Key depth', '2');
+  await button(page, 'Preview cut').click();
   await button(page, 'Apply cut').click();
   const selected = page.locator('.part-row.selected .part-select');
   await expect(selected).toHaveText(['Body · A', 'Body · B']);

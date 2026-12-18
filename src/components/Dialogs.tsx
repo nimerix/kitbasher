@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -48,9 +48,40 @@ import { sceneSubset } from '../core/scene-file';
 import { Modal } from './ui';
 import { MeshProcessingDialog } from './MeshProcessingDialog';
 
-const CutModelDialog = lazy(() =>
-  import('./CutModelDialog').then((module) => ({ default: module.CutModelDialog })),
-);
+// Keep the cutter out of startup and show it as soon as its module arrives.
+// Suspense held this loading modal for about 300 ms on first use.
+let loadedCutDialog: typeof import('./CutModelDialog').CutModelDialog | undefined;
+
+function CutModelDialog() {
+  const [Dialog, setDialog] = useState(() => loadedCutDialog);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (Dialog) return;
+    let active = true;
+    import('./CutModelDialog').then(
+      (module) => {
+        loadedCutDialog = module.CutModelDialog;
+        if (active) setDialog(() => module.CutModelDialog);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [Dialog]);
+  if (Dialog) return <Dialog />;
+  return (
+    <Modal title="Cut model" onClose={() => useEditor.getState().setModal(null)}>
+      {failed ? (
+        <p role="alert">Could not load the cut preview. Close this dialog and try again.</p>
+      ) : (
+        'Loading preview…'
+      )}
+    </Modal>
+  );
+}
 
 export type ExportFormat = 'glb' | '3mf' | 'stl' | 'kitbash' | 'blender';
 
@@ -961,18 +992,7 @@ export function Dialogs({ importFiles }: { importFiles: File[] }) {
   if (modal === 'export') return <ExportDialog />;
   if (modal === 'import') return <ImportDialog initialFiles={importFiles} />;
   if (modal === 'merge') return <MergeDialog />;
-  if (modal === 'cutModel')
-    return (
-      <Suspense
-        fallback={
-          <Modal title="Cut model" onClose={() => useEditor.getState().setModal(null)}>
-            Loading preview…
-          </Modal>
-        }
-      >
-        <CutModelDialog />
-      </Suspense>
-    );
+  if (modal === 'cutModel') return <CutModelDialog />;
   if (modal === 'mesh') return <MeshProcessingDialog />;
   if (modal === 'help') return <HelpDialog />;
   if (modal === 'new')

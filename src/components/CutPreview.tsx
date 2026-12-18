@@ -125,6 +125,7 @@ export function CutPreview({
   return (
     <div className="cut-preview" aria-label={pieces ? 'Cut pieces in 3D' : 'Cut plane in 3D'}>
       <Canvas
+        resize={{ debounce: 0 }}
         orthographic
         frameloop="demand"
         dpr={[1, 2]}
