@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, Matrix4, PlaneGeometry, Quaternion, SphereGeometry, Vector3 } from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
@@ -9,6 +9,7 @@ import {
 } from '../../src/core/warp-bind';
 import { createWarpOutput, deformPoint, evaluateWarp } from '../../src/core/warp-evaluate';
 import { buildWarpGrid } from '../../src/core/warp-grid';
+import { nearestWarpNodes } from '../../src/core/warp-kernel';
 import { buildWarpModel, type WarpModel } from '../../src/core/warp-model';
 import { buildWarpRegion, WarpRole } from '../../src/core/warp-region';
 import {
@@ -122,6 +123,24 @@ describe('bindPoint', () => {
 });
 
 describe('equidistant nodes', () => {
+  it('preserves the portable heap tie order and exact weights on a regular grid', async () => {
+    const region = buildWarpRegion(new BoxGeometry(20, 20, 20, 32, 32, 32), null);
+    const grid = await buildWarpGrid(region, 3);
+    const { adjacencyStart, adjacency, rest } = region;
+    expect(nearestWarpNodes(adjacencyStart, adjacency, grid.nodes, rest, K + 1)).not.toBeNull();
+    const actual = bindRegion(region, grid, rest);
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      const expected = bindRegion(region, grid, rest);
+      for (const key of ['node', 'weight', 'base', 'half'] as const)
+        expect(Buffer.from(actual[key].buffer).equals(Buffer.from(expected[key].buffer))).toBe(
+          true,
+        );
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   // A regular box puts some vertices exactly as far from all of their nearest nodes.
   async function box() {
     const region = buildWarpRegion(new BoxGeometry(20, 20, 20, 20, 20, 20), null);

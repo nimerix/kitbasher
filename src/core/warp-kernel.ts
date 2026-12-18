@@ -58,3 +58,82 @@ export function warpLinearSystem(
     : null;
   return { diagonal, inverseDiagonal, rowStart, columns, values, rhs, x, r, p, q, run };
 }
+
+/** Preserve the same order for equally distant nodes. Compute edge lengths
+ * once with Math.hypot so both paths queue the same double precision values.
+ * Larger frontiers or insufficient memory fall back to the growable JS heap. */
+export function nearestWarpNodes(
+  starts: Uint32Array,
+  neighbors: Uint32Array,
+  nodes: Uint32Array,
+  rest: Float32Array | Float64Array,
+  slots: number,
+) {
+  const n = starts.length - 1;
+  if (
+    neighbors.length < 20000 ||
+    starts[0] !== 0 ||
+    starts[n] !== neighbors.length ||
+    rest.length < 3 * n ||
+    !Number.isInteger(slots) ||
+    slots < 1 ||
+    slots > 255
+  )
+    return null;
+  for (const node of nodes) if (node >= n) return null;
+  const capacity = Math.min(750000, Math.max(65536, neighbors.length, nodes.length));
+  const bytes =
+    neighbors.length * 12 +
+    4 * (starts.length + nodes.length) +
+    n * (slots * 8 + 1) +
+    capacity * 16;
+  const kernel = createKernel(bytes);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  const heap = page;
+  let offset = heap + capacity * 16;
+  const length = new Float64Array(buffer, offset, neighbors.length);
+  offset += length.byteLength;
+  const copy = (array: Uint32Array) => {
+    const address = offset;
+    new Uint32Array(buffer, offset, array.length).set(array);
+    offset += array.byteLength;
+    return address;
+  };
+  const adjacencyStart = copy(starts),
+    adjacency = copy(neighbors),
+    sources = copy(nodes);
+  const foundNode = new Uint32Array(buffer, offset, n * slots);
+  offset += foundNode.byteLength;
+  const foundDist = new Float32Array(buffer, offset, n * slots);
+  offset += foundDist.byteLength;
+  const count = new Uint8Array(buffer, offset, n);
+  for (let v = 0; v < n; v++) {
+    if (starts[v + 1] < starts[v] || starts[v + 1] > neighbors.length) return null;
+    for (let e = starts[v]; e < starts[v + 1]; e++) {
+      const u = neighbors[e];
+      if (u >= n) return null;
+      length[e] = Math.hypot(
+        rest[u * 3] - rest[v * 3],
+        rest[u * 3 + 1] - rest[v * 3 + 1],
+        rest[u * 3 + 2] - rest[v * 3 + 2],
+      );
+    }
+  }
+  const run = kernel.exports.nearest as (...args: number[]) => number;
+  return run(
+    slots,
+    adjacencyStart,
+    adjacency,
+    length.byteOffset,
+    nodes.length,
+    sources,
+    count.byteOffset,
+    foundNode.byteOffset,
+    foundDist.byteOffset,
+    heap,
+    capacity,
+  )
+    ? { foundNode, foundDist, count }
+    : null;
+}

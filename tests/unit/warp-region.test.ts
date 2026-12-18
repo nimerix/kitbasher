@@ -82,6 +82,11 @@ describe('buildWarpRegion outputs', () => {
         expect(r.triangles[t * 3 + k]).toBe(r.weldOf[g.index!.getX(face * 3 + k)]);
     });
   });
+  it('ignores repeated and out-of-bounds faces on unindexed surfaces', () => {
+    const g = plane().toNonIndexed();
+    const faces = [...painted, -1, 19, 0xffffffff, 10].reverse();
+    expect(buildWarpRegion(g, faces)).toEqual(buildWarpRegion(g, painted));
+  });
   it('keeps the first-used vertex position as rest', () => {
     const g = new BoxGeometry(4, 4, 4, 2, 2, 2);
     const r = buildWarpRegion(g, null);

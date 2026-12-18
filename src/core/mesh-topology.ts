@@ -148,3 +148,16 @@ export function hasClosedEdges(
   }
   return true;
 }
+
+/** Most vertices have just a few neighbors. Avoid allocating a view per
+ * vertex but leave large fans to the native typed-array sort. */
+export function sortNeighborList(raw: Uint32Array, from: number, end: number) {
+  if (end - from >= 24) raw.subarray(from, end).sort();
+  else
+    for (let i = from + 1; i < end; i++) {
+      const value = raw[i];
+      let j = i - 1;
+      for (; j >= from && raw[j] > value; j--) raw[j + 1] = raw[j];
+      raw[j + 1] = value;
+    }
+}

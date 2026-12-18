@@ -1,5 +1,5 @@
 import type { BufferGeometry } from 'three';
-import { weldedPositionIndex } from './mesh-topology';
+import { sortNeighborList, weldedPositionIndex } from './mesh-topology';
 import { triangleCount } from './geometry';
 
 export const enum WarpRole {
@@ -41,13 +41,13 @@ export function buildWarpRegion(
   const { indices: corner, vertices: weldedCount } = weld;
   const faceCount = triangleCount(geometry);
 
-  const weldOf = new Uint32Array(position.count).fill(0xffffffff);
+  const weldOf = index ? new Uint32Array(position.count).fill(0xffffffff) : corner;
   const rest = new Float32Array(weldedCount * 3);
   const seen = new Uint8Array(weldedCount);
   for (let i = 0; i < corner.length; i++) {
     const vertex = index ? index.getX(i) : i;
     const welded = corner[i];
-    weldOf[vertex] = welded;
+    if (index) weldOf[vertex] = welded;
     if (!seen[welded]) {
       seen[welded] = 1;
       rest[welded * 3] = position.getX(vertex);
@@ -59,9 +59,14 @@ export function buildWarpRegion(
   const inRegion = new Uint8Array(faceCount);
   let regionCount = faceCount;
   if (faces) {
-    for (let i = 0; i < faces.length; i++) inRegion[faces[i]] = 1;
     regionCount = 0;
-    for (let f = 0; f < faceCount; f++) regionCount += inRegion[f];
+    for (let i = 0; i < faces.length; i++) {
+      const f = faces[i];
+      if (inRegion[f] === 0) {
+        inRegion[f] = 1;
+        regionCount++;
+      }
+    }
   } else inRegion.fill(1);
 
   const used = new Uint8Array(weldedCount);
@@ -94,13 +99,17 @@ export function buildWarpRegion(
   }
   const interior = new Uint32Array(interiorCount);
   for (let v = 0, i = 0; v < weldedCount; v++) if (role[v] === WarpRole.Interior) interior[i++] = v;
+  // Every interior vertex of an unindexed scan is necessarily a corner
+  // of one of these sorted faces. Skip all of the unpainted corners.
+  const selected = index ? weldOf : triangles;
   let vertexCount = 0;
-  for (let g = 0; g < weldOf.length; g++)
-    if (weldOf[g] !== 0xffffffff && role[weldOf[g]] === WarpRole.Interior) vertexCount++;
+  for (let i = 0; i < selected.length; i++)
+    if (role[selected[i]] === WarpRole.Interior) vertexCount++;
   const interiorVertices = new Uint32Array(vertexCount);
-  for (let g = 0, i = 0; g < weldOf.length; g++)
-    if (weldOf[g] !== 0xffffffff && role[weldOf[g]] === WarpRole.Interior)
-      interiorVertices[i++] = g;
+  for (let i = 0, j = 0; i < selected.length; i++)
+    if (role[selected[i]] === WarpRole.Interior) {
+      interiorVertices[j++] = index ? i : regionFaces[Math.floor(i / 3)] * 3 + (i % 3);
+    }
 
   // Each triangle edge is stored in both directions, then sorted and deduplicated per vertex.
   const start = new Uint32Array(weldedCount + 1);
@@ -109,29 +118,31 @@ export function buildWarpRegion(
       const a = triangles[i + k],
         b = triangles[i + ((k + 1) % 3)];
       if (a === b) continue;
-      start[a + 1]++;
-      start[b + 1]++;
+      start[a]++;
+      start[b]++;
     }
   for (let v = 0; v < weldedCount; v++) start[v + 1] += start[v];
   const raw = new Uint32Array(start[weldedCount]);
-  const fill = start.slice(0, weldedCount);
   for (let i = 0; i < triangles.length; i += 3)
     for (let k = 0; k < 3; k++) {
       const a = triangles[i + k],
         b = triangles[i + ((k + 1) % 3)];
       if (a === b) continue;
-      raw[fill[a]++] = b;
-      raw[fill[b]++] = a;
+      raw[--start[a]] = b;
+      raw[--start[b]] = a;
     }
-  const adjacencyStart = new Uint32Array(weldedCount + 1);
   let written = 0;
   for (let v = 0; v < weldedCount; v++) {
-    const row = raw.subarray(start[v], start[v + 1]).sort();
-    adjacencyStart[v] = written;
-    for (let i = 0; i < row.length; i++)
-      if (i === 0 || row[i] !== row[i - 1]) raw[written++] = row[i];
+    const from = start[v],
+      end = start[v + 1];
+    start[v] = written;
+    sortNeighborList(raw, from, end);
+    let last = -1;
+    for (let i = from; i < end; i++) {
+      if (raw[i] !== last) raw[written++] = last = raw[i];
+    }
   }
-  adjacencyStart[weldedCount] = written;
+  start[weldedCount] = written;
 
   return {
     weldOf,
@@ -140,7 +151,7 @@ export function buildWarpRegion(
     role,
     triangles,
     faces: regionFaces,
-    adjacencyStart,
+    adjacencyStart: start,
     adjacency: raw.slice(0, written),
     interiorCount,
     interior,

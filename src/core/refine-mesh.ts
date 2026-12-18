@@ -6,7 +6,7 @@ import {
   type Matrix4,
   type TypedArray,
 } from 'three';
-import { weldedPositionIndex } from './mesh-topology';
+import { sortNeighborList, weldedPositionIndex } from './mesh-topology';
 import { packedVectors, setMeshBounds } from './mesh-arrays';
 
 const unused = 0xffffffff;
@@ -270,14 +270,7 @@ export function buildTopology(mesh: RefineMesh, painted?: Uint8Array): RefineTop
         raw[written++] = w;
       }
     }
-    if (written - from >= 24) raw.subarray(from, written).sort();
-    else
-      for (let i = from + 1; i < written; i++) {
-        const value = raw[i];
-        let j = i - 1;
-        for (; j >= from && raw[j] > value; j--) raw[j + 1] = raw[j];
-        raw[j + 1] = value;
-      }
+    sortNeighborList(raw, from, written);
   }
   neighbourStart[weldedCount] = written;
   return { triangleStart, trianglesOf, neighbourStart, neighbours: raw.slice(0, written) };

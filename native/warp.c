@@ -90,3 +90,61 @@ void solve(u32 count, const double *diagonal, const double *inverse,
         }
     }
 }
+
+// Multi-source edge distances for the five closest control nodes.
+// Match the exact heap order of the JS fallback, including equal distances.
+typedef struct { double d; u32 vertex, node; } Entry;
+
+static inline void push(Entry *heap, u32 i, Entry item) {
+    while (i) {
+        const u32 parent = (i - 1) >> 1;
+        if (heap[parent].d <= item.d) break;
+        heap[i] = heap[parent];
+        i = parent;
+    }
+    heap[i] = item;
+}
+
+static inline void pop(Entry *heap, u32 size) {
+    const Entry item = heap[size];
+    u32 i = 0;
+    for (;;) {
+        u32 child = 2*i + 1;
+        if (child >= size) break;
+        // A missing right child is the still-readable last entry. If it
+        // wins the comparison the next check ends the sift in place.
+        child += heap[child+1].d < heap[child].d;
+        if (heap[child].d >= item.d) break;
+        heap[i] = heap[child];
+        i = child;
+    }
+    heap[i] = item;
+}
+
+u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
+            const double *lengths, u32 sources, const u32 *nodes,
+            unsigned char *count, u32 *found, float *distances,
+            Entry *heap, u32 capacity) {
+    if (sources > capacity) return 0;
+    u32 size = sources;
+    for (u32 i = 0; i < sources; i++) heap[i] = (Entry){0, nodes[i], i};
+    while (size) {
+        const Entry next = heap[0];
+        pop(heap, --size);
+        const u32 v = next.vertex, base = v*slots;
+        if (count[v] >= slots) continue;
+        u32 j = 0;
+        while (j < count[v] && found[base+j] != next.node) j++;
+        if (j < count[v]) continue;
+        found[base+j] = next.node;
+        distances[base+j] = (float)next.d;
+        count[v]++;
+        for (u32 e = start[v]; e < start[v+1]; e++) {
+            const u32 u = neighbors[e];
+            if (count[u] >= slots) continue;
+            if (size >= capacity) return 0;
+            push(heap, size++, (Entry){next.d+lengths[e], u, next.node});
+        }
+    }
+    return 1;
+}
