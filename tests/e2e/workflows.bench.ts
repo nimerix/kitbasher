@@ -241,3 +241,85 @@ test('inspects a pair and a large assembly through the rendered result', async (
   });
   report(samples);
 });
+
+test('previews and applies painted contact and flush fits', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const samples = await scene.evaluate(async ({ editor, commit, gl, root }) => {
+    const { PlaneGeometry }: typeof import('three') = (window as any).__workflows;
+    const { useEditor } = (window as any).__lightingTest as {
+      useEditor: typeof import('../../src/core/store').useEditor;
+    };
+    const samples: Record<string, number[]> = {};
+    const template = editor().scene.parts[0];
+    const side = 160;
+    const geometry = new PlaneGeometry(40, 40, side, side);
+    const pixel = new Uint8Array(4);
+    const patches = Array.from({ length: 4 }, () => [] as number[]);
+    for (let i = 0; i < side * side; i++)
+      patches[Number(i % side >= side / 2) + 2 * Number(i >= (side * side) / 2)].push(
+        2 * i,
+        2 * i + 1,
+      );
+    const surfacePairs = patches.map((faces, i) => ({
+      id: String(i),
+      source: { partId: 'a', faces },
+      target: { partId: 'b', faces },
+    }));
+    const draw = async () => {
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    };
+    for (const surfaceMethod of ['contact', 'flush'] as const) {
+      for (let i = 0; i <= 7; i++) {
+        const parts = ['a', 'b'].map((id, index): Part => ({
+          ...template,
+          geometry,
+          id,
+          name: 'Panel ' + id,
+          position: [0, 0, index ? 0 : 2 + i / 10],
+          quaternion: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+          locked: false,
+          visible: true,
+        }));
+        editor().setScene({ name: 'Panels', parts, joints: [] });
+        editor().setView({ clip: { ...editor().view.clip, enabled: false } });
+        await commit();
+        const start = performance.now();
+        useEditor.setState({
+          tool: 'align',
+          operation: {
+            ...editor().operation,
+            mode: 'surface',
+            sourceId: 'a',
+            targetId: 'b',
+            surfaceMethod,
+            surfacePairs,
+            flipNormal: false,
+            offset: 0,
+          },
+        });
+        await draw();
+        const observed = performance.now();
+        if (!document.querySelector('.assembly-inspector')?.textContent?.includes('0.000 mm'))
+          throw Error('Missing fit residual');
+        if (surfaceMethod === 'flush' && !root.scene.getObjectByName('flush-preview:a'))
+          throw Error('Missing flush preview');
+        const apply = performance.now();
+        editor().applyAlignment();
+        const end = performance.now();
+        await draw();
+        if (editor().tool !== 'select' || Math.abs(editor().scene.parts[0].position[2]) > 0.001)
+          throw Error('Fit failed');
+        if (i) {
+          (samples[surfaceMethod + 'Preview'] ??= []).push(observed - start);
+          (samples[surfaceMethod + 'Apply'] ??= []).push(end - apply);
+          (samples[surfaceMethod + 'ApplyFrame'] ??= []).push(performance.now() - apply);
+        }
+      }
+    }
+    return samples;
+  });
+  report(samples);
+});
