@@ -20,3 +20,13 @@ terminating the compute worker. The protocol uses little-endian float32/uint32
 on x64 and arm64. Compilation uses `-ffp-contract=off` and no fast-math; run the
 native equivalence tests on each supported architecture/compiler before shipping
 its binary. Only macOS ARM64 has been validated in this change.
+
+## Refine WebAssembly
+
+The browser, workers and server bundles use the checked-in bytes in
+`src/core/refine-wasm.ts`. Rebuild them after changing `native/refine.c` with
+`node scripts/build-refine-wasm.mjs`. The script needs Clang with a wasm32
+target and `wasm-ld`. Set `CLANG` and `WASM_LD` to override their paths.
+Keep the default floating-point order and disable fused multiply-add.
+Run `npx vitest run tests/unit/refine-kernel.test.ts` to compare results with
+the JavaScript path. The private working memory is capped at 128 MiB per job.

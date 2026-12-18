@@ -1,3 +1,4 @@
+import { curvatureKernel } from './refine-kernel';
 import { type RefineMesh, type RefineTopology, vertexNormal } from './refine-mesh';
 
 export interface Curvature {
@@ -51,13 +52,13 @@ export function vertexCurvature(
   const k1 = new Float32Array(count),
     k2 = new Float32Array(count),
     along = new Float32Array(count * 3);
-  const { position } = mesh;
-  const { neighbourStart, neighbours } = topology;
-  const stamp = new Int32Array(mesh.weldedCount).fill(-1);
-  let queue = new Uint32Array(256);
+  if (count) visit?.(0);
+  const ring =
+    (!vertices && curvatureKernel(mesh, topology, normals)) ||
+    curvatureRing(mesh, topology, normals);
   const r2 = scale * scale;
   for (let i = 0; i < count; i++) {
-    if (visit && (i & 1023) === 0) visit(i);
+    if (visit && i > 0 && (i & 1023) === 0) visit(i);
     const v = vertices ? vertices[i] : i;
     const n = normals.of(v);
     const nx = n[v * 3],
@@ -77,6 +78,75 @@ export function vertexCurvature(
     const e2x = ny * e1z - nz * e1y,
       e2y = nz * e1x - nx * e1z,
       e2z = nx * e1y - ny * e1x;
+    const sums = ring(v, r2, e1x, e1y, e1z, e2x, e2y, e2z);
+    const sxx = sums[0],
+      sxy = sums[1],
+      syy = sums[2];
+    // Least squares for S = [[a, b], [b, c]] in (a x + b y - du)^2 + (b x + c y - dw)^2.
+    const m00 = sxx,
+      m01 = sxy,
+      m11 = sxx + syy,
+      m22 = syy;
+    const r0 = sums[3],
+      r1 = sums[4] + sums[5],
+      r2v = sums[6];
+    const det = m00 * (m11 * m22 - m01 * m01) - m01 * (m01 * m22);
+    if (!(Math.abs(det) > 1e-30)) continue;
+    const a = (r0 * (m11 * m22 - m01 * m01) - m01 * (r1 * m22 - m01 * r2v)) / det;
+    const b = (m00 * (r1 * m22 - m01 * r2v) - r0 * (m01 * m22)) / det;
+    const c = (m00 * (m11 * r2v - m01 * r1) - m01 * (m01 * r2v) + r0 * m01 * m01) / det;
+    const mean = (a + c) / 2,
+      spread = Math.hypot((a - c) / 2, b);
+    const high = mean + spread,
+      low = mean - spread;
+    const first = Math.abs(high) >= Math.abs(low) ? high : low;
+    const second = first === high ? low : high;
+    // Eigenvector of `second`: the direction the surface bends least, along an edge.
+    let vx = b,
+      vy = second - a;
+    if (Math.abs(vx) + Math.abs(vy) < 1e-12) {
+      vx = second - c;
+      vy = b;
+    }
+    if (Math.abs(vx) + Math.abs(vy) < 1e-12) {
+      vx = 1;
+      vy = 0;
+    }
+    const length = Math.hypot(vx, vy);
+    vx /= length;
+    vy /= length;
+    k1[i] = first;
+    k2[i] = second;
+    along[i * 3] = vx * e1x + vy * e2x;
+    along[i * 3 + 1] = vx * e1y + vy * e2y;
+    along[i * 3 + 2] = vx * e1z + vy * e2z;
+  }
+  return { k1, k2, along };
+}
+
+/** Portable search for small meshes, subsets and hosts without WebAssembly. */
+function curvatureRing(mesh: RefineMesh, topology: RefineTopology, normals: VertexNormals) {
+  const { position } = mesh;
+  const { neighbourStart, neighbours } = topology;
+  const stamp = new Uint32Array(mesh.weldedCount);
+  const sums = new Float64Array(7);
+  let queue = new Uint32Array(256);
+  let mark = 0;
+  return (
+    v: number,
+    r2: number,
+    e1x: number,
+    e1y: number,
+    e1z: number,
+    e2x: number,
+    e2y: number,
+    e2z: number,
+  ) => {
+    const n = normals.normals;
+    const nx = n[v * 3],
+      ny = n[v * 3 + 1],
+      nz = n[v * 3 + 2];
+    const i = ++mark;
     const px = position[v * 3],
       py = position[v * 3 + 1],
       pz = position[v * 3 + 2];
@@ -124,44 +194,13 @@ export function vertexCurvature(
         syw += y * dw;
       }
     }
-    // Least squares for S = [[a, b], [b, c]] in (a x + b y - du)^2 + (b x + c y - dw)^2.
-    const m00 = sxx,
-      m01 = sxy,
-      m11 = sxx + syy,
-      m22 = syy;
-    const r0 = sxu,
-      r1 = syu + sxw,
-      r2v = syw;
-    const det = m00 * (m11 * m22 - m01 * m01) - m01 * (m01 * m22);
-    if (!(Math.abs(det) > 1e-30)) continue;
-    const a = (r0 * (m11 * m22 - m01 * m01) - m01 * (r1 * m22 - m01 * r2v)) / det;
-    const b = (m00 * (r1 * m22 - m01 * r2v) - r0 * (m01 * m22)) / det;
-    const c = (m00 * (m11 * r2v - m01 * r1) - m01 * (m01 * r2v) + r0 * m01 * m01) / det;
-    const mean = (a + c) / 2,
-      spread = Math.hypot((a - c) / 2, b);
-    const high = mean + spread,
-      low = mean - spread;
-    const first = Math.abs(high) >= Math.abs(low) ? high : low;
-    const second = first === high ? low : high;
-    // Eigenvector of `second`: the direction the surface bends least, along an edge.
-    let vx = b,
-      vy = second - a;
-    if (Math.abs(vx) + Math.abs(vy) < 1e-12) {
-      vx = second - c;
-      vy = b;
-    }
-    if (Math.abs(vx) + Math.abs(vy) < 1e-12) {
-      vx = 1;
-      vy = 0;
-    }
-    const length = Math.hypot(vx, vy);
-    vx /= length;
-    vy /= length;
-    k1[i] = first;
-    k2[i] = second;
-    along[i * 3] = vx * e1x + vy * e2x;
-    along[i * 3 + 1] = vx * e1y + vy * e2y;
-    along[i * 3 + 2] = vx * e1z + vy * e2z;
-  }
-  return { k1, k2, along };
+    sums[0] = sxx;
+    sums[1] = sxy;
+    sums[2] = syy;
+    sums[3] = sxu;
+    sums[4] = syu;
+    sums[5] = sxw;
+    sums[6] = syw;
+    return sums;
+  };
 }

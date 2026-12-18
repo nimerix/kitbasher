@@ -214,18 +214,30 @@ export function detectFeatures(
   // With paint, everything reads only the painted triangles: a gap in the paint is a gap in the mesh.
   const looked = triangleInScope ? paintedTopology(mesh, topology, triangleInScope) : topology;
   const normals = new VertexNormals(mesh, looked);
-  const local = vertexCurvature(mesh, looked, curvatureEdges * step, scope, normals, (done) =>
-    progress.at((0.45 * done) / scope.length),
-  );
+  // Full-mesh output already uses welded indices. A painted subset is packed
+  // in scope order and is the only case that needs to scatter the results.
   const n = mesh.weldedCount;
-  const k1 = new Float32Array(n),
-    k2 = new Float32Array(n),
+  const whole = scope.length === n;
+  const local = vertexCurvature(
+    mesh,
+    looked,
+    curvatureEdges * step,
+    whole ? undefined : scope,
+    normals,
+    (done) => progress.at((0.45 * done) / scope.length),
+  );
+  let { k1, k2, along } = local;
+  if (!whole) {
+    k1 = new Float32Array(n);
+    k2 = new Float32Array(n);
     along = new Float32Array(n * 3);
-  scope.forEach((v, i) => {
-    k1[v] = local.k1[i];
-    k2[v] = local.k2[i];
-    along.set(local.along.subarray(i * 3, i * 3 + 3), v * 3);
-  });
+    for (let i = 0; i < scope.length; i++) {
+      const v = scope[i];
+      k1[v] = local.k1[i];
+      k2[v] = local.k2[i];
+      for (let a = 0; a < 3; a++) along[v * 3 + a] = local.along[i * 3 + a];
+    }
+  }
   const context: Context = {
     mesh,
     topology: looked,
