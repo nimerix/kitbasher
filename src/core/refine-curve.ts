@@ -1074,7 +1074,7 @@ function blocksOf(curve: EdgeCurve) {
   }
   // A balanced tree over contiguous runs of segments. Bound its temporary
   // space even for a guide with millions of samples.
-  const width = Math.max(8, Math.ceil(segments / 16384));
+  const width = Math.max(4, Math.ceil(segments / 16384));
   const leaves = 2 ** Math.ceil(Math.log2(Math.ceil(segments / width)));
   const boxes = new Float64Array(leaves * 12);
   for (let leaf = 0; leaf < leaves; leaf++) {
@@ -1136,13 +1136,34 @@ function boxDistance(boxes: Float64Array, node: number, x: number, y: number, z:
 const deferred = new Uint32Array(15);
 const lowerBound = new Float64Array(15);
 
-/** Writes the closest point; returns its distance along the curve. */
+const projectionIndex = (curve: EdgeCurve) =>
+  segmentCount(curve) > 8 ? blocksOf(curve) : undefined;
+
+/** Writes the closest point and returns its distance along the curve. */
 export function closestOnCurve(
   curve: EdgeCurve,
   x: number,
   y: number,
   z: number,
   out: Float32Array | Float64Array,
+): number {
+  return project(curve, x, y, z, out, projectionIndex(curve));
+}
+
+/** Closest point queries on the same immutable guide during a single solve. */
+export function curveProjector(curve: EdgeCurve) {
+  const index = projectionIndex(curve);
+  return (x: number, y: number, z: number, out: Float32Array | Float64Array) =>
+    project(curve, x, y, z, out, index);
+}
+
+function project(
+  curve: EdgeCurve,
+  x: number,
+  y: number,
+  z: number,
+  out: Float32Array | Float64Array,
+  index?: Blocks,
 ): number {
   const p = curve.points,
     count = p.length / 3;
@@ -1151,7 +1172,6 @@ export function closestOnCurve(
     return 0;
   }
   const segments = segmentCount(curve);
-  const index = segments > 8 ? blocksOf(curve) : undefined;
   const width = index?.width ?? 8;
   const leaves = index?.leaves ?? 0;
   let best = Infinity,
@@ -1178,9 +1198,14 @@ export function closestOnCurve(
     }
     const last = Math.min(segments, (run + 1) * width);
     for (let i = run * width; i < last; i++) {
-      const j = (i + 1) % count;
-      const [ax, ay, az] = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
-      const [dx, dy, dz] = [p[j * 3] - ax, p[j * 3 + 1] - ay, p[j * 3 + 2] - az];
+      const offset = i * 3,
+        next = i + 1 < count ? offset + 3 : 0;
+      const ax = p[offset],
+        ay = p[offset + 1],
+        az = p[offset + 2];
+      const dx = p[next] - ax,
+        dy = p[next + 1] - ay,
+        dz = p[next + 2] - az;
       const dd = dx * dx + dy * dy + dz * dz;
       const f =
         dd > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / dd)) : 0;
@@ -1203,7 +1228,7 @@ export function closestOnCurve(
     if (depth === 0) break;
     node = deferred[--depth];
   }
-  const j = (bestSegment + 1) % count;
+  const j = bestSegment + 1 === count ? 0 : bestSegment + 1;
   for (let a = 0; a < 3; a++)
     out[a] = p[bestSegment * 3 + a] + (p[j * 3 + a] - p[bestSegment * 3 + a]) * bestF;
   const span = Math.hypot(

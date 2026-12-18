@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   type EdgeCurve,
   closestOnCurve,
+  curveProjector,
   curveTangent,
   drawnCurve,
   fitCurve,
@@ -332,6 +333,25 @@ describe('refine curves', () => {
     c.closed = true;
     expect(closestOnCurve(c, 0, -1, 0, out)).toBe(c.lengths.at(-1)! + 3);
     expect([...out]).toEqual([0, -1, 0]);
+  });
+
+  it('preserves crossing ties and closing segments across a batch of projections', () => {
+    for (const count of [1, 8, 9, 19, 290]) {
+      const points: number[] = [];
+      for (let i = 0; i < count; i++) points.push((i * 3) % 7, (i * 5) % 11, i % 2);
+      for (const closed of [true, false]) {
+        const curve = { ...curveThrough(points), closed };
+        const project = curveProjector(curve);
+        const actual = new Float64Array(3),
+          expected = new Float64Array(3);
+        for (let i = 0; i < 48; i++) {
+          const x = (i % 16) / 2,
+            y = ((i * 5) % 17) / 2;
+          expect(project(x, y, 0, actual)).toBe(closestOnCurve(curve, x, y, 0, expected));
+          expect(actual).toEqual(expected);
+        }
+      }
+    }
   });
 
   it('notices a curve reversed in place after a lookup', () => {

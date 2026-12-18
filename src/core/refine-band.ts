@@ -2,6 +2,7 @@ import {
   type EdgeCurve,
   type GuideKind,
   closestOnCurve,
+  curveProjector,
   curveTangent,
   drawnCurve,
   tangentSampler,
@@ -1781,10 +1782,11 @@ function classifyOriented(
   // The two flanks are sampled together at each world point.
   const last = [NaN, NaN, NaN];
   const location: [number, number, number] = [0, 0, 0];
+  const closest = curveProjector(drawn);
   const locate = (p: number[]): [number, number, number] => {
     if (slices === 1 || (last[0] === p[0] && last[1] === p[1] && last[2] === p[2])) return location;
     for (let a = 0; a < 3; a++) last[a] = p[a];
-    const s = closestOnCurve(drawn, p[0], p[1], p[2], at);
+    const s = closest(p[0], p[1], p[2], at);
     const f = Math.min(
       slices - 1,
       Math.max(0, ((s - total / 2) / total) * slices + (slices - 1) / 2),

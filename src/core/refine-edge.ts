@@ -19,6 +19,7 @@ import {
   type GuideJoint,
   type GuideKind,
   closestOnCurve,
+  curveProjector,
   curveTangent,
   drawnCurve,
   fitCurve,
@@ -440,8 +441,15 @@ function shapeFlank(shape: Shape): Flank {
  * The point of `curve` nearest (x, y, z), past an end along the end's tangent, into `out`; returns
  * its station, continued past the ends.
  */
-function onCurve(curve: EdgeCurve, x: number, y: number, z: number, out: Float64Array) {
-  const station = closestOnCurve(curve, x, y, z, out);
+function onCurve(
+  curve: EdgeCurve,
+  x: number,
+  y: number,
+  z: number,
+  out: Float64Array,
+  closest?: ReturnType<typeof curveProjector>,
+) {
+  const station = closest ? closest(x, y, z, out) : closestOnCurve(curve, x, y, z, out);
   const total = curveLength(curve);
   if (curve.closed || (station > 0 && station < total)) return station;
   const tangent = new Float64Array(3);
@@ -2039,15 +2047,18 @@ function usableCore(
   frame.vertices.forEach((v, k) => {
     if (weights[k] < 1) return;
     const zone = frame.zone[k];
-    const p = [position[v * 3], position[v * 3 + 1], position[v * 3 + 2]];
-    const surface = surfaces(p[0], p[1], p[2]);
-    sides[sideOf(zone, surface, p)] = true;
-    // A vertex on both corrected surfaces already, as on an edge refined before, is on each side.
-    if (
-      surface.distance(0, p[0], p[1], p[2]) <= tolerance &&
-      surface.distance(1, p[0], p[1], p[2]) <= tolerance
-    )
-      sides[0] = sides[1] = true;
+    // Once both sides are represented we only need the remaining stations.
+    if (!sides[0] || !sides[1]) {
+      const p = [position[v * 3], position[v * 3 + 1], position[v * 3 + 2]];
+      const surface = surfaces(p[0], p[1], p[2]);
+      sides[sideOf(zone, surface, p)] = true;
+      // A vertex on both corrected surfaces already, as on an edge refined before, is on each side.
+      if (
+        surface.distance(0, p[0], p[1], p[2]) <= tolerance &&
+        surface.distance(1, p[0], p[1], p[2]) <= tolerance
+      )
+        sides[0] = sides[1] = true;
+    }
     const station = onCurve(
       solve.curve,
       position[v * 3],
@@ -2212,12 +2223,13 @@ function correctedSurfaces(
   const m = [0, 0, 0],
     c = [0, 0, 0];
   const foot = new Float64Array(3);
+  const closest = curveProjector(curve);
   // Distance of a point on side s's flank from the meet at its station, leaving in `c` that side's
   // offset there: from the meet, taken onto the flank, to the solved edge at that station, so the
   // corrected surface passes through the solved edge however the flank curves between meet samples.
   // Past the outermost meets the offset is held at theirs.
   const fromMeet = (s: number, x: number, y: number, z: number) => {
-    const station = onCurve(curve, x, y, z, at);
+    const station = onCurve(curve, x, y, z, at, closest);
     if (station < first || station > last) curveAt(curve, station < first ? first : last, at);
     interpolate(stations, meets, station, m);
     flanks[s].project(m[0], m[1], m[2], foot);
