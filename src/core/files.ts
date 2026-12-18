@@ -11,10 +11,9 @@ import {
   Sphere,
   Vector3,
 } from 'three';
-import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { packedVectors } from './mesh-arrays';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import {
-  bakedPartGeometry,
   drawLimit,
   exceedsDrawLimit,
   isMirrored,
@@ -368,27 +367,76 @@ export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<Ar
 }
 
 export function exportStl(parts: Part[]): ArrayBuffer {
-  // STL facet normals follow triangle winding, which a mirrored transform reverses.
-  const baked: BufferGeometry[] = [];
-  const root = meshGroup(
-    parts.map((part): Part => {
-      if (!isMirrored(part)) return part;
-      const geometry = bakedPartGeometry(part);
-      baked.push(geometry);
-      return { ...part, geometry, position: [0, 0, 0], quaternion: [0, 0, 0, 1], scale: [1, 1, 1] };
-    }),
-  );
+  const count = parts.reduce((sum, p) => sum + triangleCount(p.geometry), 0);
+  const buffer = new ArrayBuffer(84 + 50 * count);
+  const view = new DataView(buffer);
+  view.setUint32(80, count, true);
+  let offset = 84;
+  const root = new Group();
   root.rotation.x = Math.PI / 2;
-  root.updateMatrixWorld(true);
-  try {
-    const data = new STLExporter().parse(root, { binary: true });
-    return data.buffer as ArrayBuffer;
-  } finally {
-    baked.forEach((geometry) => geometry.dispose());
-    root.traverse((o) => {
-      if (o instanceof Mesh) (o.material as MeshStandardMaterial).dispose();
-    });
+  root.updateMatrix();
+  const triangle = new Float64Array(9);
+  for (const part of parts) {
+    const mirrored = isMirrored(part);
+    const transform = partMatrix(part);
+    const matrix = mirrored ? root.matrix : new Matrix4().multiplyMatrices(root.matrix, transform);
+    const points = packedVectors(part.geometry, 'position');
+    let source = part.geometry;
+    if (mirrored && !points) {
+      // Preserve the original storage conversion for normalized integers,
+      // interleaved arrays and other formats when baking a reflection.
+      source = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry.clone();
+      source.applyMatrix4(transform);
+    }
+    const position = source.getAttribute('position'),
+      index = source.index;
+    const corners = index?.count ?? position.count;
+    const m = matrix.elements,
+      t = transform.elements;
+    for (let i = 0; i < corners; i += 3) {
+      for (let k = 0; k < 3; k++) {
+        const corner = i + (mirrored && k ? 3 - k : k);
+        const v = index ? index.getX(corner) : corner;
+        let x = points ? points[v * 3] : position.getX(v);
+        let y = points ? points[v * 3 + 1] : position.getY(v);
+        let z = points ? points[v * 3 + 2] : position.getZ(v);
+        if (mirrored && points) {
+          // A reflected mesh was baked to float32 before the print-axis
+          // rotation. Preserve that rounding without a mesh copy.
+          const ax = Math.fround(t[0] * x + t[4] * y + t[8] * z + t[12]);
+          const ay = Math.fround(t[1] * x + t[5] * y + t[9] * z + t[13]);
+          z = Math.fround(t[2] * x + t[6] * y + t[10] * z + t[14]);
+          x = ax;
+          y = ay;
+        }
+        triangle[k * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
+        triangle[k * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+        triangle[k * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+      }
+      const ax = triangle[0] - triangle[3],
+        ay = triangle[1] - triangle[4],
+        az = triangle[2] - triangle[5];
+      const cx = triangle[6] - triangle[3],
+        cy = triangle[7] - triangle[4],
+        cz = triangle[8] - triangle[5];
+      let x = cy * az - cz * ay,
+        y = cz * ax - cx * az,
+        z = cx * ay - cy * ax;
+      // Match STLExporter, including its second normalization for sliver faces.
+      const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      x *= inv;
+      y *= inv;
+      z *= inv;
+      const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      view.setFloat32(offset, x * scale, true);
+      view.setFloat32(offset + 4, y * scale, true);
+      view.setFloat32(offset + 8, z * scale, true);
+      for (let k = 0; k < 9; k++) view.setFloat32(offset + 12 + k * 4, triangle[k], true);
+      offset += 50; // Includes the zero attribute byte count.
+    }
+    if (source !== part.geometry) source.dispose();
   }
+  return buffer;
 }
 
 /** Keep each printable part separate, even when two have the same name.

@@ -3,19 +3,24 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  Group,
   InterleavedBuffer,
   InterleavedBufferAttribute,
+  Mesh,
   PlaneGeometry,
   Quaternion,
   SphereGeometry,
   Vector3,
 } from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import {
   bakedPartGeometry,
   binaryGeometry,
   combineParts,
   deserializeGeometry,
+  isMirrored,
+  partMatrix,
 } from '../../src/core/geometry';
 import { geometryKey, restoreGeometry, snapshotGeometry } from '../../src/core/geometry-transfer';
 import { assertClosed, mergedPart } from '../../src/core/merge';
@@ -40,6 +45,46 @@ const part = (geometry: BufferGeometry, mirrored = false): Part => ({
 });
 
 describe('lossless mesh preparation', () => {
+  it('writes the same binary STL as Three for indexed, reflected and mixed storage', () => {
+    const solid = new SphereGeometry(7, 21, 12);
+    const precise = new BoxGeometry().toNonIndexed();
+    const values = new Float64Array(precise.attributes.position.array);
+    values[0] = 0.12345678912345;
+    precise.setAttribute('position', new BufferAttribute(values, 3));
+    const normalized = new BoxGeometry();
+    normalized.setAttribute(
+      'position',
+      new BufferAttribute(
+        Int16Array.from(normalized.attributes.position.array, (n) => n * 32000),
+        3,
+        true,
+      ),
+    );
+    const flat = new BufferGeometry().setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float32Array([0, 0, 0, -0, 0, 0, 0, 0, 0, 0, 0, 0, 10000, 1, 0, 10001, 1, 1e-8]),
+        3,
+      ),
+    );
+    const inputs = [solid, solid.toNonIndexed(), precise, normalized, flat].flatMap((geometry) => [
+      part(geometry),
+      part(geometry, true),
+    ]);
+    const root = new Group();
+    root.rotation.x = Math.PI / 2;
+    for (const input of inputs) {
+      const reflected = isMirrored(input);
+      const mesh = new Mesh(reflected ? bakedPartGeometry(input) : input.geometry);
+      if (!reflected) mesh.matrix.copy(partMatrix(input));
+      mesh.matrixAutoUpdate = false;
+      root.add(mesh);
+    }
+    root.updateMatrixWorld(true);
+    const expected = new STLExporter().parse(root, { binary: true });
+    expect(new Uint8Array(exportStl(inputs))).toEqual(new Uint8Array(expected.buffer));
+  });
+
   it.each([false, true])(
     'preserves exact triangle attributes and STL bytes, mixed inputs: %s',
     (mixed) => {
