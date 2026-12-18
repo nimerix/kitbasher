@@ -11,7 +11,13 @@ import {
   REVISION,
   ShaderChunk,
 } from 'three';
-import type { BufferGeometry, Camera, Scene, WebGLProgramParametersWithUniforms } from 'three';
+import type {
+  BufferGeometry,
+  Camera,
+  Scene,
+  ShaderMaterial,
+  WebGLProgramParametersWithUniforms,
+} from 'three';
 import type { RenderItem } from 'three/src/renderers/webgl/WebGLRenderLists.js';
 import { fitViewDepth } from '../core/navigation';
 import { casterLayers, groundLayer, stablePartShadows } from './shadow-casters';
@@ -43,7 +49,9 @@ function partMatrices(shader: WebGLProgramParametersWithUniforms) {
 // Three r187 orders opaque draws by material ID. Keep each consecutive run in
 // its original position relative to overlapping surfaces and the other tools.
 function sortId(item: RenderItem) {
-  return item.object instanceof Copies ? item.object.first : item.material.id;
+  if (item.object instanceof Copies) return item.object.first;
+  if (item.object.parent instanceof Copies) return item.object.parent.outline.id;
+  return item.material.id;
 }
 function opaqueOrder(a: RenderItem, b: RenderItem) {
   return (
@@ -60,12 +68,28 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
   first = 0;
   readonly transforms: InstancedInterleavedBuffer;
 
-  constructor(readonly capacity: number) {
+  private readonly hull: Mesh<InstancedBufferGeometry, ShaderMaterial>;
+
+  constructor(
+    readonly capacity: number,
+    readonly outline: ShaderMaterial,
+  ) {
     super(new InstancedBufferGeometry(), new MeshStandardMaterial());
     this.raycast = () => {};
     this.frustumCulled = false;
     this.receiveShadow = true;
     this.material.onBeforeCompile = partMatrices;
+    // The hull is a child with the same geometry, pose and culling as its
+    // surface. Share the per-copy view matrix and the live viewport size.
+    const ink = outline.clone();
+    ink.uniforms = outline.uniforms;
+    ink.vertexShader =
+      'attribute mat4 partView;\n' + outline.vertexShader.replaceAll('modelViewMatrix', 'partView');
+    this.hull = new Mesh(this.geometry, ink);
+    this.hull.renderOrder = 1;
+    this.hull.frustumCulled = false;
+    this.hull.raycast = this.raycast;
+    this.add(this.hull);
     const buffer = new InstancedInterleavedBuffer(new Float32Array(capacity * 41), 41);
     this.transforms = buffer.setUsage(DynamicDrawUsage);
     this.geometry.setAttribute('partWorld', new InterleavedBufferAttribute(buffer, 16, 0));
@@ -73,7 +97,7 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
     this.geometry.setAttribute('partNormal', new InterleavedBufferAttribute(buffer, 9, 32));
   }
 
-  fill(parts: Solid[], camera: Camera, frustum: Frustum) {
+  fill(parts: Solid[], camera: Camera, frustum: Frustum, hidden: Solid[], hulls: Mesh[]) {
     const { material, geometry, transforms } = this;
     const { geometry: source, material: paint } = parts[0];
     this.first = paint.id;
@@ -93,11 +117,21 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
     geometry.attributes.normal = source.attributes.normal;
     if (paint.vertexColors) geometry.attributes.color = source.attributes.color;
     else geometry.deleteAttribute('color');
+    this.hull.visible =
+      parts[0].children.length > 0 &&
+      parts.every((part) => {
+        const hull = part.children[0] as Mesh | undefined;
+        return hull?.visible && hull.material === this.outline && hull.geometry === source;
+      });
     let count = 0;
     for (const mesh of parts) {
-      // Keep the original mesh in the directional depth map and traverse
-      // its selection outline as usual. Never change its input handlers.
+      // The original mesh still casts its own shadow and handles pointer events.
       mesh.layers.set(groundLayer);
+      hidden.push(mesh);
+      if (this.hull.visible) {
+        mesh.children[0].visible = false;
+        hulls.push(mesh.children[0] as Mesh);
+      }
       if (mesh.frustumCulled && !frustum.intersectsObject(mesh)) continue;
       const offset = count++ * 41;
       mesh.modelViewMatrix.multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld);
@@ -118,6 +152,7 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
     for (const key of ['position', 'normal', 'color']) this.geometry.deleteAttribute(key);
     this.geometry.dispose();
     this.material.dispose();
+    this.hull.material.dispose();
   }
 }
 
@@ -152,16 +187,23 @@ function consecutive(left: Solid, right: Solid) {
     a.color.equals(b.color) &&
     a.emissive.equals(b.emissive) &&
     a.emissiveIntensity === b.emissiveIntensity &&
-    a.vertexColors === b.vertexColors
+    a.vertexColors === b.vertexColors &&
+    left.children.length === right.children.length
   );
 }
 
 /** Batch only the main desktop view, between matrix updates and projection. */
-export function preparePartRendering(scene: Scene, camera: Camera, parts: Map<string, Mesh>) {
+export function preparePartRendering(
+  scene: Scene,
+  camera: Camera,
+  parts: Map<string, Mesh>,
+  outline: ShaderMaterial,
+) {
   const before = scene.onBeforeRender,
     after = scene.onAfterRender;
   const frustum = new Frustum(),
     clip = new Matrix4();
+  const hulls: Mesh[] = [];
   const batches: Copies[] = [],
     run: Solid[] = [],
     hidden: Solid[] = [];
@@ -171,12 +213,11 @@ export function preparePartRendering(scene: Scene, camera: Camera, parts: Map<st
       let batch = batches[used];
       if (!batch || batch.capacity < run.length) {
         batch?.dispose();
-        batches[used] = batch = new Copies(2 ** Math.ceil(Math.log2(run.length)));
+        batches[used] = batch = new Copies(2 ** Math.ceil(Math.log2(run.length)), outline);
         scene.add(batch);
       }
       used++;
-      batch.fill(run, camera, frustum);
-      for (const part of run) hidden.push(part);
+      batch.fill(run, camera, frustum, hidden, hulls);
     }
     run.length = 0;
   }
@@ -218,7 +259,8 @@ export function preparePartRendering(scene: Scene, camera: Camera, parts: Map<st
       args[0].setOpaqueSort(null);
       for (const mesh of hidden) mesh.layers.mask = casterLayers.mask;
       for (const batch of batches) batch.visible = false;
-      hidden.length = used = 0;
+      for (const hull of hulls) hull.visible = true;
+      hidden.length = hulls.length = used = 0;
     }
     after.apply(this, args);
   };

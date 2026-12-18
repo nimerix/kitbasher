@@ -1231,7 +1231,10 @@ function Scene({
     tool = useEditor((s) => s.tool);
   const scene = useThree((s) => s.scene);
   const camera = useThree((s) => s.camera);
-  useLayoutEffect(() => preparePartRendering(scene, camera, partMeshes), [scene, camera]);
+  useLayoutEffect(
+    () => preparePartRendering(scene, camera, partMeshes, outline),
+    [scene, camera, outline],
+  );
   const refineSession = useEditor((s) => s.tool === 'refine' && s.refine?.stage === 'ready');
   const isolated = useEditor((s) => s.isolated);
   const focused = hasAlignmentView(tool, operation);

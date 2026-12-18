@@ -686,5 +686,6 @@ test('repeated parts keep the same lighting, selection, depth and picking as sep
     expect(state.saved).toBeGreaterThan(90);
     expect(state.changed).toBe(0);
   }
+  expect(result.all.saved).toBeGreaterThan(190);
   expect(result.wire).toEqual({ changed: 0, saved: 0 });
 });
