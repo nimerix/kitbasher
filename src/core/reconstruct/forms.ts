@@ -128,26 +128,50 @@ function findForms(scan: Scan, { ns, k1 }: Field, report: (f: number) => void) {
     covered = new Uint8Array(n);
   const normal = new Float64Array(3);
   let stamp = 0;
-  function grow(seed: number, shape: Round, reach: number, cosine: number) {
-    const queue = [seed],
-      patch: number[] = [];
+  const queue: number[] = [];
+  function grow(seed: number, shape: Round, reach: number, final = false) {
+    const vertices: number[] = [],
+      strong: number[] = [];
+    const cosine = final ? 0.88 : 0.92;
+    const tight = Math.abs(shape.radius) < 18 * h;
+    let count = 0,
+      x = 0,
+      y = 0,
+      z = 0,
+      total = 0;
+    let end = 1;
+    queue[0] = seed;
     seen[seed] = ++stamp;
-    for (let k = 0; k < queue.length; k++) {
+    for (let k = 0; k < end; k++) {
       const u = queue[k],
         i = u * 3;
-      if (Math.abs(shapeDistance(shape, p[i], p[i + 1], p[i + 2])) > 1.65 * h * reach) continue;
+      const d = shapeDistance(shape, p[i], p[i + 1], p[i + 2]);
+      if (Math.abs(d) > 1.65 * h * reach) continue;
       shapeNormal(shape, p[i], p[i + 1], p[i + 2], normal);
-      if (dot(normal, 0, ns, i) < cosine) continue;
-      patch.push(u);
+      const alignment = dot(normal, 0, ns, i);
+      if (alignment < cosine) continue;
+      count++;
+      // Keep all inliers for connectivity. For the next fit keep only
+      // interior samples and peaks that follow a tight surface closely.
+      if (final || depth[u] >= 1 || (tight && alignment > 0.985)) vertices.push(u);
+      if (final) {
+        // Score in traversal order, while the distance and normal are still available.
+        const weight = clamp((alignment - 0.9) / 0.09) / (1 + (d / (0.65 * h)) ** 2);
+        x += normal[0] * weight;
+        y += normal[1] * weight;
+        z += normal[2] * weight;
+        total += weight;
+        if (weight > 0.7) strong.push(u);
+      }
       for (let a = start[u]; a < start[u + 1]; a++) {
         const v = nb[a];
         if (seen[v] !== stamp) {
           seen[v] = stamp;
-          queue.push(v);
+          queue[end++] = v;
         }
       }
     }
-    return patch;
+    return { vertices, count, strong, total, x, y, z };
   }
   const candidates: (Form & { score: number })[] = [];
   // A large, almost flat panel can produce many unsuccessful fits. Spend a bounded
@@ -174,44 +198,15 @@ function findForms(scan: Scan, { ns, k1 }: Field, report: (f: number) => void) {
       let shape = estimate(p, ns, samples, kind, h * 0.14);
       if (!shape || Math.abs(shape.radius) > 150 * h || Math.abs(shape.radius) < 5 * h) continue;
       for (let k = 0; k < 4; k++) {
-        const inliers = grow(seed, shape, k === 0 ? 0.77 : 1, 0.92);
-        if (inliers.length < 90) break;
-        // A tight sphere or cylinder can be as curved as the edges we exclude.
-        // Discarding every peak there biases the fitted radius inwards. Keep
-        // such samples if their normals agree with the current prediction.
-        const tight = Math.abs(shape.radius) < 18 * h;
-        const candidate = shape;
-        const interior = inliers.filter((v) => {
-          if (depth[v] >= 1) return true;
-          if (!tight) return false;
-          const i = v * 3;
-          shapeNormal(candidate, p[i], p[i + 1], p[i + 2], normal);
-          return dot(normal, 0, ns, i) > 0.985;
-        });
-        if (interior.length < 40) break;
+        const { vertices: interior, count } = grow(seed, shape, k === 0 ? 0.77 : 1);
+        if (count < 90 || interior.length < 40) break;
         const refined = estimate(p, ns, interior, kind, h * 0.39);
         if (!refined) break;
         shape = refined;
       }
       if (Math.abs(shape.radius) > 115 * h || Math.abs(shape.radius) < 4 * h) continue;
-      const vertices = grow(seed, shape, 1.25, 0.88);
+      const { vertices, strong, total, x, y, z } = grow(seed, shape, 1.25, true);
       if (vertices.length < 180) continue;
-      let x = 0,
-        y = 0,
-        z = 0,
-        total = 0;
-      const strong: number[] = [];
-      for (const v of vertices) {
-        const i = 3 * v;
-        const d = shapeDistance(shape, p[i], p[i + 1], p[i + 2]);
-        shapeNormal(shape, p[i], p[i + 1], p[i + 2], normal);
-        const weight = clamp((dot(normal, 0, ns, i) - 0.9) / 0.09) / (1 + (d / (0.65 * h)) ** 2);
-        x += normal[0] * weight;
-        y += normal[1] * weight;
-        z += normal[2] * weight;
-        total += weight;
-        if (weight > 0.7) strong.push(v);
-      }
       const alignment = norm(x, y, z) / total,
         support = total / vertices.length;
       if (total < 120 || support < 0.46 || alignment > 0.98) continue;
