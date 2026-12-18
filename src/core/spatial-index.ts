@@ -99,6 +99,37 @@ export function buildSpatialIndex(geometry: BufferGeometry, options: IndexOption
   return tree;
 }
 
+/** Large indexed refits share vertices. For independent corners the
+ * extra copy of every position costs as much as the scalar walk. */
+function refitIndexed(
+  root: ArrayBufferLike,
+  order: Uint16Array | Uint32Array,
+  positions: Float32Array,
+  index: Uint16Array | Uint32Array,
+) {
+  const faces = order.length;
+  if (faces < 40_000 || index.length !== faces * 3 || positions.length % 3) return false;
+  const nodes = root.byteLength / bytesPerNode;
+  const orderAt = page + root.byteLength;
+  const indexAt = orderAt + 4 * faces;
+  const pointsAt = indexAt + 4 * index.length;
+  // One extra lane for the last XYZ load, then one changed flag per node.
+  const flagsAt = pointsAt + positions.byteLength + 4;
+  const job = createKernel(flagsAt - page + nodes);
+  if (!job) return false;
+  const { buffer } = job;
+  const data = new Uint8Array(buffer, page, root.byteLength);
+  data.set(new Uint8Array(root));
+  new Uint32Array(buffer, orderAt, faces).set(order);
+  new Uint32Array(buffer, indexAt, index.length).set(index);
+  new Float32Array(buffer, pointsAt, positions.length).set(positions);
+  const refit = job.exports.refit as (...args: number[]) => number;
+  if (!refit(page, nodes, orderAt, faces, indexAt, pointsAt, positions.length / 3, flagsAt))
+    return false;
+  new Uint8Array(root).set(data);
+  return true;
+}
+
 /** Refit an unchanged triangle layout in three-mesh-bvh's version 1 format.
  * Parents precede both children, so a reverse pass can merge each changed
  * pair once. Keep all node IDs, face order and the existing buffers intact. */
@@ -128,6 +159,12 @@ export function refitSpatialIndex(tree: MeshBVH) {
     return tree.refit();
 
   const points = position.array;
+  if (
+    points instanceof Float32Array &&
+    (index instanceof Uint32Array || index instanceof Uint16Array) &&
+    refitIndexed(roots[0], order, points, index)
+  )
+    return;
   const bounds = new Float32Array(roots[0]),
     words = new Uint32Array(roots[0]);
   const changed = new Uint8Array(bounds.length / 8);

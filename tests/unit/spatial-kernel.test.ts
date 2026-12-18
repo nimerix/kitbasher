@@ -140,6 +140,8 @@ it('keeps refits bit-exact across mirrored edits, signed zeros and unchanged lea
     doubles,
     new SphereGeometry(1, 256, 144).toNonIndexed(),
     new BoxGeometry(2, 3, 4, 48, 48, 48),
+    new PlaneGeometry(2, 3, 160, 160),
+    new PlaneGeometry(2, 3, 320, 240),
   ]) {
     const tree = buildSpatialIndex(geometry);
     const expected = MeshBVH.deserialize(MeshBVH.serialize(tree), geometry, { setIndex: false });
@@ -159,6 +161,17 @@ it('keeps refits bit-exact across mirrored edits, signed zeros and unchanged lea
     }
     expect(fallback).not.toHaveBeenCalled();
   }
+});
+
+it('refits a large indexed scan when the compiled workspace is unavailable', () => {
+  const mesh = new PlaneGeometry(2, 3, 160, 160);
+  const tree = buildSpatialIndex(mesh);
+  const stock = MeshBVH.deserialize(MeshBVH.serialize(tree), mesh, { setIndex: false });
+  vi.stubGlobal('WebAssembly', undefined);
+  mesh.translate(2, 1, 3);
+  refitSpatialIndex(tree);
+  stock.refit();
+  sameTree(stock, tree);
 });
 
 it('uses the library to update direct trees and custom position attributes', () => {

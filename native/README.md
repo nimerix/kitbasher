@@ -56,6 +56,8 @@ after editing any of the following sources.
   each sum in order. The 64 MiB workspace can fit up to 16,384 vertices
   per sample. Larger samples retry in TypeScript.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
+  It also refits indexed geometry in reverse node order. Only a complete
+  refit is copied back to the original tree.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
 
 The script needs Clang with a wasm32 target and `wasm-ld`. Set `CLANG` and

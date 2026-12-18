@@ -135,3 +135,54 @@ u32 build(Center *centers, const Radius *radii, Node *nodes, u32 count, u32 capa
         return 0;
     return job.next;
 }
+
+// Read XYZ together. The fourth lane is ignored. The host reserves
+// one extra float after the positions for the last load.
+typedef float Unaligned __attribute__((vector_size(16), aligned(4), may_alias));
+static inline Lanes load3(const float *source) { return *(const Unaligned *)source; }
+
+// pmin and pmax keep their first operand on ties. Match the library's
+// corner order, including zero signs, and its right-first parent bounds.
+u32 refit(Node *nodes, u32 length, const u32 *order, u32 faces, const u32 *index,
+          const float *points, u32 count, unsigned char *changed) {
+    for (u32 i = length; i-- > 0;) {
+        Node *node = nodes + i;
+        Lanes lo, hi;
+        if (node->axis < 0xffff0000) {
+            u32 right = i + node->offset;
+            if (right <= i || right >= length)
+                return 0;
+            if (!changed[i + 1] && !changed[right])
+                continue;
+            lo = lower(load3(nodes[right].low), load3(nodes[i + 1].low));
+            hi = upper(load3(nodes[right].high), load3(nodes[i + 1].high));
+        } else {
+            lo = POSITIVE;
+            hi = NEGATIVE;
+            u32 first = node->offset, end = first + (node->axis & 65535);
+            if (end < first || end > faces)
+                return 0;
+            for (u32 j = first; j < end; j++) {
+                u32 f = order[j];
+                if (f >= faces)
+                    return 0;
+                u32 t = f * 3, a = index[t], b = index[t + 1], c = index[t + 2];
+                if (a >= count || b >= count || c >= count)
+                    return 0;
+                Lanes x = load3(points + 3 * a), y = load3(points + 3 * b),
+                      z = load3(points + 3 * c);
+                lo = lower(lower(lower(lo, x), y), z);
+                hi = upper(upper(upper(hi, x), y), z);
+            }
+            if (lo[0] == node->low[0] && lo[1] == node->low[1] && lo[2] == node->low[2] &&
+                hi[0] == node->high[0] && hi[1] == node->high[1] && hi[2] == node->high[2])
+                continue;
+        }
+        for (u32 k = 0; k < 3; k++) {
+            node->low[k] = lo[k];
+            node->high[k] = hi[k];
+        }
+        changed[i] = 1;
+    }
+    return 1;
+}
