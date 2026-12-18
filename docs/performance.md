@@ -224,7 +224,9 @@ history, invalidation and implementation limits independently of these timings.
 - Match both the settings and mesh bytes before reusing a reconstruction
   proposal for a strength change. Recompute blending and fold checks.
   Pair opposite visits in the bilateral filter without changing the order
-  of addition. Fall back to direct fan walks above 64 MiB of pair storage.
+  of addition. Share the filter workspace with sharpening and rebuild the
+  links after a diagonal flip. Walk fans directly if links exceed the
+  128 MiB compiled workspace or the 64 MiB portable table.
 - Share distances during Warp binding and prepare dense normal and skin
   buffers with the grid. Allocating these on first movement increased a
   100,000-face first drag from about 8 to 18 ms, even though subsequent

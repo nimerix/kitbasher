@@ -20,6 +20,7 @@ it('reuses the shared weights without changing summation order, including after 
     // Once per scan, then once more to polish after flipping diagonals.
     expect(build).toHaveBeenCalledTimes(3);
     expect(build.mock.results[1].value?.kernel?.filter).toBeTypeOf('function');
+    expect(build.mock.results[2].value?.kernel).toBe(build.mock.results[1].value?.kernel);
     vi.stubGlobal('WebAssembly', undefined);
     const portable = run();
     expect(build.mock.results[4].value?.kernel?.filter).toBeUndefined();
@@ -43,6 +44,23 @@ it('falls back for a high-degree fan without allocating a quadratic table', () =
   const n = 4096;
   const start = Uint32Array.of(0, n);
   expect(filter.normalPairs(start, new Uint32Array(n), new Uint32Array(n * 3))).toBeNull();
+});
+
+it('reuses only a workspace that can fit every distinct pair', () => {
+  // Two copies share all three corners. Each counts as one neighbour
+  // even though the fan sizes suggest three times as many visits.
+  const n = 4096;
+  const start = Uint32Array.from({ length: (3 * n) / 2 + 1 }, (_, i) => i * 2);
+  const faces = Uint32Array.from({ length: 3 * n }, (_, i) => 2 * Math.floor(i / 6) + (i % 2));
+  const corners = Uint32Array.from({ length: 3 * n }, (_, i) => 3 * Math.floor(i / 6) + (i % 3));
+  const short = filterKernel(n, n - 2);
+  expect(short).not.toBeNull();
+  expect(filter.normalPairs(start, faces, corners, short)).toBeNull();
+  const exact = filterKernel(n, n)!;
+  const rows = filter.normalPairs(start, faces, corners, exact)!;
+  expect(rows.kernel).toBe(exact);
+  expect(rows.start[n]).toBe(n);
+  expect(rows.ids[n - 1]).toBe(n - 2);
 });
 
 it('bounds the table when many triangles share one vertex or edge', () => {

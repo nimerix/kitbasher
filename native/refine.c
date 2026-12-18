@@ -199,13 +199,15 @@ double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
 __attribute__((import_module("env"), import_name("exp")))
 extern double host_exp(double);
 
+// The low 20 bits identify the neighbouring face. Reverse visits use the
+// high 12 bits to recover its earlier weight without a second lookup table.
 void bias(u32 n, const u32 *start, const u32 *ids, const double *centre,
           double spatial, double *bias) {
     u32 cursor = 0;
     for (u32 f = 0; f < n; f++) {
         const double x = centre[3*f], y = centre[3*f+1], z = centre[3*f+2];
         for (u32 i = start[f]; i < start[f+1]; i++) {
-            const u32 g = ids[i];
+            const u32 g = ids[i] & 0xfffff;
             if (g <= f) continue;
             const double dx = centre[3*g] - x;
             const double dy = centre[3*g+1] - y;
@@ -215,7 +217,7 @@ void bias(u32 n, const u32 *start, const u32 *ids, const double *centre,
     }
 }
 
-void bilateral(u32 n, const u32 *start, const u32 *ids, const u32 *pair,
+void bilateral(u32 n, const u32 *start, const u32 *ids, const u32 *first,
                const double *bias, double *values, const double *area,
                double similar, const double *current, double *next) {
     u32 cursor = 0;
@@ -223,7 +225,7 @@ void bilateral(u32 n, const u32 *start, const u32 *ids, const u32 *pair,
         const double nx = current[3*f], ny = current[3*f+1], nz = current[3*f+2];
         double sx = area[f]*nx, sy = area[f]*ny, sz = area[f]*nz;
         for (u32 i = start[f]; i < start[f+1]; i++) {
-            const u32 g = ids[i];
+            const u32 g = ids[i] & 0xfffff;
             const double x = current[3*g], y = current[3*g+1], z = current[3*g+2];
             double w;
             if (g > f) {
@@ -231,7 +233,7 @@ void bilateral(u32 n, const u32 *start, const u32 *ids, const u32 *pair,
                 w = host_exp(bias[cursor] - (dx*dx + dy*dy + dz*dz) * similar);
                 values[cursor++] = w;
             } else {
-                w = values[pair[i]];
+                w = values[first[g] + (ids[i] >> 20)];
             }
             w *= area[g];
             sx += w*x;

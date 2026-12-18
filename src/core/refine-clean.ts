@@ -517,8 +517,8 @@ function cleanPass(
   if (polishing) {
     check();
     if (flipped.length) {
-      work.pairs = undefined;
       indexFaces(work.corners, work.faceStart, work.faces);
+      work.pairs = normalPairs(work.faceStart, work.faces, work.corners, work.pairs?.kernel);
     }
     const aligned = position.slice();
     let done = 0;
@@ -918,6 +918,7 @@ function sharpenBends(
     sharpenRings,
     strength,
     limit,
+    work.pairs?.kernel,
   );
   const stamp = new Int32Array(sharpen ? 0 : count).fill(-1);
   const queue = new Uint32Array(sharpen ? 0 : count);

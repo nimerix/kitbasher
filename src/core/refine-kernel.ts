@@ -42,16 +42,20 @@ export function sharpenKernel(
   rings: number,
   strength: number,
   limit: number,
+  reuse?: ReturnType<typeof filterKernel>,
 ) {
   const count = start.length - 1;
   if (count < 4096) return null;
   const arrays = [position, normal, start, neighbours];
-  const kernel = createKernel(
-    arrays.reduce((bytes, a) => bytes + a.byteLength, traversalBytes(count)),
-  );
+  const bytes = arrays.reduce((size, a) => size + a.byteLength, traversalBytes(count));
+  // Between smoothing passes the weights and face geometry are disposable.
+  // Keep the adjacency starting at reuse.start intact.
+  const shared = reuse && bytes + page <= reuse.start.byteOffset ? reuse.scratch : null;
+  const kernel = shared ?? createKernel(bytes);
   if (!kernel) return null;
   const [p, n, offsets, links, queue] = copyArrays(kernel.buffer, page, arrays);
   const stamps = queue + (count + 1) * 4;
+  if (shared) new Uint32Array(kernel.buffer, stamps, count).fill(0);
   const regular = regularRows(start);
   const sharpen = kernel.exports.sharpen as (...params: number[]) => number;
   return (v: number) =>
@@ -176,7 +180,7 @@ export function smoothingKernel(count: number, edges: number, radius: number) {
  * The degree bound is even, so both banks of doubles are aligned. */
 export function filterKernel(count: number, capacity: number) {
   if (count < 4096) return null;
-  const kernel = createKernel(16 * capacity + 60 * count + 4);
+  const kernel = createKernel(12 * capacity + 64 * count + 4);
   if (!kernel) return null;
   const { buffer, exports } = kernel;
   const values = new Float64Array(buffer, page, capacity / 2),
@@ -186,7 +190,7 @@ export function filterKernel(count: number, capacity: number) {
     areas = new Float64Array(buffer, centres.byteOffset + 24 * count, count),
     start = new Uint32Array(buffer, areas.byteOffset + 8 * count, count + 1),
     ids = new Uint32Array(buffer, start.byteOffset + start.byteLength, capacity),
-    pair = new Uint32Array(buffer, ids.byteOffset + ids.byteLength, capacity);
+    first = new Uint32Array(buffer, ids.byteOffset + ids.byteLength, count);
   const prepare = exports.bias as (...args: number[]) => void;
   const bilateral = exports.bilateral as (...args: number[]) => void;
   function filter(
@@ -209,7 +213,7 @@ export function filterKernel(count: number, capacity: number) {
         count,
         start.byteOffset,
         ids.byteOffset,
-        pair.byteOffset,
+        first.byteOffset,
         bias.byteOffset,
         values.byteOffset,
         areas.byteOffset,
@@ -244,5 +248,5 @@ export function filterKernel(count: number, capacity: number) {
     return true;
   }
   const geometry = { normal: normals, centre: centres, area: areas };
-  return { values, bias, start, ids, pair, geometry, filter, fit };
+  return { values, bias, start, ids, first, geometry, filter, fit, scratch: kernel };
 }
