@@ -134,15 +134,22 @@ export function redistribute(
     return agree >= 2;
   }
   // A local pass alternates with an angle correction on the same faces.
+  // On the full surface a few pinched faces can need many rounds.
+  // A previously valid projection depends only on its three vertices.
+  const latest = localFaces ? undefined : new Uint8Array(mobility.length);
   const limit = localFaces?.length ?? index.length / 3;
   for (let round = 0; round < (localFaces ? 1 : 18); round++) {
     check();
     let count = 0;
     for (let t = 0; t < limit; t++) {
       const i = localFaces ? localFaces[t] : 3 * t;
-      const x = index[i] * 3,
-        y = index[i + 1] * 3,
-        z = index[i + 2] * 3;
+      const v0 = index[i],
+        v1 = index[i + 1],
+        v2 = index[i + 2];
+      if (latest && latest[v0] < round && latest[v1] < round && latest[v2] < round) continue;
+      const x = 3 * v0,
+        y = 3 * v1,
+        z = 3 * v2;
       const b = p[y] - p[x],
         c = p[y + 1] - p[x + 1],
         d = p[y + 2] - p[x + 2];
@@ -158,7 +165,11 @@ export function redistribute(
       const length = norm(ax, ay, az);
       let current = nx * ax + ny * ay + nz * az;
       let minimum = Math.max(0.2 * area[i / 3], 0.28 * length);
-      if (current >= minimum || !area[i / 3] || repaired?.(i)) continue;
+      if (current >= minimum || !area[i / 3]) continue;
+      // A failed projection can also depend on adjacent triangles via
+      // repaired and onSheet. Revisit it even when its corners stayed put.
+      if (latest) latest[v0] = latest[v1] = latest[v2] = round + 1;
+      if (repaired?.(i)) continue;
       // A triangle moved from a rounded edge to a flat face can have
       // small projected area just because it turned. When its neighbours
       // confirm the new plane, spread its corners within that plane.
@@ -237,28 +248,34 @@ function crossingTest({ mesh, index, step, check }: Scan, p: Float64Array) {
   };
   return (active: Uint8Array, refit: boolean, flag: (t: number) => void) => {
     if (refit) refitSpatialIndex(tree);
-    for (let t = 0; t < mesh.triangleCount; t++) {
+    // Reuse a single visitor for every active triangle in this pass.
+    let t = 0,
+      x = 0,
+      y = 0,
+      z = 0;
+    const visit = (j: number) => {
+      if (j <= t && active[j]) return false;
+      for (let k = 3 * j; k < 3 * j + 3; k++)
+        if (index[k] === x || index[k] === y || index[k] === z) return false;
+      read(tri, p, j);
+      if (!spans(primary, tri)) return false;
+      tri.getPlane(secondary);
+      if (spans(secondary, face) && face.intersectsTriangle(tri) && !existed(t, j)) {
+        flag(t);
+        flag(j);
+      }
+      return false;
+    };
+    for (; t < mesh.triangleCount; t++) {
       if ((t & 8191) === 0) check();
       if (!active[t]) continue;
-      const x = index[t * 3],
-        y = index[t * 3 + 1],
-        z = index[t * 3 + 2];
+      x = index[t * 3];
+      y = index[t * 3 + 1];
+      z = index[t * 3 + 2];
       read(face, p, t);
       face.getPlane(primary);
       box.makeEmpty().expandByPoint(face.a).expandByPoint(face.b).expandByPoint(face.c);
-      query(box, (j) => {
-        if (j <= t && active[j]) return false;
-        for (let k = 3 * j; k < 3 * j + 3; k++)
-          if (index[k] === x || index[k] === y || index[k] === z) return false;
-        read(tri, p, j);
-        if (!spans(primary, tri)) return false;
-        tri.getPlane(secondary);
-        if (spans(secondary, face) && face.intersectsTriangle(tri) && !existed(t, j)) {
-          flag(t);
-          flag(j);
-        }
-        return false;
-      });
+      query(box, visit);
     }
   };
 }
@@ -375,18 +392,26 @@ export function safePositions(
         flag(i / 3);
     }
     for (let v = 0; v < n; v++) {
-      for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++)
-        for (let k = triangleStart[v]; k < j; k++) {
-          const x = trianglesOf[j],
-            y = trianglesOf[k];
+      const first = triangleStart[v],
+        end = triangleStart[v + 1];
+      for (let j = first + 1; j < end; j++) {
+        const x = trianglesOf[j],
+          i = x * 3;
+        const nx = after[i],
+          ny = after[i + 1],
+          nz = after[i + 2];
+        for (let k = first; k < j; k++) {
+          const y = trianglesOf[k],
+            q = y * 3;
           if (
-            dot(after, 3 * x, after, 3 * y) < -0.85 &&
-            dot(before, 3 * x, before, 3 * y) > -0.85
+            nx * after[q] + ny * after[q + 1] + nz * after[q + 2] < -0.85 &&
+            dot(before, i, before, q) > -0.85
           ) {
             flag(x);
             flag(y);
           }
         }
+      }
     }
     return !flagged.size;
   }

@@ -28,7 +28,11 @@ import { retainRecesses, settlePatchBorders } from '../../src/core/reconstruct/f
 import { fitFlares } from '../../src/core/reconstruct/flares';
 import { fitForms, yieldToEdges } from '../../src/core/reconstruct/forms';
 import { fittingFrame } from '../../src/core/reconstruct/frame';
-import { safePositions } from '../../src/core/reconstruct/guard';
+import {
+  normal as faceNormal,
+  redistribute,
+  safePositions,
+} from '../../src/core/reconstruct/guard';
 import { supportGuides } from '../../src/core/reconstruct/guides';
 import { settleJoins } from '../../src/core/reconstruct/joins';
 import { polygon } from '../../src/core/reconstruct/polygon';
@@ -1533,6 +1537,32 @@ describe('Reconstruct', () => {
     expect(result.moved.some((v) => fixed.has(v))).toBe(false);
     expect(result.creases.some((v) => fixed.has(v))).toBe(false);
     expect(solve(model, { triangles: new Uint32Array() }).result.moved.length).toBe(0);
+  });
+
+  it('propagates area corrections to previously valid faces in traversal order', () => {
+    const { mesh, topology, step } = modelOf(new PlaneGeometry(8, 8, 8, 8));
+    let rounds = 0;
+    const scan = scanOf(mesh, topology, step, () => rounds++);
+    const normals = new Float64Array(scan.index.length);
+    const areas = new Float64Array(mesh.triangleCount);
+    const faces = Array.from(areas, (_, i) => 3 * i);
+    for (const i of faces) areas[i / 3] = faceNormal(mesh.position, scan.index, i, normals);
+    const pin = new Float32Array(mesh.weldedCount);
+    const mobility = new Float32Array(mesh.weldedCount).fill(1);
+    const actual = mesh.position.slice();
+    for (let i = 0; i < actual.length; i += 3) {
+      if (actual[i] === 0 && actual[i + 1] === 0) {
+        actual[i] = 3.7;
+        actual[i + 1] = 1.1;
+      }
+    }
+    const reference = actual.slice();
+    redistribute(scan, actual, pin, mobility, normals, areas);
+    expect(rounds).toBeGreaterThan(1);
+    // The local projection always visits all supplied faces for one round.
+    for (let pass = 0; pass < 18; pass++)
+      redistribute(scan, reference, pin, mobility, normals, areas, undefined, faces);
+    expect(actual).toEqual(reference);
   });
 
   it('keeps a fitted plane flat where the source turned up into a lip', () => {
