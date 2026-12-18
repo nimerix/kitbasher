@@ -73,6 +73,7 @@ import {
   useEditor,
 } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
+import { useSnapOnPause } from '../hooks/useSnapOnPause';
 import type { SnapDrag } from '../core/snap-move';
 import { PrecisionDrag } from '../core/precision';
 import { FreeTransformController, FreeTransformPrompt } from './FreeTransform';
@@ -524,6 +525,7 @@ const PartMesh = memo(function PartMesh({
 });
 
 function TransformGizmo() {
+  const { resumeOnPause, cancelSnapPreview } = useSnapOnPause();
   const freeTransform = useEditor((s) => !!s.freeTransform);
   const selected = useEditor((s) => s.selected),
     tool = useEditor((s) => s.tool),
@@ -549,6 +551,7 @@ function TransformGizmo() {
   const getRoot = useThree((s) => s.get);
   const finishDrag = useCallback(() => {
     if (!dragging.current) return;
+    cancelSnapPreview();
     dragging.current = false;
     // A drag keeps each frame short, so finish avoiding other parts now that it has ended.
     start.current?.settle?.();
@@ -557,7 +560,7 @@ function TransformGizmo() {
     if (cameraControls && 'enabled' in cameraControls) cameraControls.enabled = true;
     setDragVersion((version) => version + 1);
     invalidate();
-  }, [getRoot, invalidate]);
+  }, [getRoot, invalidate, cancelSnapPreview]);
   useEffect(() => {
     const cancel = () => {
       if (!dragging.current) return;
@@ -677,6 +680,9 @@ function TransformGizmo() {
           };
           apply(false);
           drag.settle = useEditor.getState().view.clip.enabled ? () => apply(true) : undefined;
+          resumeOnPause(drag.snapDrag, () => {
+            if (start.current === drag) apply(false);
+          });
         }}
       />
     </>

@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { Vector3 } from 'three';
 import { useThree } from '@react-three/fiber';
 import { Check, MousePointer2, X } from 'lucide-react';
+import { useSnapOnPause } from '../hooks/useSnapOnPause';
 import { FreeTransformMotion } from '../core/free-transform';
 import { matchKeyAction } from '../core/keybindings';
 import { usePreferences } from '../core/preferences';
@@ -11,6 +12,7 @@ import { selectedSnapKind, useEditor } from '../core/store';
 /** Own the entire confirm click so it never also selects a part or starts camera orbit. */
 export function FreeTransformController() {
   const { camera, gl, invalidate } = useThree();
+  const { resumeOnPause, cancelSnapPreview } = useSnapOnPause();
   const sessionId = useEditor((s) => s.freeTransform?.id);
   const pointer = useRef<{ x: number; y: number } | null>(null);
   const suppress = useRef<number | null>(null);
@@ -95,6 +97,12 @@ export function FreeTransformController() {
           state.view.snap ? step : null,
         ),
       );
+      resumeOnPause(session.snapDrag, () => {
+        const state = useEditor.getState();
+        if (state.freeTransform?.id !== sessionId) return;
+        state.previewFreeTransform(state.freeTransform.patches);
+        invalidate();
+      });
       invalidate();
     };
     update.current = (event) => {
@@ -157,6 +165,7 @@ export function FreeTransformController() {
     window.addEventListener('resize', cancel);
     document.addEventListener('visibilitychange', visibility);
     return () => {
+      cancelSnapPreview();
       update.current = null;
       window.removeEventListener('keydown', key, true);
       window.removeEventListener('keyup', up, true);
@@ -167,7 +176,7 @@ export function FreeTransformController() {
       cancel();
       invalidate();
     };
-  }, [sessionId, camera, gl.domElement, invalidate]);
+  }, [sessionId, camera, gl.domElement, invalidate, resumeOnPause, cancelSnapPreview]);
   return null;
 }
 

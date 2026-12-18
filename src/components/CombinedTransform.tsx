@@ -18,6 +18,7 @@ import { translationIsPinned } from '../core/constraints';
 import { transformSelection, warpMovesFromPatches } from '../core/transform-selection';
 import { finishWarpDrag, useEditor, type WarpBaseline } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
+import { useSnapOnPause } from '../hooks/useSnapOnPause';
 import { usePreferences } from '../core/preferences';
 
 const colors = ['#ed8883', '#9bc78b', '#88b4ef'];
@@ -114,6 +115,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
     viewRing = useRef<Group>(null),
     worldSize = useRef(1);
   const { camera, size, invalidate, get, setEvents } = useThree();
+  const { resumeOnPause, cancelSnapPreview } = useSnapOnPause();
   const [hover, setHover] = useState('');
   const [version, setVersion] = useState(0);
   const drag = useRef<{
@@ -161,6 +163,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
   const finish = useCallback(() => {
     const current = drag.current;
     if (!current) return;
+    cancelSnapPreview();
     // Every drag of control points ends in the session, which records it as one undo step.
     if (current.warp)
       finishWarpDrag(current.warp, warpMovesFromPatches(current.warp.selection, current.patches));
@@ -177,7 +180,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
     setHover('');
     setVersion((value) => value + 1);
     invalidate();
-  }, [apply, get, invalidate]);
+  }, [apply, get, invalidate, cancelSnapPreview]);
 
   useEffect(() => {
     window.addEventListener('blur', finish);
@@ -337,6 +340,9 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
       current.snapDrag.alt = event.altKey;
       current.patches = patches;
       apply(patches, false);
+      resumeOnPause(current.snapDrag, () => {
+        if (drag.current === current) apply(patches, false);
+      });
     },
     onPointerUp: (event: ThreeEvent<PointerEvent>) => {
       event.stopPropagation();
