@@ -19,6 +19,8 @@ import {
   Vector3,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { setMeshBounds } from './mesh-arrays';
+import { refitSpatialIndex } from './spatial-index';
 import {
   binaryGeometry,
   partMatrix,
@@ -1134,12 +1136,13 @@ function abortWarpBuild() {
 /** Reuse the source's indirect triangle order, with private bounds for the deformed mesh. */
 export function refitWarpTree(source: BufferGeometry, geometry: BufferGeometry) {
   if (geometry.boundsTree) {
-    geometry.boundsTree.refit();
+    if (geometry.boundsTree instanceof MeshBVH) refitSpatialIndex(geometry.boundsTree);
+    else geometry.boundsTree.refit();
   } else if (source.boundsTree) {
     const data = MeshBVH.serialize(source.boundsTree as MeshBVH, { cloneBuffers: false });
     const roots = data.roots.map((root) => root.slice(0));
     const tree = MeshBVH.deserialize({ ...data, roots }, geometry, { setIndex: false });
-    tree.refit();
+    refitSpatialIndex(tree);
     geometry.boundsTree = tree;
   }
 }
@@ -2063,8 +2066,7 @@ function appliedWarpGeometry(source: BufferGeometry, output: WarpOutput) {
   const color = source.getAttribute('color');
   if (color) geometry.setAttribute('color', color);
   refitWarpTree(source, geometry);
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
+  setMeshBounds(geometry, output.positions);
   return geometry;
 }
 

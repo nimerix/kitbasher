@@ -1,7 +1,7 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane } from 'three';
 import { ExtendedTriangle } from 'three-mesh-bvh';
 import { boxQuery } from '../box-query';
-import { buildSpatialIndex } from '../spatial-index';
+import { buildSpatialIndex, refitSpatialIndex } from '../spatial-index';
 import { sliverTriangle, vertexNormal } from '../refine-mesh';
 import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
 
@@ -236,7 +236,7 @@ function crossingTest({ mesh, index, step, check }: Scan, p: Float64Array) {
     return spans(secondary, before) && before.intersectsTriangle(otherBefore);
   };
   return (active: Uint8Array, refit: boolean, flag: (t: number) => void) => {
-    if (refit) tree.refit();
+    if (refit) refitSpatialIndex(tree);
     for (let t = 0; t < mesh.triangleCount; t++) {
       if ((t & 8191) === 0) check();
       if (!active[t]) continue;

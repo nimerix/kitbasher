@@ -11,7 +11,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { afterEach, expect, it, vi } from 'vitest';
 import { boxQuery } from '../../src/core/box-query';
-import { buildSpatialIndex } from '../../src/core/spatial-index';
+import { buildSpatialIndex, refitSpatialIndex } from '../../src/core/spatial-index';
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -130,6 +130,50 @@ it('leaves partial draw ranges, group gaps and unsupported runtimes to the libra
   expect(deserialize).not.toHaveBeenCalled();
 });
 
+it('keeps refits bit-exact across mirrored edits, signed zeros and unchanged leaves', () => {
+  const doubles = new PlaneGeometry(12, 10, 90, 60);
+  doubles.setAttribute(
+    'position',
+    new BufferAttribute(new Float64Array(doubles.attributes.position.array), 3),
+  );
+  for (const geometry of [
+    doubles,
+    new SphereGeometry(1, 256, 144).toNonIndexed(),
+    new BoxGeometry(2, 3, 4, 48, 48, 48),
+  ]) {
+    const tree = buildSpatialIndex(geometry);
+    const expected = MeshBVH.deserialize(MeshBVH.serialize(tree), geometry, { setIndex: false });
+    const fallback = vi.spyOn(tree, 'refit');
+    const xyz = geometry.attributes.position.array;
+    for (let k = 0; k < 5; k++) {
+      if (k === 0) geometry.scale(-1.3, 0.4, 1);
+      if (k === 1 || k === 3) {
+        for (let i = 0; i < xyz.length / 2; i += 3) {
+          xyz[i] += 0.005;
+          xyz[i + 2] = i % 2 === 0 ? -0 : 0;
+        }
+      }
+      refitSpatialIndex(tree);
+      expected.refit();
+      sameTree(expected, tree);
+    }
+    expect(fallback).not.toHaveBeenCalled();
+  }
+});
+
+it('uses the library to update direct trees and custom position attributes', () => {
+  const geometry = new PlaneGeometry(10, 8, 80, 80);
+  const direct = new MeshBVH(geometry);
+  const indirect = buildSpatialIndex(geometry);
+  const a = vi.spyOn(direct, 'refit'),
+    b = vi.spyOn(indirect, 'refit');
+  refitSpatialIndex(direct);
+  vi.spyOn(geometry.attributes.position, 'getX');
+  refitSpatialIndex(indirect);
+  expect(a).toHaveBeenCalledOnce();
+  expect(b).toHaveBeenCalledOnce();
+});
+
 it.skipIf(!process.env.KITBASHER_INDEX_BENCH)(
   'compares midpoint index construction on three million triangles',
   () => {
@@ -151,6 +195,37 @@ it.skipIf(!process.env.KITBASHER_INDEX_BENCH)(
       samples.push({ libraryMs: a.ms, packedMs: b.ms });
     }
     console.log(JSON.stringify({ samples }));
+  },
+  60_000,
+);
+
+it.skipIf(!process.env.KITBASHER_INDEX_BENCH)(
+  'compares full index refits after changing a band of a scan',
+  () => {
+    const sphere = new SphereGeometry(50, 640, 401);
+    sphere.deleteAttribute('uv');
+    const time = (update: () => void) => {
+      const start = performance.now();
+      update();
+      return performance.now() - start;
+    };
+    for (const geometry of [sphere, sphere.toNonIndexed()]) {
+      const packed = buildSpatialIndex(geometry);
+      const library = MeshBVH.deserialize(MeshBVH.serialize(packed), geometry, { setIndex: false });
+      const points = geometry.attributes.position.array;
+      const samples = [];
+      for (let i = 0; i < 10; i++) {
+        for (let p = Math.floor(points.length / 3); p < points.length * 0.49; p += 3)
+          points[p] += i % 2 ? -0.5 : 0.5;
+        const stock = () => library.refit(),
+          update = () => refitSpatialIndex(packed);
+        const a = time(i % 2 ? stock : update),
+          b = time(i % 2 ? update : stock);
+        sameTree(library, packed);
+        samples.push({ libraryMs: i % 2 ? a : b, packedMs: i % 2 ? b : a });
+      }
+      console.log(JSON.stringify({ indexed: !!geometry.index, refit: samples }));
+    }
   },
   60_000,
 );

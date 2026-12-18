@@ -16,6 +16,7 @@ import {
   type Raycaster,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { refitSpatialIndex } from './spatial-index';
 import { packedVectors, setMeshBounds } from './mesh-arrays';
 import type { SculptBrush } from './types';
 
@@ -1515,7 +1516,7 @@ export class SculptMesh {
     const data = MeshBVH.serialize(sourceTree, { cloneBuffers: false });
     const roots = data.roots.map((root) => root.slice(0));
     const tree = MeshBVH.deserialize({ ...data, roots }, geometry, { setIndex: false });
-    if (this.editedFaceCount * 4 > this.faceCount) tree.refit();
+    if (this.editedFaceCount * 4 > this.faceCount) refitSpatialIndex(tree);
     else {
       const dirtyBounds = new Box3();
       const sourcePosition = this.source.getAttribute('position');

@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, type BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { directAttribute } from './mesh-arrays';
 import { kernelFactory, page } from './geometry-kernel';
 import binary from './spatial-wasm';
 
@@ -96,4 +97,125 @@ export function buildSpatialIndex(geometry: BufferGeometry, options: IndexOption
     geometry.boundingBox = tree.getBoundingBox(new Box3());
   options.onProgress?.(1);
   return tree;
+}
+
+/** Refit an unchanged triangle layout in three-mesh-bvh's version 1 format.
+ * Parents precede both children, so a reverse pass can merge each changed
+ * pair once. Keep all node IDs, face order and the existing buffers intact. */
+export function refitSpatialIndex(tree: MeshBVH) {
+  const { geometry } = tree;
+  const position = geometry.getAttribute('position');
+  const index = geometry.index?.array;
+  if (
+    !tree.indirect ||
+    (index?.length ?? position.count) < 4096 * 3 ||
+    !directAttribute(position) ||
+    position.itemSize !== 3 ||
+    !(position.array instanceof Float32Array || position.array instanceof Float64Array)
+  )
+    return tree.refit();
+
+  const data = MeshBVH.serialize(tree, { cloneBuffers: false });
+  const { roots, indirectBuffer: order } = data;
+  if (
+    !order ||
+    !('version' in data) ||
+    data.version !== 1 ||
+    roots.length !== 1 ||
+    !roots[0].byteLength ||
+    roots[0].byteLength % bytesPerNode
+  )
+    return tree.refit();
+
+  const points = position.array;
+  const bounds = new Float32Array(roots[0]),
+    words = new Uint32Array(roots[0]);
+  const changed = new Uint8Array(bounds.length / 8);
+  for (let at = bounds.length - 8; at >= 0; at -= 8) {
+    const tag = words[at + 7],
+      offset = words[at + 6];
+    if (tag < 0xffff0000) {
+      const left = at + 8,
+        right = at + 8 * offset;
+      if (!changed[left / 8] && !changed[right / 8]) continue;
+      for (let k = 0; k < 3; k++) {
+        const a = bounds[left + k],
+          b = bounds[right + k],
+          c = bounds[left + k + 3],
+          d = bounds[right + k + 3];
+        bounds[at + k] = a < b ? a : b;
+        bounds[at + k + 3] = c > d ? c : d;
+      }
+    } else {
+      let x0 = Infinity,
+        y0 = Infinity,
+        z0 = Infinity,
+        x1 = -Infinity,
+        y1 = -Infinity,
+        z1 = -Infinity;
+      const end = offset + (tag & 0xffff);
+      for (let f = offset; f < end; f++) {
+        const t = 3 * order[f];
+        const a = index ? 3 * index[t] : t * 3;
+        const b = index ? 3 * index[t + 1] : a + 3;
+        const c = index ? 3 * index[t + 2] : a + 6;
+        x0 = Math.min(x0, points[a], points[b], points[c]);
+        x1 = Math.max(x1, points[a], points[b], points[c]);
+        y0 = Math.min(y0, points[a + 1], points[b + 1], points[c + 1]);
+        y1 = Math.max(y1, points[a + 1], points[b + 1], points[c + 1]);
+        z0 = Math.min(z0, points[a + 2], points[b + 2], points[c + 2]);
+        z1 = Math.max(z1, points[a + 2], points[b + 2], points[c + 2]);
+      }
+      if (sameBounds(bounds, at, x0, y0, z0, x1, y1, z1)) continue;
+      // The library keeps the sign of the first zero and skips NaN.
+      // Only changed leaves with such an extremum need the ordered walk.
+      if (!x0 || !y0 || !z0 || !x1 || !y1 || !z1) {
+        x0 = y0 = z0 = Infinity;
+        x1 = y1 = z1 = -Infinity;
+        for (let f = offset; f < end; f++) {
+          const t = 3 * order[f];
+          for (let j = t; j < t + 3; j++) {
+            const v = index ? index[j] * 3 : j * 3;
+            const x = points[v],
+              y = points[v + 1],
+              z = points[v + 2];
+            if (x < x0) x0 = x;
+            if (x > x1) x1 = x;
+            if (y < y0) y0 = y;
+            if (y > y1) y1 = y;
+            if (z < z0) z0 = z;
+            if (z > z1) z1 = z;
+          }
+        }
+        if (sameBounds(bounds, at, x0, y0, z0, x1, y1, z1)) continue;
+      }
+      bounds[at] = x0;
+      bounds[at + 1] = y0;
+      bounds[at + 2] = z0;
+      bounds[at + 3] = x1;
+      bounds[at + 4] = y1;
+      bounds[at + 5] = z1;
+    }
+    changed[at / 8] = 1;
+  }
+}
+
+function sameBounds(
+  bounds: Float32Array,
+  at: number,
+  x0: number,
+  y0: number,
+  z0: number,
+  x1: number,
+  y1: number,
+  z1: number,
+) {
+  return (
+    bounds[at] === x0 &&
+    bounds[at + 1] === y0 &&
+    bounds[at + 2] === z0 &&
+    bounds[at + 3] === x1 &&
+    bounds[at + 4] === y1 &&
+    bounds[at + 5] === z1
+  );
 }

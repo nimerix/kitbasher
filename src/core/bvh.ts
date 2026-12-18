@@ -6,6 +6,7 @@ import { cancelTask, completeTask, failTask, startTask, updateTask } from './act
 import { useEditor } from './store';
 import {
   buildSpatialIndex,
+  refitSpatialIndex,
   spatialIndexOptions as bvhOptions,
   workerIndexTriangles,
 } from './spatial-index';
@@ -69,7 +70,7 @@ function buildInWorker(geometry: BufferGeometry, signal: AbortSignal, taskId: st
             throw new Error('The mesh changed while preparing its surface index.');
           const tree = MeshBVH.deserialize(data.bvh, geometry, { setIndex: false });
           // Its triangles are unchanged, so the tree stands once its bounds follow the edits.
-          if (moved) tree.refit();
+          if (moved) refitSpatialIndex(tree);
           geometry.boundsTree = tree;
           finish();
         } catch (error) {
