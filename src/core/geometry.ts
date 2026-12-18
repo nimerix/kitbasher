@@ -11,6 +11,7 @@ import {
 } from 'three';
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { computedNormals, positionBounds, setMeshBounds } from './mesh-arrays';
 import type {
   AssemblyOperation,
   BinaryGeometry,
@@ -179,6 +180,12 @@ const isNumberList = (value: unknown): value is ArrayLike<number> =>
   Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView));
 
 function allFinite(values: ArrayLike<number>) {
+  if (values instanceof Float32Array) {
+    // Three finite float32s cannot overflow a JS number when added.
+    for (let i = 0; i < values.length; i += 3)
+      if (!Number.isFinite(values[i] + values[i + 1] + values[i + 2])) return false;
+    return true;
+  }
   for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return false;
   return true;
 }
@@ -191,16 +198,17 @@ export function deserializeGeometry(
   prepare = true,
 ): BufferGeometry {
   const positions = data?.positions as ArrayLike<number> | undefined;
-  if (
-    !isNumberList(positions) ||
-    positions.length < 9 ||
-    positions.length % 3 !== 0 ||
-    !allFinite(positions)
-  ) {
+  if (!isNumberList(positions) || positions.length < 9 || positions.length % 3 !== 0)
+    throw new Error('The mesh has invalid vertex positions.');
+  // A non-finite coordinate propagates to an extremum. On the normal
+  // binary path this validates the input while finding its bounds.
+  const box = prepare && positions instanceof Float32Array ? positionBounds(positions) : undefined;
+  if (box ? !Number.isFinite(box.min.lengthSq() + box.max.lengthSq()) : !allFinite(positions)) {
     throw new Error('The mesh has invalid vertex positions.');
   }
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', floatAttribute(positions));
+  const points = positions instanceof Float32Array ? positions : new Float32Array(positions);
+  geometry.setAttribute('position', new BufferAttribute(points, 3));
   const vertexCount = positions.length / 3;
   if (data.indices) {
     const indices: ArrayLike<number> = data.indices;
@@ -230,8 +238,12 @@ export function deserializeGeometry(
   }
   // Scenes saved before normals were stored fall back to computed shading.
   if (prepare) {
-    if (!data.normals) geometry.computeVertexNormals();
-    geometry.computeBoundingSphere();
+    if (!data.normals)
+      geometry.setAttribute(
+        'normal',
+        new BufferAttribute(computedNormals(points, geometry.index?.array), 3),
+      );
+    setMeshBounds(geometry, points, box);
   }
   return geometry;
 }

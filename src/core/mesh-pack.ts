@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
+import { computedNormals, flatNormals, setMeshBounds } from './mesh-arrays';
 import { binaryGeometry, maxBufferBytes } from './geometry';
 import type { BinaryGeometry, PackedAttribute, PackedBlock, PackedLayout } from './types';
 
@@ -124,112 +125,44 @@ function perMesh(values: Uint32Array) {
   return values.subarray(0, 3);
 }
 
-/**
- * The normals a mesh saved without any is given. These are the ones three.js computes, to the
- * last bit, but its own pass over a dense mesh with an index holds the page for seconds.
- */
-function computedNormals(
-  positions: Float32Array,
-  indices?: ArrayLike<number>,
-  limit = positions.length,
-) {
-  // With a lower `limit`, only the vertices before it are computed, from every triangle on them.
-  const normals = new Float32Array(limit);
-  if (!indices) {
-    // Every triangle stands alone, so each gets its own normal on all three corners.
-    for (let at = 0; at < limit; at += 9) {
-      const ax = positions[at] - positions[at + 3],
-        ay = positions[at + 1] - positions[at + 4],
-        az = positions[at + 2] - positions[at + 5];
-      const cx = positions[at + 6] - positions[at + 3],
-        cy = positions[at + 7] - positions[at + 4],
-        cz = positions[at + 8] - positions[at + 5];
-      const x = Math.fround(cy * az - cz * ay),
-        y = Math.fround(cz * ax - cx * az),
-        z = Math.fround(cx * ay - cy * ax);
-      const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
-      normals[at] = normals[at + 3] = normals[at + 6] = x * scale;
-      normals[at + 1] = normals[at + 4] = normals[at + 7] = y * scale;
-      normals[at + 2] = normals[at + 5] = normals[at + 8] = z * scale;
-    }
-    return normals;
-  }
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i] * 3,
-      b = indices[i + 1] * 3,
-      c = indices[i + 2] * 3;
-    const hasA = a < limit,
-      hasB = b < limit,
-      hasC = c < limit;
-    if (!hasA && !hasB && !hasC) continue;
-    const ax = positions[a] - positions[b],
-      ay = positions[a + 1] - positions[b + 1],
-      az = positions[a + 2] - positions[b + 2];
-    const cx = positions[c] - positions[b],
-      cy = positions[c + 1] - positions[b + 1],
-      cz = positions[c + 2] - positions[b + 2];
-    const x = cy * az - cz * ay,
-      y = cz * ax - cx * az,
-      z = cx * ay - cy * ax;
-    // Every sum is taken before any is stored, so a triangle naming a vertex twice adds once.
-    const bx = hasB ? normals[b] + x : 0,
-      by = hasB ? normals[b + 1] + y : 0,
-      bz = hasB ? normals[b + 2] + z : 0;
-    const sx = hasC ? normals[c] + x : 0,
-      sy = hasC ? normals[c + 1] + y : 0,
-      sz = hasC ? normals[c + 2] + z : 0;
-    if (hasA) {
-      normals[a] += x;
-      normals[a + 1] += y;
-      normals[a + 2] += z;
-    }
-    if (hasB) {
-      normals[b] = bx;
-      normals[b + 1] = by;
-      normals[b + 2] = bz;
-    }
-    if (hasC) {
-      normals[c] = sx;
-      normals[c + 1] = sy;
-      normals[c + 2] = sz;
-    }
-  }
-  for (let i = 0; i < normals.length; i += 3) {
-    const x = normals[i],
-      y = normals[i + 1],
-      z = normals[i + 2];
-    const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
-    normals[i] = x * scale;
-    normals[i + 1] = y * scale;
-    normals[i + 2] = z * scale;
-  }
-  return normals;
-}
-
 /** Whether a mesh saved without its normals would be lit the same once they are computed. */
 function normalsFollowTriangles({ positions, indices, normals }: BinaryGeometry) {
   const stored = normals!;
-  const matches = (limit: number) => {
-    let computed: Float32Array;
-    try {
-      computed = computedNormals(positions, indices, limit);
-    } catch {
-      // Too large to hold a second set of normals, so the mesh keeps the ones it has.
-      return false;
-    }
-    for (let i = 0; i < limit; i += 3) {
+  const matches = (computed: Float32Array, offset: number) => {
+    for (let i = 0; i < computed.length; i += 3) {
       const x = computed[i],
         y = computed[i + 1],
         z = computed[i + 2];
       // A triangle without area is never drawn, so its normal cannot show.
       if (x === 0 && y === 0 && z === 0) continue;
-      const distance = (stored[i] - x) ** 2 + (stored[i + 1] - y) ** 2 + (stored[i + 2] - z) ** 2;
+      const at = i + offset;
+      const distance =
+        (stored[at] - x) ** 2 + (stored[at + 1] - y) ** 2 + (stored[at + 2] - z) ** 2;
       if (!(distance <= normalDrift ** 2)) return false;
     }
     return true;
   };
-  // Normals made another way differ almost everywhere, so the first triangles usually settle it.
-  return (stored.length <= normalSample || matches(normalSample)) && matches(stored.length);
+  // A scan can have millions of independent faces. Compare a page at a
+  // time and stop at the first mismatch, without allocating a second scan.
+  if (!indices) {
+    const scratch = new Float32Array(Math.min(stored.length, normalSample));
+    for (let i = 0; i < stored.length; i += normalSample) {
+      const page = positions.subarray(i, i + normalSample);
+      flatNormals(page, scratch);
+      if (!matches(scratch.subarray(0, page.length), i)) return false;
+    }
+    return true;
+  }
+  try {
+    return (
+      (stored.length <= normalSample ||
+        matches(computedNormals(positions, indices, normalSample), 0)) &&
+      matches(computedNormals(positions, indices), 0)
+    );
+  } catch {
+    // Too large to hold a second set of normals, so the mesh keeps the ones it has.
+    return false;
+  }
 }
 
 /** The blocks of values written as they are in memory, `width` bytes each. */
@@ -503,6 +436,7 @@ export async function unpackMesh(
 
   const distinct = await values(layout.positions.blocks, !!layout.positions.map, 'position');
   let positions = distinct;
+  let bounds = distinct;
   if (layout.positions.map) {
     const map = await decode(
       layout.positions.map,
@@ -511,14 +445,19 @@ export async function unpackMesh(
       'decodeIndexSequence',
     );
     const limit = distinct.length / 3;
+    let next = 0;
     positions = new Float32Array(vertices * 3);
     for (let i = 0; i < vertices; i++) {
       const from = map[i];
       if (from >= limit) throw invalid();
+      if (from === next) next++;
       positions[i * 3] = distinct[from * 3];
       positions[i * 3 + 1] = distinct[from * 3 + 1];
       positions[i * 3 + 2] = distinct[from * 3 + 2];
     }
+    // Our encoder numbers positions in order of first use. Only use that
+    // smaller array for bounds when we have seen every id in the map.
+    if (next !== limit) bounds = positions;
   }
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
@@ -537,10 +476,7 @@ export async function unpackMesh(
     'normal',
     new BufferAttribute(normals ?? computedNormals(positions, indices), 3),
   );
-  // Repeats do not move the bounds, so the distinct positions are enough to find them.
-  const bounds = new BufferGeometry().setAttribute('position', new BufferAttribute(distinct, 3));
-  bounds.computeBoundingSphere();
-  geometry.boundingSphere = bounds.boundingSphere;
+  setMeshBounds(geometry, bounds);
   // Saving an opened scene writes these bytes again instead of packing the mesh a second time.
   const { offset, ...placeless } = layout;
   packed.set(geometry, Promise.resolve({ layout: placeless, data }));

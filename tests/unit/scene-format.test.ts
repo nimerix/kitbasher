@@ -372,6 +372,29 @@ describe('binary scene files', () => {
 });
 
 describe('packed meshes', () => {
+  it('bounds only the expanded positions when a file has unused distinct values', async () => {
+    const box = new BoxGeometry(10, 4, 7).toNonIndexed();
+    const { bytes, header, bodyStart } = await open(sceneFileBlob(scene([part('a', box)])));
+    const layout = header.geometries[0];
+    const corners = Uint32Array.from({ length: 36 }, (_, i) => i % 3);
+    const map = MeshoptEncoder.encodeIndexSequence(
+      new Uint8Array(corners.buffer),
+      corners.length,
+      4,
+    );
+    const size = layout.positions.blocks.reduce((n, [, length]) => n + length, 0);
+    const positions = bytes.slice(bodyStart, bodyStart + size);
+    layout.positions.map = [[corners.length, map.length]];
+    header.bodyLength = layout.length = size + map.length;
+    const file = binarySceneFile(3, header, [positions, map.slice()]);
+    const { geometry } = (await readSceneFile(file)).parts[0];
+    const reference = geometry.clone();
+    reference.computeBoundingBox();
+    reference.computeBoundingSphere();
+    expect(geometry.boundingBox).toEqual(reference.boundingBox);
+    expect(geometry.boundingSphere).toEqual(reference.boundingSphere);
+  });
+
   it('stores each position once and puts every vertex back in place', async () => {
     const box = new BoxGeometry(3, 4, 5).toNonIndexed();
     const { layout, geometry } = await reopened(box);
