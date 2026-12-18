@@ -13,12 +13,16 @@ self.onmessage = async ({
   mesh?: BinaryGeometry;
   key: string;
   retain: boolean;
-  options: MeshProcessOptions;
+  options?: MeshProcessOptions;
 }>) => {
   try {
     if (data.mesh) cached = { key: data.key, processor: new MeshProcessor(data.mesh) };
     if (!cached || cached.key !== data.key)
       throw new Error('The prepared mesh is no longer available. Try again.');
+    if (!data.options) {
+      await cached.processor.prepare();
+      return;
+    }
     const result = await cached.processor.process(data.options, (detail) => {
       self.postMessage({ type: 'progress', detail });
     });
@@ -31,7 +35,8 @@ self.onmessage = async ({
     );
     geometry.dispose();
   } catch (error) {
-    self.postMessage({ errorMessage: (error as Error).message });
+    // A speculative failure is retried and reported only when explicitly requested.
+    if (data.options) self.postMessage({ errorMessage: (error as Error).message });
   } finally {
     if (!data.retain) cached = undefined;
   }

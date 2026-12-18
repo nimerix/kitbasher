@@ -1,7 +1,7 @@
 import type { BufferGeometry } from 'three';
 import { liveSession } from './store';
 import { processMeshLocally } from './local-mesh';
-import { binaryGeometry } from './geometry';
+import { binaryGeometry, triangleCount } from './geometry';
 import { geometryKey, restoreGeometry } from './geometry-transfer';
 import type { MeshProcessOptions } from './mesh-processing';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
@@ -40,6 +40,47 @@ function keepWorker(worker: Worker, source: BufferGeometry, key: string) {
   const timer = setTimeout(entry.release, 30_000);
   source.addEventListener('dispose', entry.release);
   idle = entry;
+}
+
+const createWorker = () =>
+  new Worker(new URL('./mesh-processing.worker.ts', import.meta.url), { type: 'module' });
+
+/** Share the same idle slot as a completed reduction. Only start validation
+ * and welding for a bounded input while the user chooses settings. */
+export function prepareMeshWorker(source: BufferGeometry) {
+  if (liveSession) return;
+  let worker: Worker | undefined;
+  try {
+    if (triangleCount(source) > 500_000) return;
+    const key = geometryKey(source);
+    if (idle?.key === key) return;
+    // Structured cloning sends entire buffers, including bytes outside a view.
+    let bytes = source.index?.array.buffer.byteLength ?? 0;
+    for (const name of ['position', 'normal', 'color']) {
+      const attribute = source.getAttribute(name);
+      if (!attribute) continue;
+      if (
+        'data' in attribute ||
+        !(attribute.array instanceof Float32Array) ||
+        attribute.itemSize !== 3
+      )
+        return;
+      bytes += attribute.array.buffer.byteLength;
+    }
+    if (bytes > 32 * 1024 * 1024) return;
+    const mesh = binaryGeometry(source);
+    const previous = idle;
+    previous?.claim();
+    worker = previous?.worker ?? createWorker();
+    worker.onmessage = null;
+    worker.onerror = worker.onmessageerror = () => {
+      if (idle?.worker === worker) idle?.release();
+    };
+    worker.postMessage({ mesh, key, retain: true });
+    keepWorker(worker, source, key);
+  } catch {
+    worker?.terminate();
+  }
 }
 
 /** Never transfer the scene's buffers: exports, undo and picking continue to own them. */
@@ -106,10 +147,7 @@ export function processMeshInWorker(
         if (previous) {
           previous.claim();
           worker = previous.worker;
-        } else
-          worker = new Worker(new URL('./mesh-processing.worker.ts', import.meta.url), {
-            type: 'module',
-          });
+        } else worker = createWorker();
         worker.onmessage = ({ data }) => {
           if (settled) return;
           if (data.type === 'progress') {

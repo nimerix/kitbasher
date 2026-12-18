@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { BufferGeometry } from 'three';
 import { hasAssemblyLinks } from '../core/cut';
 import { triangleCount } from '../core/geometry';
-import { processMeshInWorker } from '../core/mesh-job';
+import { prepareMeshWorker, processMeshInWorker } from '../core/mesh-job';
 import {
   DEFAULT_REMESH_RESOLUTION,
   isRemeshResolution,
@@ -44,6 +44,9 @@ export function MeshProcessingDialog() {
     [],
   );
   const { part } = input;
+  useEffect(() => {
+    if (part) prepareMeshWorker(part.geometry);
+  }, [part]);
   const scene = useEditor((s) => s.scene);
   const linked = part && hasAssemblyLinks(scene, part);
   const close = () => useEditor.getState().setModal(null);

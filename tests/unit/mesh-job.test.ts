@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BoxGeometry } from 'three';
-import { processMeshInWorker, releaseIdleMeshWorker } from '../../src/core/mesh-job';
+import { BoxGeometry, BufferAttribute } from 'three';
+import {
+  prepareMeshWorker,
+  processMeshInWorker,
+  releaseIdleMeshWorker,
+} from '../../src/core/mesh-job';
 import { snapshotGeometry } from '../../src/core/geometry-transfer';
 import { requestTaskCancellation, useActivity } from '../../src/core/activity';
 
@@ -34,6 +38,52 @@ describe('mesh workers', () => {
     return worker;
   }
   const options = { mode: 'decimate' as const, ratio: 0.5, error: 0.01, lockBorder: true };
+
+  it('claims a prepared source without resending live data or starting a second task', async () => {
+    const worker = mockWorker();
+    const source = new BoxGeometry();
+    prepareMeshWorker(source);
+    prepareMeshWorker(source);
+    expect(worker.postMessage).toHaveBeenCalledOnce();
+    expect(worker.postMessage.mock.calls[0]).toHaveLength(1);
+    expect(worker.postMessage.mock.calls[0][0].mesh.positions).toBe(
+      source.attributes.position.array,
+    );
+    expect(worker.postMessage.mock.calls[0][0].options).toBeUndefined();
+    expect(useActivity.getState().tasks).toHaveLength(0);
+    const job = processMeshInWorker(source, options);
+    expect(worker.postMessage.mock.calls[1][0].mesh).toBeUndefined();
+    worker.onmessage!({ data: { geometry: snapshotGeometry(new BoxGeometry()), error: 0 } });
+    (await job).geometry.dispose();
+    expect(worker.terminate).not.toHaveBeenCalled();
+    source.dispose();
+    expect(worker.terminate).toHaveBeenCalledOnce();
+  });
+
+  it('skips a small view of an oversized buffer before cloning it', () => {
+    const worker = mockWorker();
+    const source = new BoxGeometry();
+    const backing = new ArrayBuffer(33 * 1024 * 1024);
+    source.setAttribute('position', new BufferAttribute(new Float32Array(backing, 0, 72), 3));
+    prepareMeshWorker(source);
+    expect(worker.postMessage).not.toHaveBeenCalled();
+  });
+
+  it('retries a failed warmup and resends a changed source', async () => {
+    const worker = mockWorker();
+    const source = new BoxGeometry();
+    prepareMeshWorker(source);
+    worker.onerror!({ message: 'Worker unavailable' });
+    expect(useActivity.getState().tasks).toHaveLength(0);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+    prepareMeshWorker(source);
+    source.attributes.position.needsUpdate = true;
+    const job = processMeshInWorker(source, options);
+    expect(worker.postMessage.mock.calls[2][0].mesh).toBeDefined();
+    worker.onmessage!({ data: { errorMessage: 'Cannot process' } });
+    await expect(job).rejects.toThrow('Cannot process');
+    expect(worker.terminate).toHaveBeenCalledTimes(2);
+  });
 
   it('reuses prepared input, invalidates changed attributes, and evicts on disposal', async () => {
     const worker = mockWorker(),

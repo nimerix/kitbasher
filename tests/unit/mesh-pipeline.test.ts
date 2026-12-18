@@ -330,6 +330,20 @@ describe('prepared mesh reuse', () => {
       }
   });
 
+  it('welds only once when settings arrive during preparation', async () => {
+    const data = binaryGeometry(new BoxGeometry(8, 4, 12, 5, 4, 3).toNonIndexed());
+    const processor = new MeshProcessor(data);
+    const options = { mode: 'decimate' as const, ratio: 0.25, error: 0.01, lockBorder: true };
+    const stages: string[] = [];
+    const note = (detail: string) => stages.push(detail);
+    const [, result] = await Promise.all([
+      processor.prepare(note),
+      processor.process(options, note),
+    ]);
+    expect(stages.filter((detail) => detail === 'Welding identical vertices')).toHaveLength(1);
+    expect(result).toEqual(await processMesh(data, options));
+  });
+
   it('returns the same reduction and remesh as cold processing, including after transfer', async () => {
     const data = binaryGeometry(new BoxGeometry(10, 10, 10, 24, 24, 24).toNonIndexed());
     const before = structuredClone(data);

@@ -133,6 +133,21 @@ export class MeshProcessor {
     private readonly kernels = wasmMeshKernels,
   ) {}
 
+  /** Validate and weld only the source. The operation and its settings can come later. */
+  async prepare(onProgress?: (detail: string) => void) {
+    if (this.prepared) return;
+    onProgress?.('Validating mesh');
+    // Check imported data without computing normals and bounds only to discard them.
+    deserializeGeometry(this.data!, false).dispose();
+    onProgress?.('Loading mesh processor');
+    await MeshoptSimplifier.ready;
+    // A request may reach the worker while its initial module is still loading.
+    if (this.prepared) return;
+    onProgress?.('Welding identical vertices');
+    this.prepared = compact(this.data!);
+    this.data = undefined;
+  }
+
   async process(options: MeshProcessOptions, onProgress?: (detail: string) => void) {
     if (!options || !['decimate', 'remesh'].includes(options.mode))
       throw new Error('Choose reduction or remeshing.');
@@ -146,17 +161,9 @@ export class MeshProcessor {
         `Voxel resolution must be a whole number from ${MIN_REMESH_RESOLUTION} to ${MAX_REMESH_RESOLUTION}.`,
       );
     }
-    if (!this.prepared) {
-      onProgress?.('Validating mesh');
-      // Check imported data without computing normals and bounds only to discard them.
-      deserializeGeometry(this.data!, false).dispose();
-      onProgress?.('Loading mesh processor');
-      await MeshoptSimplifier.ready;
-      onProgress?.('Welding identical vertices');
-      this.prepared = compact(this.data!);
-      this.data = undefined;
-    } else onProgress?.('Reusing prepared mesh');
-    const data = this.prepared;
+    if (this.prepared) onProgress?.('Reusing prepared mesh');
+    else await this.prepare(onProgress);
+    const data = this.prepared!;
     const indices = data.indices as Uint32Array;
     if (options.mode === 'decimate') {
       const target = Math.max(3, Math.floor((indices.length / 3) * options.ratio) * 3);
