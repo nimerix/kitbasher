@@ -121,7 +121,10 @@ let meshBlobs = new WeakMap<Uint8Array[], WeakRef<Blob>>();
 
 function appendPackedMesh(body: BlobPart[], data: Uint8Array[], bytes: number) {
   if (bytes < 256 * 1024 || bytes > blobChunkBytes || typeof WeakRef === 'undefined') {
-    for (const block of data) body.push(...blobParts(block));
+    for (const block of data) {
+      if (block.byteLength <= blobChunkBytes) body.push(block as Uint8Array<ArrayBuffer>);
+      else body.push(...blobParts(block));
+    }
     return;
   }
   let chunk = meshBlobs.get(data)?.deref();
@@ -177,6 +180,22 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
   prefix.setUint32(12, 0, true);
   prefix.setBigUint64(16, BigInt(headerLength - prefixLength), true);
   headerBytes.set(encoded, prefixLength);
+  // Copying thousands of tiny sections into a bounded buffer is cheaper
+  // than passing each one to the browser. Don't flatten larger files or
+  // materialize cached Blobs.
+  if (
+    body.length >= 128 &&
+    bodyLength <= 8 * 1024 * 1024 &&
+    body.every((part) => part instanceof Uint8Array)
+  ) {
+    const packed = new Uint8Array(bodyLength);
+    let offset = 0;
+    for (const part of body) {
+      packed.set(part, offset);
+      offset += part.byteLength;
+    }
+    return new Blob([headerBytes, packed], { type: 'application/octet-stream' });
+  }
   return new Blob([headerBytes, ...body], { type: 'application/octet-stream' });
 }
 

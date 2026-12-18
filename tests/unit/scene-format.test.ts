@@ -247,6 +247,26 @@ describe('binary scene files', () => {
     expect(header.parts[0].geometry).toBe(0);
   });
 
+  it('concatenates many small sections without padding, reordering or changing the bytes', async () => {
+    const parts = Array.from({ length: 150 }, (_, i) => {
+      const shape = triangle().translate(i, -i, 0);
+      if (i % 2) shape.setIndex([0, 1, 2]);
+      return part(String(i), shape);
+    });
+    const saved = await sceneFileBlob(scene(parts));
+    const { header, bytes, bodyStart } = await open(saved);
+    const expected = new Blob(
+      parts.flatMap(({ geometry }) => [
+        values(geometry, 'position') as Float32Array<ArrayBuffer>,
+        ...(geometry.index ? [new Uint16Array([0, 1, 2])] : []),
+      ]),
+    );
+    expect(header.bodyLength).toBe(expected.size);
+    expect(bytes.subarray(bodyStart)).toEqual(new Uint8Array(await expected.arrayBuffer()));
+    const restored = await readSceneFile(saved);
+    expect(restored.parts.map((p) => p.id)).toEqual(parts.map((p) => p.id));
+  });
+
   it('stores a shared mesh once and keeps it shared after reopening', async () => {
     const shared = new BoxGeometry(10, 10, 10);
     const single = await sceneFileBlob(scene([part('a', shared)]));
