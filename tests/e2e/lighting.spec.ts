@@ -594,3 +594,97 @@ test('shadow edges follow the model pixel for pixel during an orthographic pan',
   // Independent of the GPU's rounding at the shadow edges.
   expect(shimmer).toBeLessThan(40);
 });
+
+test('repeated parts keep the same lighting, selection, depth and picking as separate draws', async ({
+  page,
+}) => {
+  const bench = await lightingScene(page, 'sample');
+  const result = await bench.evaluate(
+    async ({ editor, root, lighting, lights, draw, commit, part, pixels, gl }) => {
+      const original = editor().scene.parts[0];
+      const geometry = original.geometry.clone();
+      const color = geometry.getAttribute('normal').clone();
+      for (let i = 0; i < color.count; i++) color.setXYZ(i, 0.4 + (i % 5) * 0.15, 0.7, 0.9);
+      geometry.setAttribute('color', color);
+      geometry.computeBoundingSphere();
+      const size = 4 / geometry.boundingSphere!.radius;
+      const parts = Array.from({ length: 121 }, (_, i): typeof original => ({
+        ...original,
+        geometry,
+        id: String(i),
+        name: 'Copy ' + i,
+        visible: i !== 0,
+        scale: [(i === 3 ? -1 : 1) * size, size * 1.3, size],
+        quaternion: [0, Math.sin(i), 0, Math.cos(i)],
+        position: [((i % 11) - 5) * 7, i % 3, (Math.floor(i / 11) - 5) * 7],
+        displayColor: undefined,
+      }));
+      editor().setScene({ name: 'Copies', parts, lighting, joints: [] });
+      editor().selectParts([]);
+      await commit();
+      const controls = root.controls as OrbitControls;
+      controls.target.set(0, 0, 0);
+      root.camera.position.set(45, 90, 110);
+      root.camera.lookAt(controls.target);
+      controls.update();
+      controls.enabled = false;
+      await commit();
+      const key = lights.find((light) => light.castShadow)!;
+      let shadows = 0;
+      part('60').onBeforeShadow = () => shadows++;
+      const reference = root.scene.onBeforeRender;
+      const { info } = root.gl;
+      const frame = (single: boolean) => {
+        const auto = info.autoReset;
+        try {
+          // The previous draw has already fitted the camera to this pose.
+          if (single) root.scene.onBeforeRender = () => {};
+          info.autoReset = false;
+          info.reset();
+          key.shadow.needsUpdate = true;
+          draw();
+          return { pixels: pixels(), calls: info.render.calls, triangles: info.render.triangles };
+        } finally {
+          root.scene.onBeforeRender = reference;
+          info.autoReset = auto;
+        }
+      };
+      const compare = () => {
+        const combined = frame(false);
+        const separate = frame(true);
+        let changed = 0;
+        for (let i = 0; i < combined.pixels.length; i++) {
+          if (combined.pixels[i] !== separate.pixels[i]) changed++;
+        }
+        if (combined.triangles !== separate.triangles) throw Error('Geometry changed');
+        return { changed, saved: separate.calls - combined.calls };
+      };
+      const plain = compare();
+      editor().select('60');
+      await commit();
+      const one = compare();
+      editor().selectParts(parts.map((p) => p.id));
+      await commit();
+      const all = compare();
+      const middle = part('60');
+      const center = middle.getWorldPosition(root.camera.position.clone()).project(root.camera);
+      root.raycaster.setFromCamera(root.pointer.clone().set(center.x, center.y), root.camera);
+      const picked = root.raycaster.intersectObject(middle, false).length > 0;
+      middle.parent!.position.y += 4;
+      draw();
+      const moved = compare();
+      editor().setView({ wireframe: true });
+      await commit();
+      const wire = compare();
+      return { plain, one, all, moved, wire, shadows, picked, error: gl.getError() };
+    },
+  );
+  expect(result.error).toBe(0);
+  expect(result.picked).toBe(true);
+  expect(result.shadows).toBeGreaterThanOrEqual(10);
+  for (const state of [result.plain, result.one, result.all, result.moved]) {
+    expect(state.saved).toBeGreaterThan(90);
+    expect(state.changed).toBe(0);
+  }
+  expect(result.wire).toEqual({ changed: 0, saved: 0 });
+});

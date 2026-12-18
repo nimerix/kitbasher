@@ -183,8 +183,12 @@ const depthSphere = new Sphere();
 const closeNear = 0.1;
 
 /** Preserve depth precision at a distance without cutting into close-up work. */
-export function fitViewDepth(camera: PerspectiveCamera, meshes: Iterable<Mesh>) {
-  camera.updateWorldMatrix(true, false);
+export function fitViewDepth(
+  camera: PerspectiveCamera,
+  meshes: Iterable<Mesh>,
+  worldUpdated = false,
+) {
+  if (!worldUpdated) camera.updateWorldMatrix(true, false);
   let limit = Infinity;
   for (const mesh of meshes) {
     if (!mesh.visible || !mesh.parent?.visible) continue;
@@ -193,7 +197,7 @@ export function fitViewDepth(camera: PerspectiveCamera, meshes: Iterable<Mesh>) 
       if (!geometry.getAttribute('position')?.count) continue;
       geometry.computeBoundingSphere();
     }
-    mesh.updateWorldMatrix(true, false);
+    if (!worldUpdated) mesh.updateWorldMatrix(true, false);
     depthSphere.copy(geometry.boundingSphere!).applyMatrix4(mesh.matrixWorld);
     const distance = -depthSphere.center.applyMatrix4(camera.matrixWorldInverse).z;
     if (distance + depthSphere.radius <= 0) continue;

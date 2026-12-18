@@ -20,7 +20,6 @@ import { activeBrush } from '../core/editor-brush';
 import { sceneBounds } from '../core/geometry';
 import { hasAlignmentView, partDisplay } from '../core/alignment-visibility';
 import {
-  fitViewDepth,
   rotateOrbitOffset,
   selectionOrbitCenter,
   setOrbitCenter,
@@ -33,7 +32,6 @@ import { useEditor } from '../core/store';
 import { usePreferences, useShortcut, withShortcut } from '../core/preferences';
 import { clampPendingZoom, wheelZoom, zoomGlideStep } from '../core/zoom';
 import { IconButton } from './ui';
-import { partMeshes } from '../xr/part-meshes';
 import { markInteraction } from '../core/display-performance';
 
 const cameraStepEvent = 'kitbasher:camera-step';
@@ -119,11 +117,6 @@ export function CameraRig() {
     if (Math.abs(glide.pending) < 1e-9) glide.pending = 0;
     if (glide.pending) invalidate();
   }, -2);
-
-  useFrame(() => {
-    if (!gl.xr.isPresenting && 'isPerspectiveCamera' in camera)
-      fitViewDepth(camera, partMeshes.values());
-  });
 
   const orbitPivot = useCallback(() => {
     const state = useEditor.getState();

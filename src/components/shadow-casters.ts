@@ -48,6 +48,8 @@ export function fitShadow(
   radius: number,
 ) {
   const view = light.shadow.camera;
+  // A batched surface still casts the shadow of its individual meshes.
+  view.layers.enable(groundLayer);
   const extent = shadowExtent * radius;
   const texel = (2 * extent) / light.shadow.mapSize.x;
   const target = light.target.position.copy(center);

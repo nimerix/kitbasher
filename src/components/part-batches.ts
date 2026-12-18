@@ -1,0 +1,230 @@
+import {
+  DynamicDrawUsage,
+  Frustum,
+  InstancedBufferGeometry,
+  InstancedInterleavedBuffer,
+  InterleavedBufferAttribute,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  PerspectiveCamera,
+  REVISION,
+  ShaderChunk,
+} from 'three';
+import type { BufferGeometry, Camera, Scene, WebGLProgramParametersWithUniforms } from 'three';
+import type { RenderItem } from 'three/src/renderers/webgl/WebGLRenderLists.js';
+import { fitViewDepth } from '../core/navigation';
+import { casterLayers, groundLayer, stablePartShadows } from './shadow-casters';
+
+const minimumCopies = 32;
+type Solid = Mesh<BufferGeometry, MeshStandardMaterial>;
+
+// The ordinary InstancedMesh shader rounds in a different order. Upload exactly
+// the matrices Three would have sent for each draw, including the normal matrix.
+function partMatrices(shader: WebGLProgramParametersWithUniforms) {
+  stablePartShadows(shader);
+  shader.vertexShader =
+    'attribute mat4 partWorld; attribute mat4 partView; attribute mat3 partNormal;\n' +
+    shader.vertexShader
+      .replace(
+        '#include <defaultnormal_vertex>',
+        ShaderChunk.defaultnormal_vertex.replaceAll('normalMatrix', 'partNormal'),
+      )
+      .replace(
+        '#include <project_vertex>',
+        ShaderChunk.project_vertex.replaceAll('modelViewMatrix', 'partView'),
+      )
+      .replace(
+        '#include <worldpos_vertex>',
+        ShaderChunk.worldpos_vertex.replaceAll('modelMatrix', 'partWorld'),
+      );
+}
+
+// Three r187 orders opaque draws by material ID. Keep each consecutive run in
+// its original position relative to overlapping surfaces and the other tools.
+function sortId(item: RenderItem) {
+  return item.object instanceof Copies ? item.object.first : item.material.id;
+}
+function opaqueOrder(a: RenderItem, b: RenderItem) {
+  return (
+    a.groupOrder - b.groupOrder ||
+    a.renderOrder - b.renderOrder ||
+    sortId(a) - sortId(b) ||
+    a.materialVariant - b.materialVariant ||
+    a.z - b.z ||
+    a.id - b.id
+  );
+}
+
+class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
+  first = 0;
+  readonly transforms: InstancedInterleavedBuffer;
+
+  constructor(readonly capacity: number) {
+    super(new InstancedBufferGeometry(), new MeshStandardMaterial());
+    this.raycast = () => {};
+    this.frustumCulled = false;
+    this.receiveShadow = true;
+    this.material.onBeforeCompile = partMatrices;
+    const buffer = new InstancedInterleavedBuffer(new Float32Array(capacity * 41), 41);
+    this.transforms = buffer.setUsage(DynamicDrawUsage);
+    this.geometry.setAttribute('partWorld', new InterleavedBufferAttribute(buffer, 16, 0));
+    this.geometry.setAttribute('partView', new InterleavedBufferAttribute(buffer, 16, 16));
+    this.geometry.setAttribute('partNormal', new InterleavedBufferAttribute(buffer, 9, 32));
+  }
+
+  fill(parts: Solid[], camera: Camera, frustum: Frustum) {
+    const { material, geometry, transforms } = this;
+    const { geometry: source, material: paint } = parts[0];
+    this.first = paint.id;
+    material.color.copy(paint.color);
+    material.emissive.copy(paint.emissive);
+    material.emissiveIntensity = paint.emissiveIntensity;
+    material.roughness = paint.roughness;
+    material.metalness = paint.metalness;
+    if (material.vertexColors !== paint.vertexColors) {
+      material.vertexColors = paint.vertexColors;
+      material.needsUpdate = true;
+    }
+    geometry.index = source.index;
+    geometry.drawRange = source.drawRange;
+    geometry.boundingSphere = source.boundingSphere;
+    geometry.attributes.position = source.attributes.position;
+    geometry.attributes.normal = source.attributes.normal;
+    if (paint.vertexColors) geometry.attributes.color = source.attributes.color;
+    else geometry.deleteAttribute('color');
+    let count = 0;
+    for (const mesh of parts) {
+      // Keep the original mesh in the directional depth map and traverse
+      // its selection outline as usual. Never change its input handlers.
+      mesh.layers.set(groundLayer);
+      if (mesh.frustumCulled && !frustum.intersectsObject(mesh)) continue;
+      const offset = count++ * 41;
+      mesh.modelViewMatrix.multiplyMatrices(camera.matrixWorldInverse, mesh.matrixWorld);
+      mesh.normalMatrix.getNormalMatrix(mesh.modelViewMatrix);
+      mesh.matrixWorld.toArray(transforms.array, offset);
+      mesh.modelViewMatrix.toArray(transforms.array, offset + 16);
+      mesh.normalMatrix.toArray(transforms.array, offset + 32);
+    }
+    this.visible = count > 0;
+    geometry.instanceCount = count;
+    transforms.needsUpdate = true;
+  }
+
+  dispose() {
+    this.removeFromParent();
+    // These attributes belong to the source, including its GPU buffers.
+    this.geometry.index = null;
+    for (const key of ['position', 'normal', 'color']) this.geometry.deleteAttribute(key);
+    this.geometry.dispose();
+    this.material.dispose();
+  }
+}
+
+function solid(mesh: Mesh, scene: Scene): mesh is Solid {
+  const m = mesh.material;
+  return (
+    mesh.visible &&
+    mesh.parent?.visible === true &&
+    mesh.parent.parent === scene &&
+    mesh.layers.mask === casterLayers.mask &&
+    mesh.layers !== casterLayers &&
+    mesh.geometry.attributes.normal !== undefined &&
+    !mesh.morphTargetInfluences &&
+    m instanceof MeshStandardMaterial &&
+    m.visible &&
+    !m.transparent &&
+    !m.wireframe &&
+    m.onBeforeCompile === stablePartShadows &&
+    !m.polygonOffset &&
+    mesh.matrixWorld.determinantAffine() > 0
+  );
+}
+
+function consecutive(left: Solid, right: Solid) {
+  const a = left.material,
+    b = right.material;
+  // Mounting a Mesh also allocates a default material before its actual one.
+  return (
+    left.geometry === right.geometry &&
+    b.id > a.id &&
+    b.id <= a.id + 2 &&
+    a.color.equals(b.color) &&
+    a.emissive.equals(b.emissive) &&
+    a.emissiveIntensity === b.emissiveIntensity &&
+    a.vertexColors === b.vertexColors
+  );
+}
+
+/** Batch only the main desktop view, between matrix updates and projection. */
+export function preparePartRendering(scene: Scene, camera: Camera, parts: Map<string, Mesh>) {
+  const before = scene.onBeforeRender,
+    after = scene.onAfterRender;
+  const frustum = new Frustum(),
+    clip = new Matrix4();
+  const batches: Copies[] = [],
+    run: Solid[] = [],
+    hidden: Solid[] = [];
+  let used = 0;
+  function flush() {
+    if (run.length >= minimumCopies) {
+      let batch = batches[used];
+      if (!batch || batch.capacity < run.length) {
+        batch?.dispose();
+        batches[used] = batch = new Copies(2 ** Math.ceil(Math.log2(run.length)));
+        scene.add(batch);
+      }
+      used++;
+      batch.fill(run, camera, frustum);
+      for (const part of run) hidden.push(part);
+    }
+    run.length = 0;
+  }
+
+  scene.onBeforeRender = function (...args) {
+    before.apply(this, args);
+    const renderer = args[0];
+    if (
+      args[2] !== camera ||
+      renderer.xr.isPresenting ||
+      scene.overrideMaterial ||
+      camera.layers.isEnabled(groundLayer) ||
+      !camera.layers.isEnabled(0)
+    )
+      return;
+    // WebGLRenderer has just updated the camera and every visible part. Fit
+    // the near plane before it builds the frustum, without another tree walk.
+    if (camera instanceof PerspectiveCamera) fitViewDepth(camera, parts.values(), true);
+    if (REVISION !== '187' || (parts.size < minimumCopies && !batches.length)) return;
+    frustum.setFromProjectionMatrix(
+      clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
+      camera.coordinateSystem,
+      camera.reversedDepth,
+    );
+    for (const mesh of parts.values()) {
+      if (!solid(mesh, scene)) {
+        flush();
+        continue;
+      }
+      if (run.length && !consecutive(run[run.length - 1], mesh)) flush();
+      run.push(mesh);
+    }
+    flush();
+    while (batches.length > used) batches.pop()!.dispose();
+    if (used) renderer.setOpaqueSort(opaqueOrder);
+  };
+  scene.onAfterRender = function (...args) {
+    if (used) {
+      args[0].setOpaqueSort(null);
+      for (const mesh of hidden) mesh.layers.mask = casterLayers.mask;
+      for (const batch of batches) batch.visible = false;
+      hidden.length = used = 0;
+    }
+    after.apply(this, args);
+  };
+  return () => {
+    scene.onBeforeRender = before;
+    scene.onAfterRender = after;
+    for (const batch of batches) batch.dispose();
+  };
+}

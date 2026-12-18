@@ -122,6 +122,7 @@ import { DisplayMenu } from './DisplayMenu';
 import { LightingPanel } from './LightingPanel';
 import { HeadsetButton, HeadsetView } from './Headset';
 import { useXR } from '../core/xr-session';
+import { preparePartRendering } from './part-batches';
 import { partMeshes } from '../xr/part-meshes';
 import { casterLayers, motionSources, stablePartShadows, viewLayers } from './shadow-casters';
 
@@ -1228,6 +1229,9 @@ function Scene({
     view = useEditor((s) => s.view),
     operation = useEditor((s) => s.operation),
     tool = useEditor((s) => s.tool);
+  const scene = useThree((s) => s.scene);
+  const camera = useThree((s) => s.camera);
+  useLayoutEffect(() => preparePartRendering(scene, camera, partMeshes), [scene, camera]);
   const refineSession = useEditor((s) => s.tool === 'refine' && s.refine?.stage === 'ready');
   const isolated = useEditor((s) => s.isolated);
   const focused = hasAlignmentView(tool, operation);
