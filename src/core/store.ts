@@ -5708,9 +5708,9 @@ export const useEditor = create<EditorState>((set, get) => ({
         });
       }
       const { clip } = state.view;
-      let parts: Part[];
+      let placement: { parts: Part[]; interrupted?: boolean };
       try {
-        parts =
+        placement =
           clip.enabled && driven.length
             ? placeClear({
                 parts: state.scene.parts,
@@ -5723,14 +5723,14 @@ export const useEditor = create<EditorState>((set, get) => ({
                 budget: settle ? undefined : budget,
                 settle,
                 baseline: releaseBaseline,
-              }).parts
-            : place(target);
+              })
+            : { parts: place(target) };
       } catch (error) {
         const message = (error as Error).message;
         if (get().toast?.message !== message) get().notify(message, 'error');
         return {};
       }
-      const placed = finishSnapMove(state.scene, move, parts);
+      const placed = finishSnapMove(state.scene, move, placement.parts, placement.interrupted);
       const sceneChanged = placed !== state.scene;
       const firstMove = checkpoint && !snapDrag?.previous && !(settle && baseline);
       const firstPreview = preview && sceneChanged && state.scene === state.freeTransform?.baseline;
