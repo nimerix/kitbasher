@@ -1,6 +1,18 @@
 import { uid } from './geometry';
 import type { Part, PartGroup, SceneDocument } from './types';
 
+// Selections and isolation lists are immutable editor snapshots. Share each
+// lookup table across the viewport, annotations and the tree.
+const membership = new WeakMap<readonly string[], ReadonlySet<string>>();
+export function partIds(ids: readonly string[]) {
+  let set = membership.get(ids);
+  if (!set) {
+    set = new Set(ids);
+    membership.set(ids, set);
+  }
+  return set;
+}
+
 type GroupedScene = Pick<SceneDocument, 'parts' | 'groups'>;
 
 /** The scene's groups that have parts. A part's `groupId` that names no group is ignored. */

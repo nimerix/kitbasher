@@ -55,9 +55,10 @@ export const hiddenByIsolation = (isolated: string[] | null, nearby: string[] | 
 
 /** What the isolate command does next: the parts to isolate, or null to show everything. */
 export function nextIsolation(parts: Part[], selected: string[], isolated: string[] | null) {
-  const ids = selected.filter((id) => parts.some((part) => part.id === id && part.visible));
-  const same =
-    !!isolated && ids.length === isolated.length && ids.every((id) => isolated.includes(id));
+  const visible = new Set(parts.filter((part) => part.visible).map((part) => part.id));
+  const ids = selected.filter((id) => visible.has(id));
+  const active = new Set(isolated);
+  const same = !!isolated && ids.length === isolated.length && ids.every((id) => active.has(id));
   return ids.length && !same ? ids : null;
 }
 

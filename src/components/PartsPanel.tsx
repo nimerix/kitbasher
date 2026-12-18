@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
-import type { MouseEvent } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import type { CSSProperties, MouseEvent, ReactElement } from 'react';
 import {
   Upload,
   Boxes,
@@ -22,7 +22,7 @@ import { useEditor } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
 import { referencePlanes } from '../core/references';
 import { triangleCount } from '../core/geometry';
-import { partTree, selectionRange, treeOrder } from '../core/part-tree';
+import { partIds, partTree, selectionRange, treeOrder } from '../core/part-tree';
 import type { PartTreeEntry } from '../core/part-tree';
 import type { Part } from '../core/types';
 import { distinctColors, swatchBackground, swatchColors } from '../core/appearance';
@@ -31,10 +31,55 @@ import { useShortcut } from '../core/preferences';
 import { IconButton } from './ui';
 import { ConstraintList } from './ConstraintList';
 
+// The same icons can stay mounted when selection changes hundreds of rows.
+const icons = {
+  show: <Eye size={14} />,
+  hide: <EyeOff size={14} />,
+  locked: <LockKeyhole size={13} />,
+  unlocked: <UnlockKeyhole size={13} />,
+  joint: <Link2 className="part-joint-icon" size={11} />,
+  isolated: <ScanEye className="part-isolated-icon" size={11} aria-label="Isolated" />,
+};
+
 export function PartsPanel({ onClose }: { onClose: () => void }) {
-  const scene = useAssembly(),
-    selected = useEditor((s) => s.selected),
-    isolated = useEditor((s) => s.isolated),
+  return <PartBrowser scene={useAssembly()} onClose={onClose} />;
+}
+
+// A pose change doesn't affect a row or its local-space thumbnail. Only
+// compare values displayed here. Clicks read the current scene from the store.
+function sameRow(a: Part, b: Part) {
+  return (
+    a === b ||
+    (a.id === b.id &&
+      a.name === b.name &&
+      a.groupId === b.groupId &&
+      a.visible === b.visible &&
+      a.locked === b.locked &&
+      a.geometry === b.geometry &&
+      a.color === b.color &&
+      a.displayColor === b.displayColor)
+  );
+}
+
+type BrowserProps = { scene: ReturnType<typeof useAssembly>; onClose: () => void };
+function unchanged(a: BrowserProps, b: BrowserProps) {
+  const { scene: before } = a,
+    { scene: after } = b;
+  return (
+    a.onClose === b.onClose &&
+    before.name === after.name &&
+    before.groups === after.groups &&
+    before.joints === after.joints &&
+    before.constraints === after.constraints &&
+    before.parts.length === after.parts.length &&
+    before.parts.every((p, i) => sameRow(p, after.parts[i]))
+  );
+}
+
+const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) {
+  const selected = useEditor((s) => s.selected),
+    chosen = partIds(selected),
+    isolated = useEditor((s) => (s.isolated ? partIds(s.isolated) : null)),
     view = useEditor((s) => s.view);
   const select = useEditor((s) => s.select),
     patchParts = useEditor((s) => s.patchParts),
@@ -57,6 +102,11 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
       return shown.length ? [{ ...entry, shown }] : [];
     });
   }, [scene, query, filter]);
+  const linked = useMemo(() => new Set(scene.joints.map((j) => j.childId)), [scene.joints]);
+  const names = useMemo(
+    () => (tab === 'joints' ? new Map(scene.parts.map((p) => [p.id, p.name])) : null),
+    [tab, scene.parts],
+  );
   const matchingJoints = scene.joints.filter((joint) =>
     joint.name.toLowerCase().includes(query.toLowerCase()),
   );
@@ -99,16 +149,16 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
   const triangles = scene.parts.reduce((sum, p) => sum + triangleCount(p.geometry), 0);
   const partRow = (part: Part, inGroup: boolean) => {
     // On a row of a larger selection, the eye shows or hides the selection.
-    const selectedRow = selected.length > 1 && selected.includes(part.id);
+    const selectedRow = selected.length > 1 && chosen.has(part.id);
     return (
       <div
-        key={part.id}
+        key={`part:${part.id}`}
         data-part-id={part.id}
-        className={`part-row ${inGroup ? 'in-group' : ''} ${selected.includes(part.id) ? 'selected' : ''} ${!part.visible ? 'muted' : ''} ${isolated && !isolated.includes(part.id) ? 'outside-isolation' : ''}`}
+        className={`part-row ${inGroup ? 'in-group' : ''} ${chosen.has(part.id) ? 'selected' : ''} ${!part.visible ? 'muted' : ''} ${isolated && !isolated.has(part.id) ? 'outside-isolation' : ''}`}
       >
         <button
           className="part-select"
-          aria-pressed={selected.includes(part.id)}
+          aria-pressed={chosen.has(part.id)}
           onClick={(e) => choose(e, [part.id])}
           onDoubleClick={() => useEditor.getState().focus()}
           title={part.name}
@@ -129,12 +179,8 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
             />
           ) : null}
           <span>{part.name}</span>
-          {scene.joints.some((j) => j.childId === part.id) ? (
-            <Link2 className="part-joint-icon" size={11} />
-          ) : null}
-          {isolated?.includes(part.id) ? (
-            <ScanEye className="part-isolated-icon" size={11} aria-label="Isolated" />
-          ) : null}
+          {linked.has(part.id) ? icons.joint : null}
+          {isolated?.has(part.id) ? icons.isolated : null}
         </button>
         <div className="part-actions">
           <button
@@ -150,7 +196,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
               patchParts(selectedRow ? selected : [part.id], { visible: !part.visible })
             }
           >
-            {part.visible ? <Eye size={14} /> : <EyeOff size={14} />}
+            {part.visible ? icons.show : icons.hide}
           </button>
           <button
             title={part.locked ? 'Unlock part' : 'Lock part'}
@@ -158,7 +204,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
             className={part.locked ? 'always-visible' : ''}
             onClick={() => patchParts([part.id], { locked: !part.locked })}
           >
-            {part.locked ? <LockKeyhole size={13} /> : <UnlockKeyhole size={13} />}
+            {part.locked ? icons.locked : icons.unlocked}
           </button>
         </div>
       </div>
@@ -166,7 +212,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
   };
   const groupRow = ({ group, parts }: Extract<PartTreeEntry, { kind: 'group' }>) => {
     const ids = parts.map((part) => part.id);
-    const whole = ids.every((id) => selected.includes(id));
+    const whole = ids.every((id) => chosen.has(id));
     const open = !collapsed.has(group.id);
     const visible = parts.some((part) => part.visible);
     // Like a part's eye: on a group that is part of a larger selection, it acts on the selection.
@@ -178,8 +224,9 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
     };
     return (
       <div
+        key={`group:${group.id}`}
         data-group-id={group.id}
-        className={`part-row group-row ${whole ? 'selected' : ''} ${!visible ? 'muted' : ''} ${isolated && !ids.some((id) => isolated.includes(id)) ? 'outside-isolation' : ''}`}
+        className={`part-row group-row ${whole ? 'selected' : ''} ${!visible ? 'muted' : ''} ${isolated && !ids.some((id) => isolated.has(id)) ? 'outside-isolation' : ''}`}
         onContextMenu={() => {
           if (!whole) useEditor.getState().selectParts(ids);
         }}
@@ -237,6 +284,30 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
         </div>
       </div>
     );
+  };
+  const rows = () => {
+    const items: ReactElement[] = [];
+    for (const entry of tree) {
+      if (entry.kind === 'part') items.push(partRow(entry.part, false));
+      else {
+        items.push(groupRow(entry));
+        if (!collapsed.has(entry.group.id)) {
+          for (const part of entry.shown) items.push(partRow(part, true));
+        }
+      }
+    }
+    // Let the browser skip layout of offscreen groups of rows. The buttons
+    // remain in DOM order for keyboard focus, search and scrollIntoView.
+    const batches = [];
+    for (let i = 0; i < items.length; i += 24) {
+      const batch = items.slice(i, i + 24);
+      batches.push(
+        <div key={i} className="part-rows" style={{ '--rows': batch.length } as CSSProperties}>
+          {batch}
+        </div>,
+      );
+    }
+    return batches;
   };
   return (
     <aside className="parts-panel" aria-label="Scene parts">
@@ -334,20 +405,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
               <Boxes size={16} />
               <span>{scene.name}</span>
             </button>
-            {expanded
-              ? tree.map((entry) =>
-                  entry.kind === 'part' ? (
-                    partRow(entry.part, false)
-                  ) : (
-                    <Fragment key={entry.group.id}>
-                      {groupRow(entry)}
-                      {collapsed.has(entry.group.id)
-                        ? null
-                        : entry.shown.map((part) => partRow(part, true))}
-                    </Fragment>
-                  ),
-                )
-              : null}
+            {expanded ? rows() : null}
             {!tree.length ? (
               <div className="panel-empty">
                 {scene.parts.length ? 'No matching parts' : 'No parts yet'}
@@ -360,7 +418,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
           <div className="joint-list">
             {matchingJoints.map((joint) => (
               <div
-                className={`joint-tree-row ${selected.includes(joint.childId) ? 'active' : ''}`}
+                className={`joint-tree-row ${chosen.has(joint.childId) ? 'active' : ''}`}
                 key={joint.id}
               >
                 <button onClick={() => select(joint.childId)}>
@@ -368,8 +426,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
                   <span>
                     <strong>{joint.name}</strong>
                     <small>
-                      {scene.parts.find((p) => p.id === joint.parentId)?.name} →{' '}
-                      {scene.parts.find((p) => p.id === joint.childId)?.name}
+                      {names?.get(joint.parentId)} → {names?.get(joint.childId)}
                       {joint.keepConnected === false ? ' · paused' : ''}
                     </small>
                   </span>
@@ -447,4 +504,4 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
       </div>
     </aside>
   );
-}
+}, unchanged);

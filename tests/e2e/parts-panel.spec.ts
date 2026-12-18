@@ -129,3 +129,36 @@ test('a hidden selected part and its outline let clicks reach the canvas', async
   await page.mouse.click(point.x, point.y);
   await expect(head).toHaveAttribute('aria-pressed', 'false');
 });
+
+test('a long list scrolls to a distant selection and keeps ranges and keyboard focus', async ({
+  page,
+}) => {
+  await page.evaluate(async () => {
+    const url = performance
+      .getEntriesByType('resource')
+      .find((e) => e.name.includes('/src/core/store.ts'))!.name;
+    const { useEditor }: typeof import('../../src/core/store') = await import(url);
+    const editor = useEditor.getState();
+    const source = editor.scene.parts.find((part) => part.id === 'head')!;
+    const parts = Array.from({ length: 150 }, (_, i) => ({
+      ...source,
+      id: String(i),
+      name: 'Copy ' + i,
+    }));
+    editor.setScene({ name: 'Many copies', parts, joints: [] });
+    editor.select('149');
+  });
+  const last = row(page, 'Copy 149');
+  await expect(last).toBeInViewport();
+  await expect(last.locator('.part-preview image')).toHaveAttribute('href', /^data:image\/png/);
+  await last.press('Enter');
+  const first = page.locator('.part-select[title="Copy 0"]');
+  await first.click({ modifiers: ['Shift'] });
+  await expect(page.locator('.part-row.selected')).toHaveCount(150);
+  await page.setViewportSize({ width: 1400, height: 760 });
+  await last.focus();
+  await expect(last).toBeInViewport();
+  await page.keyboard.press('Enter');
+  expect(await selectedNames(page)).toEqual(['Copy 149']);
+  await expect(last).toBeFocused();
+});

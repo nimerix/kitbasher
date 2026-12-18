@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState } from 'react';
 import { Box } from 'lucide-react';
 import {
   BufferGeometry,
@@ -117,7 +117,7 @@ function watchPreview(element: Element, paint: () => void) {
   };
 }
 
-export function PartPreview({
+export const PartPreview = memo(function PartPreview({
   part,
   mode,
   distinct,
@@ -164,4 +164,4 @@ export function PartPreview({
       )}
     </span>
   );
-}
+});

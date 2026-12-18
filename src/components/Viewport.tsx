@@ -18,14 +18,13 @@ import {
   Edges,
   GizmoHelper,
   GizmoViewcube,
-  Outlines,
   Line,
   OrthographicCamera,
   PerspectiveCamera,
   ScreenSizer,
 } from '@react-three/drei';
-import { DoubleSide, Group, Mesh, Object3D, Quaternion, Vector3 } from 'three';
-import type { BufferAttribute, BufferGeometry } from 'three';
+import { DoubleSide, Mesh, Object3D, Quaternion, Vector3 } from 'three';
+import type { BufferAttribute, BufferGeometry, ShaderMaterial } from 'three';
 import {
   batchMeshUploads,
   displayProxy,
@@ -50,6 +49,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { selectionOutline } from './selection-outline';
 import { StudioBackdrop, useDarkViewport } from './StudioBackdrop';
 import { pickRaycast, prepareForPicking } from '../core/bvh';
 import {
@@ -72,6 +72,7 @@ import {
   shownRefinePreview,
   useEditor,
 } from '../core/store';
+import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
 import { useSnapOnPause } from '../hooks/useSnapOnPause';
 import type { SnapDrag } from '../core/snap-move';
@@ -146,7 +147,7 @@ class ViewportBoundary extends Component<{ children: ReactNode }, { error: strin
   }
 }
 
-// Returning false also excludes descendants, including the mesh inside Drei's Outlines.
+// Returning false also excludes descendants, including the selection outline.
 const noRaycast = () => false;
 // Loaded with the first Refine session, with the curve code it draws through.
 const RefineOverlay = lazy(() =>
@@ -167,61 +168,98 @@ const toolsPicking = [
 let gizmoPressed = false;
 const gizmoWasPressed = () => gizmoPressed;
 
+interface SurfaceProps {
+  ghost: boolean;
+  nearby?: NearbySurfaces;
+  distinct?: string;
+  target: number;
+  outline: ShaderMaterial;
+}
+
+// Pose changes only need to update the outer group. Keep picking, material
+// and display detail mounted on the unchanged local-space mesh.
 const PartMesh = memo(function PartMesh({
   part,
   frame,
   hidden,
+  ...surface
+}: SurfaceProps & { part: Part; frame?: ExplodeFrame; hidden: boolean }) {
+  const explode = useEditor((s) => s.view.explode);
+  const shown = part.visible && !hidden;
+  const [brushHit, setBrushHit] = useState<SurfacePoint | null>(null);
+  return (
+    <>
+      <group
+        position={displayedPosition(part, explode, frame)}
+        quaternion={part.quaternion}
+        scale={part.scale}
+        visible={shown}
+      >
+        <PartSurface
+          {...surface}
+          id={part.id}
+          geometry={part.geometry}
+          color={part.color}
+          displayColor={part.displayColor}
+          shown={shown}
+          setBrushHit={setBrushHit}
+        />
+      </group>
+      {shown && !surface.ghost && brushHit ? <PaintCursor part={part} hit={brushHit} /> : null}
+    </>
+  );
+});
+
+const PartSurface = memo(function PartSurface({
+  id,
+  geometry,
+  color,
+  displayColor,
+  shown,
   ghost,
   nearby,
   distinct,
   target,
-}: {
-  part: Part;
-  frame?: ExplodeFrame;
-  /** Left out of an isolated view. */
-  hidden: boolean;
-  ghost: boolean;
-  /** Drawn only where it comes near the isolated parts. */
-  nearby?: NearbySurfaces;
-  /** Its automatic color when every part is shown in a different one. */
-  distinct?: string;
-  target: number;
-}) {
-  const shown = part.visible && !hidden;
-  const selected = useEditor((s) => s.selected.includes(part.id));
+  outline,
+  setBrushHit,
+}: SurfaceProps &
+  Pick<Part, 'id' | 'geometry' | 'color' | 'displayColor'> & {
+    shown: boolean;
+    setBrushHit: (point: SurfacePoint | null) => void;
+  }) {
+  const selected = useEditor((s) => partIds(s.selected).has(id));
   const inspection = useEditor((s) => s.view.inspection);
   const focused = useEditor((s) => hasAlignmentView(s.tool, s.operation));
   const inspecting = inspection.enabled && !focused;
   const partColors = useEditor((s) => s.view.partColors);
-  const paint = shownColor(part, partColors, distinct);
+  const paint = shownColor({ geometry, color, displayColor }, partColors, distinct);
   const casts = !nearby && !ghost && (!inspecting || inspection.context);
   const vertexColors = !inspecting && !ghost && paint.vertexColors;
   const tool = useEditor((s) => s.tool),
     wireframe = useEditor((s) => s.view.wireframe),
     explode = useEditor((s) => s.view.explode),
     navigationMode = useEditor((s) => (s.temporaryOrbit ? 'orbit' : s.navigationMode));
-  const group = useRef<Group>(null);
   const detail = useDisplayPerformance((s) => s.detail);
   const headset = useXR((s) => !!s.session);
   const pivotPicking = useEditor((s) => s.pivotPicking);
-  const warpPreview = useEditor((s) => shownWarpPreview(s.warp, part.id));
+  const warpPreview = useEditor((s) => shownWarpPreview(s.warp, id));
   // Lines and points drawn on the warped surface stay in front of it.
-  const warping = useEditor((s) => s.tool === 'warp' && s.warp?.partId === part.id);
-  const refinePreview = useEditor((s) => shownRefinePreview(s.refine, part.id));
-  const refining = useEditor((s) => s.tool === 'refine' && s.refine?.partId === part.id);
+  const warping = useEditor((s) => s.tool === 'warp' && s.warp?.partId === id);
+  const refinePreview = useEditor((s) => shownRefinePreview(s.refine, id));
+  const refining = useEditor((s) => s.tool === 'refine' && s.refine?.partId === id);
   const [proxy, setProxy] = useState<{ source: BufferGeometry; geometry: BufferGeometry } | null>(
     null,
   );
   useEffect(() => {
     if (!shown || detail === 'full') return;
     let current = true;
-    void displayProxy(part.geometry, target).then((geometry) => {
-      if (current && geometry) setProxy({ source: part.geometry, geometry });
+    void displayProxy(geometry, target).then((proxy) => {
+      if (current && proxy) setProxy({ source: geometry, geometry: proxy });
     });
     return () => {
       current = false;
     };
-  }, [part.geometry, shown, detail, target]);
+  }, [geometry, shown, detail, target]);
   const precision =
     !!nearby ||
     inspecting ||
@@ -234,53 +272,51 @@ const PartMesh = memo(function PartMesh({
     (s) =>
       refinePreview ??
       warpPreview ??
-      (proxy?.source === part.geometry && shouldDrawProxy(s.detail, s.moving, headset, precision)
+      (proxy?.source === geometry && shouldDrawProxy(s.detail, s.moving, headset, precision)
         ? proxy.geometry
-        : part.geometry),
+        : geometry),
   );
   useLayoutEffect(() => {
-    const mesh = partMeshes.get(part.id);
+    const mesh = partMeshes.get(id);
     if (!mesh) return;
     restoreSculptPreview(mesh);
     if (!headset && detail === 'auto' && mesh.geometry === proxy?.geometry)
-      motionSources.set(mesh, part.geometry);
+      motionSources.set(mesh, geometry);
     else motionSources.delete(mesh);
   });
-  const [brushHit, setBrushHit] = useState<SurfacePoint | null>(null);
   const register = useCallback(
     (mesh: Mesh | null) => {
-      if (mesh) partMeshes.set(part.id, mesh);
-      else partMeshes.delete(part.id);
+      if (mesh) partMeshes.set(id, mesh);
+      else partMeshes.delete(id);
     },
-    [part.id],
+    [id],
   );
   const toSurface = (event: ThreeEvent<PointerEvent | MouseEvent>): SurfacePoint => ({
-    partId: part.id,
+    partId: id,
     point: (event.object as Mesh).worldToLocal(event.point.clone()).toArray(),
     normal: event.face?.normal.toArray() ?? [0, 1, 0],
   });
   useEffect(() => {
     // Hidden parts cannot be picked, so a dense one need not pay for this until shown.
-    if (shown) prepareForPicking(part.geometry);
-  }, [part.geometry, shown]);
+    if (shown) prepareForPicking(geometry);
+  }, [geometry, shown]);
   const raycast = useMemo(() => {
     const pick = nearby ? nearbyRaycast(nearby.shows) : pickRaycast;
     // The store keeps the Refine preview's own picking tree current through every change.
     if (refinePreview) return previewRaycast(pick, nearby?.shows);
-    const source = sourceRaycast(part.geometry, occludingRaycast(pick));
+    const source = sourceRaycast(geometry, occludingRaycast(pick));
     if (!warpPreview) return source;
     let indexedVersion = -1;
     return function (this: Mesh, ...args: Parameters<Mesh['raycast']>) {
       if (isWarpDragging() || useEditor.getState().freeTransform) return;
       const version = (warpPreview.getAttribute('position') as BufferAttribute).version;
-      if (version !== indexedVersion && part.geometry.boundsTree) {
-        refitWarpTree(part.geometry, warpPreview);
+      if (version !== indexedVersion && geometry.boundsTree) {
+        refitWarpTree(geometry, warpPreview);
         indexedVersion = version;
       }
       pick.apply(this, args);
     };
-  }, [nearby, part.geometry, warpPreview, refinePreview]);
-  const exploded = useMemo(() => displayedPosition(part, explode, frame), [part, explode, frame]);
+  }, [nearby, geometry, warpPreview, refinePreview]);
   const onClick = (event: ThreeEvent<MouseEvent>) => {
     if (event.button !== 0 || event.delta > 5) return;
     event.stopPropagation();
@@ -297,12 +333,12 @@ const PartMesh = memo(function PartMesh({
     }
     if (state.tool === 'pins') {
       if (state.pinPicking) state.addPin(toSurface(event));
-      else state.select(part.id);
+      else state.select(id);
       return;
     }
     if (state.tool === 'anchors') {
       if (state.anchorPicking) state.addFitAnchor(toSurface(event));
-      else state.select(part.id);
+      else state.select(id);
       return;
     }
     const { warp } = state;
@@ -322,7 +358,7 @@ const PartMesh = memo(function PartMesh({
       if (
         refine.comparing ||
         refine.stage !== 'ready' ||
-        refine.partId !== part.id ||
+        refine.partId !== id ||
         event.faceIndex == null ||
         endingRefinePointer()
       )
@@ -362,166 +398,157 @@ const PartMesh = memo(function PartMesh({
       const mesh = event.object as Mesh;
       const point = mesh.worldToLocal(event.point.clone());
       const normal = event.face?.normal?.clone() ?? new Vector3(0, 1, 0);
-      state.pick({ partId: part.id, point: point.toArray(), normal: normal.toArray() });
+      state.pick({ partId: id, point: point.toArray(), normal: normal.toArray() });
     } else {
       // A part in a group is chosen with its group, so the group moves as one.
-      state.select(part.id, event.shiftKey || event.metaKey || event.ctrlKey, true);
+      state.select(id, event.shiftKey || event.metaKey || event.ctrlKey, true);
     }
   };
   return (
-    <>
-      <group
-        ref={group}
-        position={exploded}
-        quaternion={part.quaternion}
-        scale={part.scale}
-        visible={shown}
-      >
+    <mesh
+      ref={register}
+      name={`part:${id}`}
+      geometry={drawing}
+      // Raycasting ignores Object3D.visible, so a hidden part would still catch clicks.
+      raycast={shown && !ghost ? raycast : noRaycast}
+      dispose={null}
+      // The shadow pass would draw the whole part, including what is cut away.
+      castShadow={casts}
+      layers={casts ? casterLayers : viewLayers}
+      receiveShadow={!ghost}
+      onContextMenu={(event) => {
+        event.nativeEvent.preventDefault();
+        const state = useEditor.getState();
+        if (state.tool === 'sculpt') return;
+        event.stopPropagation();
+        if (!partIds(state.selected).has(id)) state.select(id, false, true);
+        state.openContextMenu({
+          x: event.nativeEvent.clientX,
+          y: event.nativeEvent.clientY,
+          partId: id,
+          point: toSurface(event),
+        });
+      }}
+      onClick={onClick}
+      onPointerDown={(event) => {
+        const state = useEditor.getState();
+        if (
+          event.button !== 0 ||
+          event.shiftKey ||
+          event.ctrlKey ||
+          event.metaKey ||
+          event.faceIndex == null ||
+          state.navigationMode ||
+          state.temporaryOrbit ||
+          state.pivotPicking
+        )
+          return;
+        if (state.tool === 'snaps' && state.snapMode === 'area') {
+          event.stopPropagation();
+          state.paintSnapArea(toSurface(event), event.faceIndex, event.altKey, true);
+        } else if (state.tool === 'align' && state.operation.mode === 'surface') {
+          event.stopPropagation();
+          state.paintSurface(toSurface(event), event.faceIndex, event.altKey, true);
+        } else if (paintingWarpRegion(state)) {
+          event.stopPropagation();
+          state.paintWarpRegion(toSurface(event), event.faceIndex, event.altKey, true);
+        } else if (paintingRefine(state) && state.refine?.partId === id) {
+          // A press on a proposal in Detect selects it on release instead.
+          if (pressingRefineProposal()) return;
+          if (beginRefinePaint(event, id)) event.stopPropagation();
+        } else if (beginWarpStroke(event, id) || beginRefinePointer(event, id))
+          event.stopPropagation();
+      }}
+      onPointerMove={(event) => {
+        const state = useEditor.getState();
+        const snapArea = state.tool === 'snaps' && state.snapMode === 'area';
+        const contact = state.tool === 'align' && state.operation.mode === 'surface';
+        const refineBrush =
+          state.refine?.partId === id && (paintingRefine(state) || brushingRefine(state));
+        if (
+          (!contact &&
+            !snapArea &&
+            !paintingWarpRegion(state) &&
+            !paintingWarpArea(state) &&
+            !refineBrush) ||
+          state.navigationMode ||
+          state.temporaryOrbit ||
+          state.pivotPicking ||
+          event.faceIndex == null
+        )
+          return;
+        event.stopPropagation();
+        // A Refine brush acts only where the part is the first thing under the pointer.
+        if (
+          refineBrush &&
+          !refineSurfaceAt(id, event.nativeEvent.clientX, event.nativeEvent.clientY)
+        ) {
+          setBrushHit(null);
+          return;
+        }
+        const point = toSurface(event);
+        setBrushHit(point);
+        if (!state.painting || !(event.buttons & 1)) return;
+        if (contact) state.paintSurface(point, event.faceIndex, event.altKey);
+        else if (snapArea) state.paintSnapArea(point, event.faceIndex, event.altKey);
+        // Refine paint is sampled by its own gesture.
+        else if (!refineBrush) state.paintWarpRegion(point, event.faceIndex, event.altKey);
+      }}
+      onPointerOver={(e) => {
+        e.stopPropagation();
+        document.body.style.cursor = navigationMode
+          ? 'grab'
+          : useEditor.getState().pivotPicking || toolsPicking.includes(tool)
+            ? 'crosshair'
+            : 'pointer';
+      }}
+      onPointerOut={() => {
+        setBrushHit(null);
+        document.body.style.cursor = 'auto';
+      }}
+    >
+      <meshStandardMaterial
+        // Three compiles vertex colors into the shader, so toggling them needs a new material.
+        key={`${inspecting ? 'inspection' : ghost ? 'ghost' : nearby ? 'nearby' : 'solid'}:${vertexColors}`}
+        // Both sides, because the facing surfaces of a cut-away part are seen from behind.
+        onBeforeCompile={nearby?.compile ?? stablePartShadows}
+        {...(nearby ? { side: DoubleSide } : {})}
+        color={inspecting || ghost ? '#a4aab4' : paint.color}
+        transparent={inspecting || ghost}
+        opacity={ghost ? 0.18 : inspecting ? (inspection.context ? 0.12 : 0) : 1}
+        depthWrite={!inspecting && !ghost}
+        // The Warp grid's dark core and light casing are tuned to this surface response.
+        roughness={warping ? 0.64 : 0.5}
+        metalness={warping ? 0.2 : 0.16}
+        vertexColors={vertexColors}
+        wireframe={!inspecting && !ghost && wireframe}
+        emissive={selected && !inspecting && !ghost ? '#c77c39' : '#000000'}
+        emissiveIntensity={selected && !ghost ? (warping ? 0.12 : 0.035) : 0}
+        // A constant, not slope-scaled, offset: a steep surface must still hide what it covers.
+        polygonOffset={warping || refining}
+        polygonOffsetUnits={warping || refining ? 1 : 0}
+      />
+      {selected &&
+      shown &&
+      !inspecting &&
+      !ghost &&
+      !wireframe &&
+      !nearby &&
+      !warpPreview &&
+      !refinePreview &&
+      tool !== 'sculpt' &&
+      triangleCount(geometry) < proxyThreshold ? (
+        // A shared material may have an earlier sort key than the solids.
+        // Draw the hull after them so coplanar samples keep the surface color.
         <mesh
-          ref={register}
-          name={`part:${part.id}`}
+          renderOrder={1}
           geometry={drawing}
-          // Raycasting ignores Object3D.visible, so a hidden part would still catch clicks.
-          raycast={shown && !ghost ? raycast : noRaycast}
+          material={outline}
+          raycast={noRaycast}
           dispose={null}
-          // The shadow pass would draw the whole part, including what is cut away.
-          castShadow={casts}
-          layers={casts ? casterLayers : viewLayers}
-          receiveShadow={!ghost}
-          onContextMenu={(event) => {
-            event.nativeEvent.preventDefault();
-            const state = useEditor.getState();
-            if (state.tool === 'sculpt') return;
-            event.stopPropagation();
-            if (!state.selected.includes(part.id)) state.select(part.id, false, true);
-            state.openContextMenu({
-              x: event.nativeEvent.clientX,
-              y: event.nativeEvent.clientY,
-              partId: part.id,
-              point: toSurface(event),
-            });
-          }}
-          onClick={onClick}
-          onPointerDown={(event) => {
-            const state = useEditor.getState();
-            if (
-              event.button !== 0 ||
-              event.shiftKey ||
-              event.ctrlKey ||
-              event.metaKey ||
-              event.faceIndex == null ||
-              state.navigationMode ||
-              state.temporaryOrbit ||
-              state.pivotPicking
-            )
-              return;
-            if (state.tool === 'snaps' && state.snapMode === 'area') {
-              event.stopPropagation();
-              state.paintSnapArea(toSurface(event), event.faceIndex, event.altKey, true);
-            } else if (state.tool === 'align' && state.operation.mode === 'surface') {
-              event.stopPropagation();
-              state.paintSurface(toSurface(event), event.faceIndex, event.altKey, true);
-            } else if (paintingWarpRegion(state)) {
-              event.stopPropagation();
-              state.paintWarpRegion(toSurface(event), event.faceIndex, event.altKey, true);
-            } else if (paintingRefine(state) && state.refine?.partId === part.id) {
-              // A press on a proposal in Detect selects it on release instead.
-              if (pressingRefineProposal()) return;
-              if (beginRefinePaint(event, part.id)) event.stopPropagation();
-            } else if (beginWarpStroke(event, part.id) || beginRefinePointer(event, part.id))
-              event.stopPropagation();
-          }}
-          onPointerMove={(event) => {
-            const state = useEditor.getState();
-            const snapArea = state.tool === 'snaps' && state.snapMode === 'area';
-            const contact = state.tool === 'align' && state.operation.mode === 'surface';
-            const refineBrush =
-              state.refine?.partId === part.id && (paintingRefine(state) || brushingRefine(state));
-            if (
-              (!contact &&
-                !snapArea &&
-                !paintingWarpRegion(state) &&
-                !paintingWarpArea(state) &&
-                !refineBrush) ||
-              state.navigationMode ||
-              state.temporaryOrbit ||
-              state.pivotPicking ||
-              event.faceIndex == null
-            )
-              return;
-            event.stopPropagation();
-            // A Refine brush acts only where the part is the first thing under the pointer.
-            if (
-              refineBrush &&
-              !refineSurfaceAt(part.id, event.nativeEvent.clientX, event.nativeEvent.clientY)
-            ) {
-              setBrushHit(null);
-              return;
-            }
-            const point = toSurface(event);
-            setBrushHit(point);
-            if (!state.painting || !(event.buttons & 1)) return;
-            if (contact) state.paintSurface(point, event.faceIndex, event.altKey);
-            else if (snapArea) state.paintSnapArea(point, event.faceIndex, event.altKey);
-            // Refine paint is sampled by its own gesture.
-            else if (!refineBrush) state.paintWarpRegion(point, event.faceIndex, event.altKey);
-          }}
-          onPointerOver={(e) => {
-            e.stopPropagation();
-            document.body.style.cursor = navigationMode
-              ? 'grab'
-              : useEditor.getState().pivotPicking || toolsPicking.includes(tool)
-                ? 'crosshair'
-                : 'pointer';
-          }}
-          onPointerOut={() => {
-            setBrushHit(null);
-            document.body.style.cursor = 'auto';
-          }}
-        >
-          <meshStandardMaterial
-            // Three compiles vertex colors into the shader, so toggling them needs a new material.
-            key={`${inspecting ? 'inspection' : ghost ? 'ghost' : nearby ? 'nearby' : 'solid'}:${vertexColors}`}
-            // Both sides, because the facing surfaces of a cut-away part are seen from behind.
-            onBeforeCompile={nearby?.compile ?? stablePartShadows}
-            {...(nearby ? { side: DoubleSide } : {})}
-            color={inspecting || ghost ? '#a4aab4' : paint.color}
-            transparent={inspecting || ghost}
-            opacity={ghost ? 0.18 : inspecting ? (inspection.context ? 0.12 : 0) : 1}
-            depthWrite={!inspecting && !ghost}
-            // The Warp grid's dark core and light casing are tuned to this surface response.
-            roughness={warping ? 0.64 : 0.5}
-            metalness={warping ? 0.2 : 0.16}
-            vertexColors={vertexColors}
-            wireframe={!inspecting && !ghost && wireframe}
-            emissive={selected && !inspecting && !ghost ? '#c77c39' : '#000000'}
-            emissiveIntensity={selected && !ghost ? (warping ? 0.12 : 0.035) : 0}
-            // A constant, not slope-scaled, offset: a steep surface must still hide what it covers.
-            polygonOffset={warping || refining}
-            polygonOffsetUnits={warping || refining ? 1 : 0}
-          />
-          {selected &&
-          shown &&
-          !inspecting &&
-          !ghost &&
-          !wireframe &&
-          !nearby &&
-          !warpPreview &&
-          !refinePreview &&
-          tool !== 'sculpt' &&
-          triangleCount(part.geometry) < proxyThreshold ? (
-            <Outlines
-              raycast={noRaycast}
-              thickness={1.6}
-              angle={0}
-              color="#ff862e"
-              toneMapped={false}
-            />
-          ) : null}
-        </mesh>
-      </group>
-      <PaintCursor part={part} hit={shown && !ghost ? brushHit : null} />
-    </>
+        />
+      ) : null}
+    </mesh>
   );
 });
 
@@ -782,7 +809,8 @@ function PinOverlay() {
     <>
       {parts
         .filter(
-          (p) => selected.includes(p.id) && p.visible && !hiddenByIsolation(isolated, nearby, p.id),
+          (p) =>
+            partIds(selected).has(p.id) && p.visible && !hiddenByIsolation(isolated, nearby, p.id),
         )
         .flatMap((part) =>
           (part.pins ?? []).map((pin) => {
@@ -1177,8 +1205,11 @@ function Scene({
   inspection: InspectionState;
   projection: ViewProjection;
 }) {
+  const outline = useMemo(selectionOutline, []);
+  useEffect(() => () => outline.dispose(), [outline]);
   // After shadow input tracking, before either the ground or main render uploads the mesh.
-  useFrame(() => {
+  useFrame(({ gl }) => {
+    gl.getDrawingBufferSize(outline.uniforms.size.value);
     for (const mesh of partMeshes.values())
       if (mesh.visible && mesh.parent?.visible) batchMeshUploads(mesh.geometry);
   }, -1);
@@ -1208,7 +1239,7 @@ function Scene({
         parts.filter((part) =>
           focused
             ? alignmentPartDisplay(tool, operation, part.id) !== 'hidden'
-            : !isolated || isolated.includes(part.id) || nearby?.ids.has(part.id),
+            : !isolated || partIds(isolated).has(part.id) || nearby?.ids.has(part.id),
         ),
         headset,
       ),
@@ -1240,7 +1271,7 @@ function Scene({
       <CameraRig />
       {parts.map((part) => {
         const alignmentDisplay = alignmentPartDisplay(tool, operation, part.id);
-        const outside = !!isolated && !isolated.includes(part.id);
+        const outside = !!isolated && !partIds(isolated).has(part.id);
         const surfaces =
           !focused && outside && nearby?.ids.has(part.id) ? nearby.surfaces : undefined;
         return (
@@ -1253,6 +1284,7 @@ function Scene({
             nearby={surfaces}
             distinct={distinct?.get(part.id)}
             target={target}
+            outline={outline}
           />
         );
       })}

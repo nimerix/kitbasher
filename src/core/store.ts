@@ -2376,9 +2376,12 @@ export const useEditor = create<EditorState>((set, get) => ({
       if (!id) return { selected: [] };
       const ids = whole ? withGroups(state.scene, [id]) : [id];
       if (!additive) return { selected: ids };
-      if (ids.every((i) => state.selected.includes(i)))
-        return { selected: state.selected.filter((i) => !ids.includes(i)) };
-      return { selected: [...state.selected, ...ids.filter((i) => !state.selected.includes(i))] };
+      const current = new Set(state.selected);
+      if (ids.every((i) => current.has(i))) {
+        const remove = new Set(ids);
+        return { selected: state.selected.filter((i) => !remove.has(i)) };
+      }
+      return { selected: [...state.selected, ...ids.filter((i) => !current.has(i))] };
     });
   },
   selectParts: (ids) => {

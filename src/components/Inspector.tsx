@@ -29,6 +29,7 @@ import {
 import { Euler, Quaternion, Vector3 } from 'three';
 import { executeEditorCommand } from '../core/commands';
 import { snapHoldsPosition, useEditor } from '../core/store';
+import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
 import { isJointConnected, translationIsPinned } from '../core/constraints';
@@ -1061,7 +1062,7 @@ export function Inspector({ onClose }: { onClose: () => void }) {
             </div>
             <div className="multi-selection-appearance">
               <Section title="Appearance">
-                <EditorColor parts={parts.filter((p) => selected.includes(p.id))} />
+                <EditorColor parts={parts.filter((p) => partIds(selected).has(p.id))} />
               </Section>
             </div>
           </>
