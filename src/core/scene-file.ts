@@ -113,6 +113,25 @@ export function appendGeometry(geometry: BufferGeometry, body: BlobPart[], start
   return { layout, end };
 }
 
+// A new file needs a new header, but saves close together can share each
+// immutable mesh's Blob. Keep only a weak handle so a large raw attribute
+// need not stay resident twice. Keep tiny meshes and multi-chunk files on
+// the direct path.
+let meshBlobs = new WeakMap<Uint8Array[], WeakRef<Blob>>();
+
+function appendPackedMesh(body: BlobPart[], data: Uint8Array[], bytes: number) {
+  if (bytes < 256 * 1024 || bytes > blobChunkBytes || typeof WeakRef === 'undefined') {
+    for (const block of data) body.push(...blobParts(block));
+    return;
+  }
+  let chunk = meshBlobs.get(data)?.deref();
+  if (!chunk) {
+    chunk = new Blob(data.flatMap(blobParts));
+    meshBlobs.set(data, new WeakRef(chunk));
+  }
+  body.push(chunk);
+}
+
 export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
   await meshCodecs();
   let paused = performance.now();
@@ -133,7 +152,7 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
       const mesh = await packedMesh(part.geometry, pause);
       index = geometries.push({ offset: bodyLength, ...mesh.layout }) - 1;
       indexes.set(part.geometry, index);
-      for (const block of mesh.data) body.push(...blobParts(block));
+      appendPackedMesh(body, mesh.data, mesh.layout.length);
       bodyLength += mesh.layout.length;
     }
     parts.push({ ...part, geometry: index });
@@ -166,7 +185,13 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
  * creates it and only fails on use. Download and IndexedDB can then accept it silently.
  */
 export async function assertReadable(blob: Blob) {
-  await blob.slice(Math.max(0, blob.size - 1)).arrayBuffer();
+  try {
+    await blob.slice(Math.max(0, blob.size - 1)).arrayBuffer();
+  } catch (error) {
+    // A failed backing store must never be used for a retry.
+    meshBlobs = new WeakMap();
+    throw error;
+  }
 }
 
 /** Rejects layouts that could overlap or read past the data, then returns where they end. */

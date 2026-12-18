@@ -22,6 +22,7 @@ import { indicesInRange } from '../../src/core/topology-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
   appendGeometry,
+  assertReadable,
   parseScene,
   rawGeometryLength,
   readMeshGroup,
@@ -833,6 +834,45 @@ describe('packed meshes', () => {
     const model = (document: SceneDocument) =>
       strFromU8(unzipSync(export3mf(document, document.parts))['3D/3dmodel.model']);
     expect(model(restored)).toBe(model(original));
+  });
+
+  it('shares live mesh blobs between different headers and discards unreadable ones', async () => {
+    const source = new PlaneGeometry(10, 10, 128, 128);
+    const original = scene([part('a', source)]);
+    const moved = scene([part('b', source, [1, 2, 3])]);
+    // Keep the chunks alive so the test does not depend on GC timing.
+    const chunks: Blob[] = [];
+    const NativeBlob = Blob;
+    vi.stubGlobal(
+      'Blob',
+      class extends NativeBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (!options && this.size >= 256 * 1024) chunks.push(this);
+        }
+      },
+    );
+    try {
+      const first = await sceneFileBlob(original);
+      const second = await sceneFileBlob(moved);
+      expect(chunks).toHaveLength(1);
+      expect((await readSceneFile(first)).parts[0].position).toEqual([0, 0, 0]);
+      expect((await readSceneFile(second)).parts[0].position).toEqual([1, 2, 3]);
+      vi.spyOn(second, 'slice').mockImplementationOnce(() => {
+        throw new Error('Backing store unavailable');
+      });
+      await expect(assertReadable(second)).rejects.toThrow('Backing store unavailable');
+      const retry = await sceneFileBlob(moved);
+      expect(chunks).toHaveLength(2);
+      vi.stubGlobal('WeakRef', undefined);
+      const direct = await sceneFileBlob(moved);
+      expect(chunks).toHaveLength(2);
+      const bytes = Buffer.from(await second.arrayBuffer());
+      for (const file of [retry, direct])
+        expect(bytes.equals(Buffer.from(await file.arrayBuffer()))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('packs each mesh once, and never one that came from a file', async () => {

@@ -376,9 +376,19 @@ test('packs and opens dense scans in Chrome', async ({ page }) => {
         const restored = opened.parts[0].geometry;
         if (!restored.boundingBox) restored.computeBoundingBox();
         const end = performance.now();
+        const repeat = await sceneFileBlob(model);
+        const saved = performance.now();
         if (run) {
           (samples[kind + 'Save'] ??= []).push(packed - start);
           (samples[kind + 'Open'] ??= []).push(end - packed);
+          (samples[kind + 'Resave'] ??= []).push(saved - end);
+        }
+        if (repeat.size !== file.size) throw Error('Changed file size on repeat save');
+        if (!run || run === 9) {
+          const expected = new Uint8Array(await file.arrayBuffer());
+          const actual = new Uint8Array(await repeat.arrayBuffer());
+          for (let i = 0; i < actual.length; i++)
+            if (expected[i] !== actual[i]) throw Error('Changed scene byte at ' + i);
         }
         if (run && file.size !== sizes[kind]) throw Error('Inconsistent file size');
         sizes[kind] = file.size;
