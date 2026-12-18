@@ -1,4 +1,4 @@
-import { Matrix, SingularValueDecomposition, solve } from 'ml-matrix';
+import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { type RefineMesh, type RefineTopology, vertexNormal } from './refine-mesh';
 import type { Vec3 } from './types';
 
@@ -344,7 +344,7 @@ function solveStep(a: Float64Array, b: Float64Array) {
       b[col] = t;
     }
     const diagonal = a[col * n + col];
-    if (diagonal === 0) throw new Error('LU matrix is singular');
+    if (diagonal === 0) return false;
     for (let row = col + 1; row < n; row++) a[row * n + col] /= diagonal;
   }
   for (let col = 0; col < n; col++)
@@ -353,6 +353,7 @@ function solveStep(a: Float64Array, b: Float64Array) {
     b[col] /= a[col * n + col];
     for (let i = 0; i < col; i++) b[i] -= b[col] * a[i * n + col];
   }
+  return true;
 }
 
 /** Damped Gauss-Newton on the weighted squared residuals, with a forward-difference Jacobian. */
@@ -402,7 +403,7 @@ function refine(model: Model, cloud: Cloud, state: Float64Array, weight: Float64
       for (let i = 0; i < damped.length; i += size + 1)
         damped[i] = normal[i] * (1 + damping) + 1e-12;
       delta.set(gradient);
-      solveStep(damped, delta);
+      if (!solveStep(damped, delta)) throw new Error('LU matrix is singular');
       const next = delta.every(Number.isFinite) ? model.perturb(state, delta) : null;
       if (next) model.residuals(next, trial);
       const value = next ? cost(trial) : Infinity;
@@ -518,10 +519,11 @@ function robust<M extends Scorer>(
         level = 0;
       for (let i = 0; i < scored.count; i++) {
         const w = scoredPrior ? scoredPrior[i] : 1;
-        distance[i] = Math.abs(distance[i]);
-        if (distance[i] <= noise) near += w;
-        if (distance[i] < least) below += w;
-        if (distance[i] <= least + medianTie) level += w;
+        const d = Math.abs(distance[i]);
+        distance[i] = d;
+        near += Number(d <= noise) * w;
+        below += Number(d < least) * w;
+        level += Number(d <= least + medianTie) * w;
       }
       // The median is below the least so far only when at least half of the weight is.
       const lower = below >= scored.total / 2;
@@ -722,21 +724,33 @@ function leastSquares(
   row: (i: number, out: Float64Array) => number,
   weight: Float64Array,
 ) {
-  const normal = new Matrix(size, size),
-    right = new Matrix(size, 1);
+  const normal = new Float64Array(size * size),
+    right = new Float64Array(size);
   const values = new Float64Array(size);
   for (let i = 0; i < count; i++) {
     if (weight[i] <= 0) continue;
     const rhs = row(i, values);
     for (let a = 0; a < size; a++) {
-      right.set(a, 0, right.get(a, 0) + weight[i] * values[a] * rhs);
-      for (let b = 0; b < size; b++)
-        normal.set(a, b, normal.get(a, b) + weight[i] * values[a] * values[b]);
+      const w = weight[i] * values[a];
+      right[a] += w * rhs;
+      for (let b = 0; b < size; b++) normal[a * size + b] += w * values[b];
     }
   }
-  if (!(new SingularValueDecomposition(normal).condition < 1e12)) return null;
-  const x = Float64Array.from(solve(normal, right).getColumn(0));
-  return x.every(Number.isFinite) ? x : null;
+  const lu = normal.slice();
+  if (!solveStep(lu, right)) return null;
+  // |det A| / ‖A‖_F^n is at most the smallest singular value divided by
+  // the largest. Use the LU pivots to certify well-conditioned 3x3 and
+  // 4x4 starts. Leave four orders of magnitude before the SVD threshold.
+  let squared = 0;
+  for (let i = 0; i < normal.length; i++) squared += normal[i] * normal[i];
+  const norm = Math.sqrt(squared);
+  let bound = 1;
+  for (let i = 0; i < size; i++) bound *= Math.abs(lu[i * size + i]) / norm;
+  if (!(bound > 1e-8 && bound <= 1)) {
+    const matrix = Matrix.from1DArray(size, size, normal);
+    if (!(new SingularValueDecomposition(matrix).condition < 1e12)) return null;
+  }
+  return right.every(Number.isFinite) ? right : null;
 }
 
 /** State: centre (3), radius. */

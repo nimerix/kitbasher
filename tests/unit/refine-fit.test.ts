@@ -114,6 +114,16 @@ describe('fitShape against one-sided outliers and edge cases', () => {
     expect(auto.within).toBe(true);
   });
 
+  it('checks nearly coplanar sphere starts on both sides of the condition limit', () => {
+    const fit = (height: number) => {
+      const p = new Float32Array([1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, height]);
+      return fitShape(p, p, 'sphere', 0);
+    };
+    expect(fit(0)).toBeNull();
+    expect(fit(1e-6)).toBeNull();
+    expect(fit(3e-6)?.shape.kind).toBe('sphere');
+  });
+
   it('measures a cone with points behind its apex by the distance it reports', () => {
     const { sample, clean } = coneBehindApex();
     const fit = fitShape(...sample, 'cone', 0.004)!;
