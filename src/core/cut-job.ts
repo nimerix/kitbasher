@@ -11,6 +11,7 @@ export const releaseIdleCutWorker = cutters.release;
 
 export interface CutRequest {
   release?: true;
+  preparePlane?: Matrix4Tuple;
   source?: { mesh: BinaryGeometry; retain: boolean };
   localToCut?: Matrix4Tuple;
   keys?: CutOptions;
@@ -67,6 +68,23 @@ export class CutJob {
       worker.postMessage({ source } satisfies CutRequest);
     } catch {
       // Retry on the user's request, where any failure is shown in the dialog.
+      this.release();
+    }
+  }
+
+  /** Prepare one small split on pointer entry or keyboard focus. */
+  preparePlane(matrix: Matrix4Tuple) {
+    if (
+      !this.worker ||
+      !this.retain ||
+      this.appliedPlane ||
+      this.cancel ||
+      triangleCount(this.geometry) > 100_000
+    )
+      return;
+    try {
+      this.worker.postMessage({ preparePlane: matrix } satisfies CutRequest);
+    } catch {
       this.release();
     }
   }

@@ -316,6 +316,9 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
       updateKeys({ section: undefined });
     }
   };
+  const preparePlane = () => {
+    if (!step && !busy && !stale) job.current?.preparePlane(frame.localToCut.toArray());
+  };
   const advance = async () => {
     if (busy || stale) return;
     if (pieces) {
@@ -517,6 +520,8 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
         )}
         <button
           className="button primary"
+          onPointerEnter={preparePlane}
+          onFocus={preparePlane}
           onClick={advance}
           disabled={busy || stale || misplaced >= 0}
         >

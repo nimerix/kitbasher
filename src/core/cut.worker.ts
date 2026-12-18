@@ -8,6 +8,7 @@ import { snapshotGeometry, snapshotBuffers } from './geometry-transfer';
 let ready: ReturnType<typeof prepare> | undefined;
 let source: CutSource | undefined;
 let cut: CutMesh | undefined;
+let prepared: CutRequest['preparePlane'];
 const progress = (detail: string) => self.postMessage({ detail });
 
 // Keep only compiled code between dialogs. Instantiate a new runtime for
@@ -59,6 +60,19 @@ self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
     source?.dispose();
     source = undefined;
     ready = undefined;
+    prepared = undefined;
+    return;
+  }
+  if (data.preparePlane) {
+    // Skip a slow import or an already prepared plane. Only confirmation
+    // can publish progress, errors or a layout to the dialog.
+    if (!ready || !source || cut || prepared) return;
+    prepared = data.preparePlane;
+    try {
+      cut = new CutMesh(await ready, source, data.preparePlane);
+    } catch {
+      // A plane that misses the part may still be moved before confirmation.
+    }
     return;
   }
   try {
@@ -73,12 +87,15 @@ self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
     }
     if (!ready) throw new Error('Set the cut plane again.');
     const api = await ready;
-    if (data.localToCut) {
+    const matrix = data.localToCut;
+    const same = cut && matrix && prepared?.every((v, i) => v === matrix[i]);
+    prepared = undefined;
+    if (matrix && !same) {
       cut?.dispose();
       cut = undefined;
       const input = source ?? data.source?.mesh;
       if (!input) throw new Error('Set the cut plane again.');
-      cut = new CutMesh(api, input, data.localToCut, progress);
+      cut = new CutMesh(api, input, matrix, progress);
     }
     if (!cut) throw new Error('Set the cut plane again.');
     if (!data.keys) {

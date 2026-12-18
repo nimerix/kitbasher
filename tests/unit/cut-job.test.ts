@@ -243,3 +243,36 @@ it('terminates the worker if the completed job cannot release the model', async 
   job.dispose();
   expect(worker.terminate).toHaveBeenCalledOnce();
 });
+
+it('prepares the tentative plane without a task and confirms the latest matrix', async () => {
+  const { workers, job } = setup();
+  const original = new Matrix4().toArray();
+  const changed = new Matrix4().makeTranslation(0, 0, 1).toArray();
+  job.preparePlane(original);
+  expect(workers).toHaveLength(0);
+  job.prepare();
+  job.preparePlane(original);
+  const worker = workers[0];
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ preparePlane: original });
+  expect(useActivity.getState().tasks).toHaveLength(0);
+  job.setPlane(changed);
+  const run = job.run(vi.fn());
+  job.preparePlane(original);
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ localToCut: changed, keys: undefined });
+  worker.onmessage({
+    data: {
+      face: [
+        [
+          [0, 0],
+          [5, 0],
+          [0, 5],
+        ],
+      ],
+      sections: [],
+    },
+  });
+  await run;
+  job.preparePlane(original);
+  expect(worker.postMessage).toHaveBeenCalledTimes(3);
+  job.dispose();
+});

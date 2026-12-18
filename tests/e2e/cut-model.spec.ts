@@ -135,6 +135,9 @@ test('repositions a missed plane, cancels and applies a plain cut from the conte
 }) => {
   await importModel(page);
   await openCut(page);
+  // Focus can prepare a valid split. An edit before confirmation must
+  // still check the new plane, even if the old face was ready.
+  await button(page, 'Set plane').focus();
   await enter(page, 'Cut offset', '10');
   await button(page, 'Set plane').click();
   await expect(cut(page).getByRole('alert')).toContainText('plane');
