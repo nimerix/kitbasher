@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { BoxGeometry, BufferAttribute, Matrix4 } from 'three';
 import { requestTaskCancellation, useActivity } from '../../src/core/activity';
-import { CutJob } from '../../src/core/cut-job';
+import { CutJob, releaseIdleCutWorker } from '../../src/core/cut-job';
 import type { CutKeys } from '../../src/core/cut';
 import { snapshotGeometry } from '../../src/core/geometry-transfer';
 
@@ -35,6 +35,8 @@ const setup = () => {
   return { geometry, workers, job: new CutJob(geometry, new Matrix4().toArray()) };
 };
 afterEach(() => {
+  releaseIdleCutWorker();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   useActivity.setState({ tasks: [], notifications: [] });
 });
@@ -72,6 +74,9 @@ it('only clones source geometry once and lets a failed socket be repositioned', 
   expect(workers).toHaveLength(1);
   expect(worker.terminate).not.toHaveBeenCalled();
   job.dispose();
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ release: true });
+  expect(worker.terminate).not.toHaveBeenCalled();
+  releaseIdleCutWorker();
   expect(worker.terminate).toHaveBeenCalledOnce();
 });
 
@@ -174,4 +179,67 @@ it('shares preparation with an immediate click and cancels a preloaded worker on
   expect(workers).toHaveLength(2);
   job.dispose();
   expect(workers[1].terminate).toHaveBeenCalledOnce();
+});
+
+it('clears the previous cut before loading another model and expires the idle worker', async () => {
+  vi.useFakeTimers();
+  const { workers, job } = setup();
+  const layout = {
+    face: [
+      [
+        [0, 0],
+        [5, 0],
+        [0, 5],
+      ],
+    ],
+    sections: [],
+  };
+  const done = job.run(() => {});
+  const worker = workers[0];
+  worker.onmessage({ data: layout });
+  await done;
+  job.dispose();
+  job.dispose();
+  expect(worker.postMessage).toHaveBeenCalledTimes(2);
+  expect(worker.postMessage).toHaveBeenLastCalledWith({ release: true });
+  expect(worker.onmessage).toBeNull();
+
+  const geometry = new BoxGeometry(1, 2, 3);
+  const next = new CutJob(geometry, new Matrix4().toArray());
+  const run = next.run(() => {});
+  expect(workers).toHaveLength(1);
+  expect(worker.postMessage.mock.calls[2][0].source.mesh.positions).toBe(
+    geometry.attributes.position.array,
+  );
+  vi.advanceTimersByTime(16_000);
+  expect(worker.terminate).not.toHaveBeenCalled();
+  worker.onmessage({ data: layout });
+  await run;
+  next.dispose();
+  vi.advanceTimersByTime(15_000);
+  expect(worker.terminate).toHaveBeenCalledOnce();
+});
+
+it('terminates the worker if the completed job cannot release the model', async () => {
+  const { workers, job } = setup();
+  const run = job.run(() => {});
+  const worker = workers[0];
+  worker.onmessage({
+    data: {
+      face: [
+        [
+          [0, 0],
+          [5, 0],
+          [0, 5],
+        ],
+      ],
+      sections: [],
+    },
+  });
+  await run;
+  worker.postMessage.mockImplementationOnce(() => {
+    throw Error('worker stopped');
+  });
+  job.dispose();
+  expect(worker.terminate).toHaveBeenCalledOnce();
 });

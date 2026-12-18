@@ -2,10 +2,15 @@ import type { BufferGeometry, Matrix4Tuple } from 'three';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
 import { binaryGeometry, triangleCount } from './geometry';
 import { geometryKey, restoreGeometry, type GeometrySnapshot } from './geometry-transfer';
+import { idleWorker } from './idle-worker';
 import type { CutLayout, CutOptions } from './cut';
 import type { BinaryGeometry } from './types';
 
+const cutters = idleWorker();
+export const releaseIdleCutWorker = cutters.release;
+
 export interface CutRequest {
+  release?: true;
   source?: { mesh: BinaryGeometry; retain: boolean };
   localToCut?: Matrix4Tuple;
   keys?: CutOptions;
@@ -44,7 +49,8 @@ export class CutJob {
   private start(stamp: string, retain: boolean) {
     this.stamp = stamp;
     this.retain = retain;
-    this.worker = new Worker(new URL('./cut.worker.ts', import.meta.url), { type: 'module' });
+    this.worker =
+      cutters.take() ?? new Worker(new URL('./cut.worker.ts', import.meta.url), { type: 'module' });
     return this.worker;
   }
 
@@ -56,12 +62,12 @@ export class CutJob {
       if (!source.retain) return;
       const worker = this.start(geometryKey(this.geometry), true);
       worker.onerror = worker.onmessageerror = () => {
-        if (this.worker === worker) this.terminate();
+        if (this.worker === worker) this.release();
       };
       worker.postMessage({ source } satisfies CutRequest);
     } catch {
       // Retry on the user's request, where any failure is shown in the dialog.
-      this.terminate();
+      this.release();
     }
   }
 
@@ -70,16 +76,29 @@ export class CutJob {
     this.localToCut = matrix;
   }
 
-  private terminate() {
-    this.worker?.terminate();
+  private release(keepCode = false) {
+    const worker = this.worker;
     this.worker = undefined;
     this.appliedPlane = undefined;
     this.stamp = undefined;
+    if (!worker) return;
+    if (keepCode) {
+      try {
+        // Worker messages are ordered. It forgets the old dialog before
+        // processing the next source, even if that dialog opens immediately.
+        worker.postMessage({ release: true } satisfies CutRequest);
+        cutters.keep(worker);
+        return;
+      } catch {
+        // A worker that failed to release its model must be discarded.
+      }
+    }
+    worker.terminate();
   }
 
   dispose() {
     if (this.cancel) this.cancel();
-    else this.terminate();
+    else this.release(this.retain && !!this.appliedPlane);
   }
 
   run(progress: (text: string) => void, keys?: CutOptions) {
@@ -87,7 +106,7 @@ export class CutJob {
       if (this.cancel) return reject(new Error('A cut is already in progress.'));
       const cancel = () => {
         this.cancel = undefined;
-        this.terminate();
+        this.release();
         cancelTask(task, 'Cut cancelled. Original model retained.');
         reject(new DOMException('Cut cancelled', 'AbortError'));
       };
@@ -100,7 +119,7 @@ export class CutJob {
       const fail = (error: Error, retry = false) => {
         if (this.cancel !== cancel) return;
         this.cancel = undefined;
-        if (!retry) this.terminate();
+        if (!retry) this.release();
         failTask(task, error.message);
         reject(error);
       };
@@ -110,10 +129,10 @@ export class CutJob {
             'Cut model supports up to 10 million triangles. Reduce the mesh before cutting.',
           );
         const stamp = geometryKey(this.geometry);
-        if (this.worker && this.stamp !== stamp) this.terminate();
+        if (this.worker && this.stamp !== stamp) this.release();
         const changed =
           !this.appliedPlane || this.appliedPlane.some((v, i) => v !== this.localToCut[i]);
-        if (changed && !this.retain) this.terminate();
+        if (changed && !this.retain) this.release();
         const request: CutRequest = { keys };
         if (changed) {
           request.localToCut = this.localToCut;

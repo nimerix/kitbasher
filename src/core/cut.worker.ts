@@ -10,9 +10,40 @@ let source: CutSource | undefined;
 let cut: CutMesh | undefined;
 const progress = (detail: string) => self.postMessage({ detail });
 
+// Keep only compiled code between dialogs. Instantiate a new runtime for
+// each source so the entire previous WebAssembly heap can be collected.
+let cutter: WebAssembly.Module | undefined;
+
+async function instantiate() {
+  if (!cutter) {
+    const response = await fetch(wasmUrl);
+    if (!response.ok) throw new Error('Could not load the solid cutter.');
+    cutter =
+      response.headers.get('Content-Type') === 'application/wasm' &&
+      typeof WebAssembly.compileStreaming === 'function'
+        ? await WebAssembly.compileStreaming(response)
+        : await WebAssembly.compile(await response.arrayBuffer());
+  }
+  const binary = cutter;
+  // Manifold 4.0.0 uses the Emscripten instantiateWasm hook. Keep its
+  // standard locateFile path for builds which ignore the optional hook.
+  const config = {
+    locateFile: () => wasmUrl,
+    instantiateWasm(
+      imports: WebAssembly.Imports,
+      receive: (instance: WebAssembly.Instance, compiled: WebAssembly.Module) => void,
+    ) {
+      const instance = new WebAssembly.Instance(binary, imports);
+      receive(instance, binary);
+      return instance.exports;
+    },
+  };
+  return Module(config);
+}
+
 async function prepare({ mesh, retain }: NonNullable<CutRequest['source']>) {
   progress('Loading the solid cutter');
-  const api = await Module({ locateFile: () => wasmUrl });
+  const api = await instantiate();
   api.setup();
   if (retain) {
     progress('Checking the solid');
@@ -22,6 +53,14 @@ async function prepare({ mesh, retain }: NonNullable<CutRequest['source']>) {
 }
 
 self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
+  if (data.release) {
+    cut?.dispose();
+    cut = undefined;
+    source?.dispose();
+    source = undefined;
+    ready = undefined;
+    return;
+  }
   try {
     if (data.source) {
       ready = prepare(data.source);
