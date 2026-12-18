@@ -1,4 +1,5 @@
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
+import { solveLinearSystem } from './refine-lu';
 import { type RefineMesh, type RefineTopology, vertexNormal } from './refine-mesh';
 import type { Vec3 } from './types';
 
@@ -317,45 +318,6 @@ function reweight(
   }
 }
 
-/**
- * In-place LU with partial pivoting and a single right-hand side. Refitting
- * solves the same tiny square system at several damping levels per iteration.
- * Keep the dot products in column order so rounding matches the general solver.
- */
-function solveStep(a: Float64Array, b: Float64Array) {
-  const n = b.length;
-  for (let col = 0; col < n; col++) {
-    let pivot = col;
-    for (let row = 0; row < n; row++) {
-      const base = row * n;
-      let sum = 0;
-      for (let k = 0; k < Math.min(row, col); k++) sum += a[base + k] * a[k * n + col];
-      a[base + col] -= sum;
-      if (row > col && Math.abs(a[base + col]) > Math.abs(a[pivot * n + col])) pivot = row;
-    }
-    if (pivot !== col) {
-      for (let k = 0; k < n; k++) {
-        const t = a[pivot * n + k];
-        a[pivot * n + k] = a[col * n + k];
-        a[col * n + k] = t;
-      }
-      const t = b[pivot];
-      b[pivot] = b[col];
-      b[col] = t;
-    }
-    const diagonal = a[col * n + col];
-    if (diagonal === 0) return false;
-    for (let row = col + 1; row < n; row++) a[row * n + col] /= diagonal;
-  }
-  for (let col = 0; col < n; col++)
-    for (let i = col + 1; i < n; i++) b[i] -= b[col] * a[i * n + col];
-  for (let col = n - 1; col >= 0; col--) {
-    b[col] /= a[col * n + col];
-    for (let i = 0; i < col; i++) b[i] -= b[col] * a[i * n + col];
-  }
-  return true;
-}
-
 /** The sphere and cylinder fits have four or five columns. Read each
  * sample once to form -J'Wr and the upper triangle of J'WJ, preserving
  * the original multiplication and summation order in each entry. */
@@ -496,7 +458,7 @@ function refine(model: Model, cloud: Cloud, state: Float64Array, weight: Float64
       for (let i = 0; i < damped.length; i += size + 1)
         damped[i] = normal[i] * (1 + damping) + 1e-12;
       delta.set(gradient);
-      if (!solveStep(damped, delta)) throw new Error('LU matrix is singular');
+      if (!solveLinearSystem(damped, delta)) throw new Error('LU matrix is singular');
       const next = delta.every(Number.isFinite) ? model.perturb(state, delta) : null;
       if (next) model.residuals(next, trial);
       const value = next ? cost(trial) : Infinity;
@@ -830,7 +792,7 @@ function leastSquares(
     }
   }
   const lu = normal.slice();
-  if (!solveStep(lu, right)) return null;
+  if (!solveLinearSystem(lu, right)) return null;
   // |det A| / ‖A‖_F^n is at most the smallest singular value divided by
   // the largest. Use the LU pivots to certify well-conditioned 3x3 and
   // 4x4 starts. Leave four orders of magnitude before the SVD threshold.
