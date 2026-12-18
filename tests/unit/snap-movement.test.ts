@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { BoxGeometry, PlaneGeometry, Quaternion } from 'three';
+import { stepSelection } from '../../src/core/commands';
 import { anchorError } from '../../src/core/constraints';
 import { partMatrix, quat, vec } from '../../src/core/geometry';
 import { applyPatch, diffScenes, mergeScenes } from '../../src/core/sync';
@@ -9,6 +10,7 @@ import { projectSnap } from '../../src/core/snapping';
 import type { SnapDrag } from '../../src/core/snap-move';
 import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
+import { xrAdjust } from '../../src/xr/editor-tools';
 import type { Part, SnapGuide, Vec3 } from '../../src/core/types';
 
 const initial = useEditor.getState();
@@ -141,6 +143,37 @@ describe('snapping a moving part', () => {
     move([7, 2, 0], {});
     expect(scene().joints).toHaveLength(0);
   });
+  it.each([true, false])(
+    'keeps a point pivot still for typed positions and Move steps with No clip %s',
+    (enabled) => {
+      state().setView({ clip: { enabled, overlap: 0.1 } });
+      state().transform('child', { position: [2.8, 0, 0] });
+      const seated = scene();
+      expect(joint().snap?.guideId).toBe('socket');
+      const history = state().past;
+      state().transform('child', { position: [1, 0, 0] });
+      expect(scene()).toBe(seated);
+      stepSelection(1, 1);
+      expect(scene()).toBe(seated);
+      expect(state().past).toBe(history);
+      state().setTool('rotate');
+      stepSelection(0, 1);
+      expect(child().quaternion).not.toEqual(seated.parts[0].quaternion);
+      expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+      state().setView({ modelSnap: false });
+      state().transform('child', { position: [1, 0, 0] });
+      expect(scene().joints).toHaveLength(0);
+      expect(child().position[0]).toBeCloseTo(1);
+    },
+  );
+  it('still pivots when the headset stick moves a snapped part without a pointer', () => {
+    state().transform('child', { position: [2.8, 0, 0] });
+    const before = child().quaternion;
+    expect(xrAdjust('x', 0.05, 'translate', false)).toBe(true);
+    expect(child().quaternion).not.toEqual(before);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+  });
+
   it('can approach a different target while leaving a released one', () => {
     state().patchParts(['parent'], {
       snaps: [socket, { ...socket, id: 'nearby', point: [-1, 0.45, 0] }],

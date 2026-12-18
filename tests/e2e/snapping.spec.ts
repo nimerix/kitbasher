@@ -264,6 +264,33 @@ for (const target of ['line', 'curve', 'area', 'surface']) {
   });
 }
 
+test('a snapped pivot offers rotation and protects Position and Move steps until released', async ({
+  page,
+}) => {
+  await open(page);
+  await page.keyboard.press('g');
+  const field = page.getByRole('spinbutton', { name: 'Position X', exact: true });
+  const step = page.getByRole('button', { name: 'Move X positive', exact: true });
+  await enter(page, 'Position X', -7.5);
+  await expect(field).toBeDisabled();
+  await expect(step).toBeDisabled();
+  await expect(page.locator('.snap-connection')).toContainText('Position');
+  await enter(page, 'Rotation X', 15);
+  const turned = await snapshot(page);
+  expect(turned.rotation).not.toEqual([0, 0, 0, 1]);
+  expect(turned.gap).toBeLessThan(1e-6);
+  const toggle = page.getByRole('switch', { name: 'Model snapping' });
+  await toggle.click();
+  await expect(field).toBeEnabled();
+  await expect(step).toBeEnabled();
+  await toggle.click();
+  await expect(field).toBeDisabled();
+  await page.getByRole('button', { name: 'Release snap' }).click();
+  await expect(field).toBeEnabled();
+  await expect(step).toBeEnabled();
+  expect((await snapshot(page)).rotation).toEqual(turned.rotation);
+});
+
 test('No clip seats a reachable point on release, and a saved snap remains a pivot', async ({
   page,
 }) => {

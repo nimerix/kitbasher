@@ -11,6 +11,7 @@ import {
   afterReleasedSculpt,
   refineEdited,
   cutSource,
+  snapHoldsPosition,
   useEditor,
   warpEdited,
   type WarpGizmo,
@@ -118,6 +119,13 @@ export function stepSelection(axis: 0 | 1 | 2, direction: number) {
   if (mode !== 'translate' && mode !== 'rotate') return;
   const amount = mode === 'rotate' ? state.view.rotationSnapStep : state.view.snapStep;
   const selection = transformSelection(state, mode);
+  if (
+    mode === 'translate' &&
+    selection.kind === 'parts' &&
+    selection.parts.length === 1 &&
+    snapHoldsPosition(state, selection.parts[0].id)
+  )
+    return;
   const patches = stepTransform(selection, mode, axis, direction * amount);
   if (selection.kind === 'warp') {
     const moves = warpMovesFromPatches(selection, patches);

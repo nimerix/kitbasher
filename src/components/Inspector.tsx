@@ -28,7 +28,7 @@ import {
 } from 'lucide-react';
 import { Euler, Quaternion, Vector3 } from 'three';
 import { executeEditorCommand } from '../core/commands';
-import { useEditor } from '../core/store';
+import { snapHoldsPosition, useEditor } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
 import { isJointConnected, translationIsPinned } from '../core/constraints';
@@ -172,6 +172,7 @@ function PartProperties({ part }: { part: Part }) {
     children = joints.filter((j) => j.parentId === part.id);
   const activeJoint = joint && isJointConnected(joint) ? joint : undefined;
   const pinned = translationIsPinned(parts, joints, part.id);
+  const pivotSnap = useEditor((s) => snapHoldsPosition(s, part.id));
   const parent = activeJoint ? parts.find((p) => p.id === activeJoint.parentId) : undefined;
   const jointBase =
     activeJoint && parent ? quat(parent.quaternion).multiply(quat(activeJoint.restRotation)) : null;
@@ -247,7 +248,7 @@ function PartProperties({ part }: { part: Part }) {
           label="Position"
           unit="mm · world"
           values={part.position}
-          disabled={pinned}
+          disabled={pinned || pivotSnap}
           onCommit={(position) => transform(part.id, { position })}
         />
         <VectorFields

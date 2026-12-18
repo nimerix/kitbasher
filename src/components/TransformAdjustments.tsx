@@ -11,7 +11,7 @@ import {
   Scaling,
 } from 'lucide-react';
 import { chooseTransformTool, stepSelection } from '../core/commands';
-import { useEditor } from '../core/store';
+import { snapHoldsPosition, useEditor } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
 import { usePreferences, useShortcut, withShortcut } from '../core/preferences';
 import { activeTransformTool, transformSelection } from '../core/transform-selection';
@@ -74,6 +74,10 @@ export function TransformAdjustments() {
   const rotating = tool === 'rotate',
     unit = rotating ? '°' : 'mm';
   const points = selection.kind === 'warp';
+  const pivotSnap =
+    !points &&
+    selection.parts.length === 1 &&
+    snapHoldsPosition({ scene, view }, selection.parts[0].id);
   // A control point has no orientation or size of its own.
   const single = points && selection.parts.length === 1;
   const needsTwo = 'Rotate and scale need two or more control points.';
@@ -242,7 +246,11 @@ export function TransformAdjustments() {
                 {([-1, 1] as const).map((direction) => (
                   <button
                     key={direction}
-                    disabled={!!selection.blocked || !!selection.locks?.[i] || (rotating && single)}
+                    disabled={
+                      !!selection.blocked ||
+                      !!selection.locks?.[i] ||
+                      (rotating ? single : pivotSnap)
+                    }
                     aria-label={`${rotating ? 'Rotate' : 'Move'} ${axis} ${direction < 0 ? 'negative' : 'positive'}`}
                     title={`${direction < 0 ? '−' : '+'}${step} ${unit} on ${axis}`}
                     onClick={() => stepSelection(i as 0 | 1 | 2, direction)}

@@ -246,7 +246,7 @@ export function SnapConnection({ joint, parent }: { joint?: Joint; parent?: Part
             {!enabled
               ? 'Move to release the snap.'
               : kind === 'point'
-                ? 'Drag to pivot around the point. Alt-drag to release.'
+                ? 'Drag to pivot or use Rotate. Release the snap to edit Position or move by step. Alt-drag to pull free.'
                 : 'Move to slide along the target. Rotate to pivot. Alt-drag to release.'}
           </p>
           <button
