@@ -94,22 +94,27 @@ function snapshot(page: Page) {
   });
 }
 
+async function beginMove(page: Page, key: string) {
+  const {
+    center: { x, y },
+    px,
+  } = await snapshot(page);
+  await page.mouse.move(x, y);
+  await page.keyboard.press(key);
+  if (key !== 'Shift+g') {
+    await page.mouse.move(x + 1, y);
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+  } else await expect(page.locator('.free-transform-prompt')).toBeVisible();
+  return { x, y, px };
+}
+
 for (const key of ['g', 't', 'Shift+g']) {
   test(`${key} seats a point, pivots in the same drag, and lets Alt pull it free`, async ({
     page,
   }) => {
     await open(page);
-    const {
-      center: { x, y },
-      px,
-    } = await snapshot(page);
-    await page.mouse.move(x, y);
-    await page.keyboard.press(key);
-    if (key !== 'Shift+g') {
-      await page.mouse.move(x + 1, y);
-      await page.mouse.move(x, y);
-      await page.mouse.down();
-    } else await expect(page.locator('.free-transform-prompt')).toBeVisible();
+    const { x, y, px } = await beginMove(page, key);
     await page.mouse.move(x + 5.5 * px, y, { steps: 10 });
     const seated = await snapshot(page);
     expect(seated.joints).toHaveLength(1);
@@ -411,7 +416,7 @@ test('No clip seats a reachable point on release, and a saved snap remains a piv
   expect(restored.body).toEqual(snapped.body);
 });
 
-test('a long shallow drag keeps the first painted face with No clip on', async ({ page }) => {
+async function openPaintedFaces(page: Page, extra: object[] = []) {
   await page.addInitScript(() => localStorage.removeItem('kitbasher.avoid-clipping'));
   const cube = {
     geometry: serializeGeometry(new BoxGeometry(2, 2, 2)),
@@ -447,15 +452,135 @@ test('a long shallow drag keeps the first painted face with No clip on', async (
       position: [0.2, -0.21, 0],
       snaps: [{ id: 'raised', kind: 'area', faces: [4, 5] }],
     },
+    ...extra,
   ]);
   await expect(page.locator('.clip-toggle')).toHaveAttribute('aria-pressed', 'true');
-  const {
-    center: { x, y },
-    px,
-  } = await snapshot(page);
-  await page.mouse.move(x, y);
-  await page.keyboard.press('Shift+g');
-  await expect(page.locator('.free-transform-prompt')).toBeVisible();
+}
+
+for (const key of ['g', 't', 'Shift+g']) {
+  test(`${key} shows the paused snap before release and keeps the drag as one undo`, async ({
+    page,
+  }) => {
+    await openPaintedFaces(page);
+    const start = await snapshot(page);
+    const { x, y, px } = await beginMove(page, key);
+    await page.mouse.move(x + 0.7 * px, y);
+    // No second move or pointer-up to help the collision preview reach the target.
+    await expect(page.locator('.snap-connection')).toContainText('Snapped to Body');
+    const held = await snapshot(page);
+    expect(held.gap).toBeLessThan(1e-6);
+    expect(held.past).toBe(key === 'Shift+g' ? 0 : 1);
+    if (key === 'Shift+g') await page.keyboard.press('Enter');
+    else await page.mouse.up();
+    const finished = await snapshot(page);
+    expect(finished.joints).toEqual(held.joints);
+    expect(finished.arm).toEqual(held.arm);
+    expect(finished.past).toBe(1);
+    await page.keyboard.press('Control+z');
+    expect(await snapshot(page)).toMatchObject({ arm: start.arm, joints: [], past: 0 });
+  });
+}
+
+test('a paused snap finishes a longer approach before the next input pivots', async ({ page }) => {
+  await openPaintedFaces(page, [
+    {
+      id: 'socket',
+      name: 'Socket',
+      geometry: serializeGeometry(new BoxGeometry(2, 2, 2)),
+      color: '#dcaa84',
+      position: [-0.645, 0.44, 2],
+      scale: [0.01, 0.01, 0.01],
+      quaternion: [0, 0, 0, 1],
+      visible: true,
+      locked: true,
+      source: 'test',
+      snaps: [{ id: 'top', kind: 'point', point: [0, 1, 0] }],
+    },
+  ]);
+  await page.keyboard.press('7');
+  await page.keyboard.press('Home');
+  const { x, y, px } = await beginMove(page, 'Shift+g');
+  // Pass the socket in a single event and let the preview reach it without more input.
+  await page.mouse.move(x + 0.1 * px, y + 4 * px);
+  await expect(page.locator('.free-transform-prompt')).toContainText('Pivot on point');
+  const held = await snapshot(page);
+  expect(held.joints[0].parentId).toBe('socket');
+  expect(held.gap).toBeLessThan(1e-6);
+  await page.mouse.move(x + 0.15 * px, y + 4 * px);
+  await page.keyboard.press('Enter');
+  const turned = await snapshot(page);
+  expect(turned.rotation).not.toEqual(held.rotation);
+  expect(turned.gap).toBeLessThan(1e-6);
+  expect(turned.past).toBe(1);
+});
+
+test('a paused snap can slide, release or cancel without affecting the next free move', async ({
+  page,
+}) => {
+  await openPaintedFaces(page);
+  const initial = await snapshot(page);
+  const prompt = page.locator('.free-transform-prompt');
+  const { x, y, px } = await beginMove(page, 'Shift+g');
+  await page.mouse.move(x + 0.7 * px, y);
+  await expect(prompt).toContainText('Slide on area');
+  const held = await snapshot(page);
+  await page.mouse.move(x + 0.9 * px, y);
+  const slid = await snapshot(page);
+  expect(slid.arm[0]).toBeGreaterThan(held.arm[0]);
+  expect(slid.gap).toBeLessThan(1e-6);
+  await page.keyboard.down('Alt');
+  await page.mouse.move(x + 1.3 * px, y - px);
+  await page.keyboard.up('Alt');
+  await expect(prompt).toContainText('Free move');
+  await page.keyboard.press('Escape');
+  expect(await snapshot(page)).toMatchObject({ arm: initial.arm, joints: [], past: 0 });
+
+  // Cancel while work is pending, and keep the replacement gesture idle past the old timer.
+  await beginMove(page, 'Shift+g');
+  await page.mouse.move(x + 0.7 * px, y);
+  await page.keyboard.press('Escape');
+  await beginMove(page, 'Shift+g');
+  await page.waitForTimeout(400);
+  await expect(prompt).toContainText('Free move');
+  expect(await snapshot(page)).toMatchObject({ arm: initial.arm, joints: [], past: 0 });
+  await page.keyboard.press('Escape');
+});
+
+test('No clip keeps a buried snap point blocked through a pause and confirmation', async ({
+  page,
+}) => {
+  await page.addInitScript(() => localStorage.removeItem('kitbasher.avoid-clipping'));
+  const geometry = serializeGeometry(new BoxGeometry(2, 2, 2));
+  await openParts(
+    page,
+    ['arm', 'body'].map((id, i) => ({
+      id,
+      name: i ? 'Body' : 'Arm',
+      geometry,
+      color: '#82b3ac',
+      position: [i * 5, 0, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      visible: true,
+      locked: !!i,
+      source: 'test',
+      snaps: [{ id: i ? 'inside' : 'tip', kind: 'point', point: [i ? 0 : 1, 0, 0] }],
+    })),
+  );
+  const { x, y, px } = await beginMove(page, 'Shift+g');
+  await page.mouse.move(x + 3.8 * px, y);
+  await expect.poll(async () => (await snapshot(page)).arm[0]).toBeCloseTo(3.1, 1);
+  const held = await snapshot(page);
+  expect(held.joints).toHaveLength(0);
+  await page.keyboard.press('Enter');
+  const finished = await snapshot(page);
+  expect(finished.arm[0]).toBeCloseTo(held.arm[0]);
+  expect(finished.joints).toHaveLength(0);
+});
+
+test('a long shallow drag keeps the first painted face with No clip on', async ({ page }) => {
+  await openPaintedFaces(page);
+  const { x, y, px } = await beginMove(page, 'Shift+g');
   // Pass the left edge of Body first, then drift upward beyond the 1 mm range.
   await page.mouse.move(x + 0.7 * px, y);
   await page.mouse.move(x + 5.38 * px, y - 1.03 * px);
