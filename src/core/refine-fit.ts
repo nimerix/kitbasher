@@ -356,6 +356,95 @@ function solveStep(a: Float64Array, b: Float64Array) {
   return true;
 }
 
+/** The sphere and cylinder fits have four or five columns. Read each
+ * sample once to form -J'Wr and the upper triangle of J'WJ, preserving
+ * the original multiplication and summation order in each entry. */
+function roundNormalEquations(
+  jacobian: Float64Array[],
+  weight: Float64Array,
+  residual: Float64Array,
+  normal: Float64Array,
+  gradient: Float64Array,
+) {
+  const [a, b, c, d, e] = jacobian;
+  let ga = 0,
+    gb = 0,
+    gc = 0,
+    gd = 0,
+    ge = 0;
+  let aa = 0,
+    ab = 0,
+    ac = 0,
+    ad = 0,
+    ae = 0;
+  let bb = 0,
+    bc = 0,
+    bd = 0,
+    be = 0;
+  let cc = 0,
+    cd = 0,
+    ce = 0;
+  let dd = 0,
+    de = 0;
+  let ee = 0;
+  for (let i = 0; i < residual.length; i++) {
+    const w = weight[i],
+      r = residual[i];
+    const ai = a[i],
+      wa = w * ai;
+    const bi = b[i],
+      wb = w * bi;
+    const ci = c[i],
+      wc = w * ci;
+    const di = d[i],
+      wd = w * di;
+    ga += wa * r;
+    aa += wa * ai;
+    ab += wa * bi;
+    ac += wa * ci;
+    ad += wa * di;
+    gb += wb * r;
+    bb += wb * bi;
+    bc += wb * ci;
+    bd += wb * di;
+    gc += wc * r;
+    cc += wc * ci;
+    cd += wc * di;
+    gd += wd * r;
+    dd += wd * di;
+    if (e) {
+      const ei = e[i],
+        we = w * ei;
+      ge += we * r;
+      ae += wa * ei;
+      be += wb * ei;
+      ce += wc * ei;
+      de += wd * ei;
+      ee += we * ei;
+    }
+  }
+  if (e) {
+    gradient.set([-ga, -gb, -gc, -gd, -ge]);
+    // prettier-ignore
+    normal.set([
+      aa, ab, ac, ad, ae,
+      ab, bb, bc, bd, be,
+      ac, bc, cc, cd, ce,
+      ad, bd, cd, dd, de,
+      ae, be, ce, de, ee,
+    ]);
+  } else {
+    gradient.set([-ga, -gb, -gc, -gd]);
+    // prettier-ignore
+    normal.set([
+      aa, ab, ac, ad,
+      ab, bb, bc, bd,
+      ac, bc, cc, cd,
+      ad, bd, cd, dd,
+    ]);
+  }
+}
+
 /** Damped Gauss-Newton on the weighted squared residuals, with a forward-difference Jacobian. */
 function refine(model: Model, cloud: Cloud, state: Float64Array, weight: Float64Array) {
   const { count } = cloud;
@@ -385,16 +474,20 @@ function refine(model: Model, cloud: Cloud, state: Float64Array, weight: Float64
       model.residuals(model.perturb(state, step), column);
       for (let i = 0; i < count; i++) column[i] = (column[i] - residual[i]) / h;
     }
-    for (let a = 0; a < size; a++) {
-      const ja = jacobian[a];
-      let g = 0;
-      for (let i = 0; i < count; i++) g += weight[i] * ja[i] * residual[i];
-      gradient[a] = -g;
-      for (let b = a; b < size; b++) {
-        const jb = jacobian[b];
-        let sum = 0;
-        for (let i = 0; i < count; i++) sum += weight[i] * ja[i] * jb[i];
-        normal[a * size + b] = normal[b * size + a] = sum;
+    if (size === 4 || size === 5) {
+      roundNormalEquations(jacobian, weight, residual, normal, gradient);
+    } else {
+      for (let a = 0; a < size; a++) {
+        const ja = jacobian[a];
+        let g = 0;
+        for (let i = 0; i < count; i++) g += weight[i] * ja[i] * residual[i];
+        gradient[a] = -g;
+        for (let b = a; b < size; b++) {
+          const jb = jacobian[b];
+          let sum = 0;
+          for (let i = 0; i < count; i++) sum += weight[i] * ja[i] * jb[i];
+          normal[a * size + b] = normal[b * size + a] = sum;
+        }
       }
     }
     let improved = false;
@@ -760,11 +853,17 @@ const sphereFitter: Fitter<Model> = {
     parameters: 4,
     perturb: (state, step) => state.map((v, i) => v + step[i]),
     residuals(s, out) {
-      for (let i = 0; i < cloud.count; i++) {
-        const x = cloud.p[i * 3] - s[0],
-          y = cloud.p[i * 3 + 1] - s[1],
-          z = cloud.p[i * 3 + 2] - s[2];
-        out[i] = Math.sqrt(x * x + y * y + z * z) - s[3];
+      const p = cloud.p,
+        count = cloud.count;
+      const cx = s[0],
+        cy = s[1],
+        cz = s[2];
+      const r = s[3];
+      for (let i = 0; i < count; i++) {
+        const x = p[i * 3] - cx,
+          y = p[i * 3 + 1] - cy,
+          z = p[i * 3 + 2] - cz;
+        out[i] = Math.sqrt(x * x + y * y + z * z) - r;
       }
     },
     gradient: (s, i) => normalize(at(cloud, i).map((v, k) => v - s[k])),
@@ -848,12 +947,21 @@ const cylinderFitter: Fitter<Model> = {
   model: (cloud) => ({
     parameters: 5,
     residuals(s, out) {
-      for (let i = 0; i < cloud.count; i++) {
-        const x = cloud.p[i * 3] - s[0],
-          y = cloud.p[i * 3 + 1] - s[1],
-          z = cloud.p[i * 3 + 2] - s[2];
-        const h = x * s[3] + y * s[4] + z * s[5];
-        out[i] = Math.sqrt(Math.max(0, x * x + y * y + z * z - h * h)) - s[6];
+      const p = cloud.p,
+        count = cloud.count;
+      const cx = s[0],
+        cy = s[1],
+        cz = s[2];
+      const a = s[3],
+        b = s[4],
+        c = s[5],
+        r = s[6];
+      for (let i = 0; i < count; i++) {
+        const x = p[i * 3] - cx,
+          y = p[i * 3 + 1] - cy,
+          z = p[i * 3 + 2] - cz;
+        const h = x * a + y * b + z * c;
+        out[i] = Math.sqrt(Math.max(0, x * x + y * y + z * z - h * h)) - r;
       }
     },
     gradient(s, i) {
