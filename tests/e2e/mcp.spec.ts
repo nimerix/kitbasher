@@ -692,15 +692,13 @@ test('retries only unconfirmed meshes after a partial batch upload', async ({ pa
   const box = new Mesh(new BoxGeometry(6, 6, 6, 8, 8, 8));
   const buffer = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
   await page.getByRole('button', { name: 'Import parts', exact: true }).click();
-  await page
-    .getByLabel('Choose model files')
-    .setInputFiles(
-      Array.from({ length: 5 }, (_, i) => ({
-        name: `box-${i}.stl`,
-        mimeType: 'model/stl',
-        buffer,
-      })),
-    );
+  await page.getByLabel('Choose model files').setInputFiles(
+    Array.from({ length: 5 }, (_, i) => ({
+      name: `box-${i}.stl`,
+      mimeType: 'model/stl',
+      buffer,
+    })),
+  );
   await page.getByRole('dialog').getByRole('button', { name: 'Import parts', exact: true }).click();
   await expect.poll(async () => (await call('get_scene')).part_count).toBe(5);
   expect(attempts.size).toBe(5);
