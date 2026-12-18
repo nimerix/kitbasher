@@ -12,18 +12,9 @@ async function acceleratedField(
   if (request.gpu === false || !navigator.gpu) return null;
   const grid = proximityGrid(sources, request.reach, request.limits);
   if (!grid) return null;
-  const [nx, ny, nz] = grid.size,
-    [ox, oy, oz] = grid.origin;
+  const [nx, ny, nz] = grid.size;
   if (nx * ny * nz < 32_768 && !request.allowSoftware) return null;
-  const points = new Float32Array(nx * ny * nz * 3);
-  for (let z = 0, i = 0; z < nz; z++)
-    for (let y = 0; y < ny; y++)
-      for (let x = 0; x < nx; x++, i += 3) {
-        points[i] = ox + x * grid.cell;
-        points[i + 1] = oy + y * grid.cell;
-        points[i + 2] = oz + z * grid.cell;
-      }
-  const distances = await gpuSurfaceDistances(sources, points, grid.range, request.allowSoftware);
+  const distances = await gpuSurfaceDistances(sources, grid, grid.range, request.allowSoftware);
   if (!distances) return null;
   const data = new Uint8Array(distances.length),
     scale = 255 / grid.range;

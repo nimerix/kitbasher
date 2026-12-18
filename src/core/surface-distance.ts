@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import type { ProximitySource } from './proximity';
+import { buildSpatialIndex } from './spatial-index';
+import type { ProximitySource, ProximityField } from './proximity';
 import shader from './surface-distance.wgsl?raw';
 
 /** Own a position-only copy in one frame; no source index or attributes are reordered. */
@@ -36,46 +37,53 @@ function distanceMesh(sources: ProximitySource[]) {
   return geometry;
 }
 
-/** Public traversal API, independent of the library's private packed-node representation. */
+/** Write threaded preorder nodes directly into the shader's upload buffer.
+ * The distance mesh has no groups, so its tree has one root. */
 export function packDistanceTree(tree: MeshBVH) {
-  const rows: { bounds: Float32Array; skip: number; offset: number; count: number }[] = [];
-  const stack: { index: number; depth: number }[] = [];
+  const serialized = MeshBVH.serialize(tree, { cloneBuffers: false });
+  // The same v1 node size as buildSpatialIndex. The callback below reads
+  // the actual bounds, independent of their layout in the serialized tree.
+  const nodes = serialized.roots[0].byteLength / 32;
+  const buffer = new ArrayBuffer(nodes * 32);
+  const floats = new Float32Array(buffer);
+  const words = new Uint32Array(buffer);
+  // A leaf stores its first triangle. An internal node stores the next
+  // node after all its descendants, for a constant-time subtree skip.
+  const stack: number[] = [];
+  let i = 0;
   tree.traverse((depth, leaf, bounds, offset, count) => {
-    while (stack.length && stack[stack.length - 1].depth >= depth)
-      rows[stack.pop()!.index].skip = rows.length;
-    stack.push({ index: rows.length, depth });
-    rows.push({
-      bounds: bounds.slice(),
-      skip: 0,
-      offset: leaf ? offset : 0,
-      count: leaf ? count! : 0,
-    });
+    while (stack.length > depth) words[stack.pop()!] = i;
+    const index = i++ * 8;
+    floats[index] = bounds[0];
+    floats[index + 1] = bounds[1];
+    floats[index + 2] = bounds[2];
+    floats[index + 4] = bounds[3];
+    floats[index + 5] = bounds[4];
+    floats[index + 6] = bounds[5];
+    if (leaf) {
+      words[index + 3] = offset;
+      words[index + 7] = count!;
+    } else stack.push(index + 3);
   });
-  while (stack.length) rows[stack.pop()!.index].skip = rows.length;
-  const buffer = new ArrayBuffer(rows.length * 48),
-    floats = new Float32Array(buffer),
-    words = new Uint32Array(buffer);
-  rows.forEach((row, i) => {
-    floats.set(row.bounds.subarray(0, 3), i * 12);
-    words[i * 12 + 3] = row.skip;
-    floats.set(row.bounds.subarray(3, 6), i * 12 + 4);
-    words[i * 12 + 7] = row.offset;
-    words[i * 12 + 8] = row.count;
-  });
+  if (i !== nodes) throw new Error('Unsupported distance tree format.');
+  while (stack.length) words[stack.pop()!] = i;
   return buffer;
 }
 
 /** Clamped nearest-surface distances. A failed or software-only adapter returns null for CPU fallback. */
 export async function gpuSurfaceDistances(
   sources: ProximitySource[],
-  points: Float32Array,
+  points: Float32Array | Omit<ProximityField, 'data'>,
   range: number,
   allowSoftware = false,
 ): Promise<Float32Array | null> {
+  const grid = points instanceof Float32Array ? undefined : points;
+  const [nx, ny, nz] = grid?.size ?? [0, 0, 0];
+  const length = points instanceof Float32Array ? points.length / 3 : nx * ny * nz;
   if (
     !globalThis.navigator?.gpu ||
-    !points.length ||
-    points.length % 3 ||
+    !length ||
+    !Number.isInteger(length) ||
     !Number.isFinite(range) ||
     range <= 0
   )
@@ -90,10 +98,20 @@ export async function gpuSurfaceDistances(
     device.pushErrorScope('validation');
     geometry = distanceMesh(sources);
     if (!geometry.index?.count) return null;
-    const tree = new MeshBVH(geometry, { targetLeafSize: 8, maxDepth: 40, indirect: false });
+    const tree = buildSpatialIndex(geometry, { targetLeafSize: 4 });
     const packed = packDistanceTree(tree);
     const positions = geometry.attributes.position.array as Float32Array;
-    const indices = geometry.index!.array as Uint32Array;
+    // The shader addresses triangles in leaf order. Gather once, leaving the
+    // source indices available to the CPU fallback and all other consumers.
+    const source = geometry.index.array;
+    const indices = new Uint32Array(source.length);
+    const resolve = tree.resolveTriangleIndex;
+    for (let i = 0; i < source.length; i += 3) {
+      const at = resolve(i / 3) * 3;
+      indices[i] = source[at];
+      indices[i + 1] = source[at + 1];
+      indices[i + 2] = source[at + 2];
+    }
     const create = (size: number, usage: GPUBufferUsageFlags) => {
       if (
         size > device!.limits.maxBufferSize ||
@@ -112,18 +130,30 @@ export async function gpuSurfaceDistances(
     const nodes = upload(packed),
       position = upload(positions),
       index = upload(indices);
-    const batch = Math.min(
-      65_536,
-      device.limits.maxComputeWorkgroupsPerDimension * 64,
-      points.length / 3,
-    );
-    const queries = create(batch * 12, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    // A field needs only three short coordinate axes. Computing them here
+    // preserves the double-precision multiply/add and Float32 rounding of
+    // the old point array, without generating or uploading every triple.
+    const batch = grid
+      ? Math.min(length, Math.max(1, Math.floor(524_288 / (nx * ny))) * nx * ny)
+      : Math.min(65_536, device.limits.maxComputeWorkgroupsPerDimension * 64, length);
+    let queries: GPUBuffer;
+    if (grid) {
+      const axes = new Float32Array(nx + ny + nz);
+      for (let d = 0, offset = 0; d < 3; d++)
+        for (let i = 0; i < grid.size[d]; i++) axes[offset++] = grid.origin[d] + i * grid.cell;
+      queries = upload(axes);
+    } else {
+      queries = create(batch * 12, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
+    }
     const output = create(batch * 4, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
     const readback = create(batch * 4, GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
-    const params = create(16, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
+    const params = create(32, GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST);
     const pipeline = await device.createComputePipelineAsync({
       layout: 'auto',
-      compute: { module: device.createShaderModule({ code: shader }), entryPoint: 'main' },
+      compute: {
+        module: device.createShaderModule({ code: shader }),
+        entryPoint: grid ? 'field' : 'main',
+      },
     });
     const group = device.createBindGroup({
       layout: pipeline.getBindGroupLayout(0),
@@ -132,19 +162,27 @@ export async function gpuSurfaceDistances(
         resource: { buffer },
       })),
     });
-    const result = new Float32Array(points.length / 3);
+    const result = new Float32Array(length);
     for (let start = 0; start < result.length; start += batch) {
       const count = Math.min(batch, result.length - start);
-      const settings = new ArrayBuffer(16);
-      new Uint32Array(settings).set([count, packed.byteLength / 48]);
+      const settings = new ArrayBuffer(32);
+      new Uint32Array(settings).set([count, packed.byteLength / 32]);
       new Float32Array(settings)[2] = range;
+      if (grid) new Uint32Array(settings).set([nx, ny, start / (nx * ny)], 3);
       device.queue.writeBuffer(params, 0, settings);
-      device.queue.writeBuffer(queries, 0, points.subarray(start * 3, (start + count) * 3));
+      if (points instanceof Float32Array)
+        device.queue.writeBuffer(queries, 0, points.subarray(start * 3, (start + count) * 3));
       const encoder = device.createCommandEncoder(),
         pass = encoder.beginComputePass();
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, group);
-      pass.dispatchWorkgroups(Math.ceil(count / 64));
+      if (grid)
+        pass.dispatchWorkgroups(
+          Math.ceil(nx / 4),
+          Math.ceil(ny / 4),
+          Math.ceil(count / (nx * ny * 4)),
+        );
+      else pass.dispatchWorkgroups(Math.ceil(count / 64));
       pass.end();
       encoder.copyBufferToBuffer(output, 0, readback, 0, count * 4);
       device.queue.submit([encoder.finish()]);
@@ -188,7 +226,7 @@ export async function surfaceDistances(
   try {
     const result = new Float32Array(points.length / 3).fill(range);
     if (geometry.index?.count) {
-      const tree = new MeshBVH(geometry, { targetLeafSize: 8 });
+      const tree = buildSpatialIndex(geometry, { targetLeafSize: 4 });
       const point = new Vector3();
       for (let i = 0; i < result.length; i++)
         result[i] = Math.min(

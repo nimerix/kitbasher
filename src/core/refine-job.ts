@@ -1,3 +1,4 @@
+import { idleWorker } from './idle-worker';
 import type { CleanInput, CleanResult } from './refine-clean';
 import type { DetectOptions, RefineProposal } from './refine-detect';
 import type { SurfaceRequest } from './refine-surface';
@@ -15,28 +16,8 @@ import {
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
 
-// Repeat picks can spend as long starting the worker as growing the surface. Reuse
-// just the code for a short time. Each request still gets a fresh model snapshot.
-let idlePicker: { worker: Worker; timer: ReturnType<typeof setTimeout> } | undefined;
-
-function takePicker() {
-  if (!idlePicker) return;
-  const { worker, timer } = idlePicker;
-  idlePicker = undefined;
-  clearTimeout(timer);
-  return worker;
-}
-
-export function releaseIdlePicker() {
-  takePicker()?.terminate();
-}
-if (typeof window !== 'undefined') window.addEventListener('pagehide', releaseIdlePicker);
-
-function keepPicker(worker: Worker) {
-  releaseIdlePicker();
-  worker.onmessage = worker.onerror = worker.onmessageerror = null;
-  idlePicker = { worker, timer: setTimeout(releaseIdlePicker, 15_000) };
-}
+const { keep: keepPicker, take: takePicker, release: releaseIdlePicker } = idleWorker();
+export { releaseIdlePicker };
 
 /** Builds in a worker when available, in-thread otherwise. Transfers the input arrays. */
 export function buildRefineModelJob(

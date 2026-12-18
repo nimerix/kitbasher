@@ -1,6 +1,10 @@
 import { Box3, Vector3 } from 'three';
 import type { BufferGeometry, Matrix4 } from 'three';
 import { binaryGeometry } from './geometry';
+import { kernelFactory, page } from './geometry-kernel';
+import binary from './proximity-wasm';
+
+const createKernel = /* @__PURE__ */ kernelFactory(binary);
 
 export interface ProximitySource {
   geometry: BufferGeometry;
@@ -97,8 +101,14 @@ export function* bakeProximityField(
   } = grid;
   const count = nx * ny * nz;
   // The nearest surface sample found so far for each node, and its squared distance in cells.
-  const seed = new Float32Array(count * 3);
-  const dist = new Float32Array(count).fill(Infinity);
+  // A sentinel before the first seed represents neighbors outside the grid.
+  // Unvisited seeds also have infinite coordinates in the compiled sweep.
+  const kernel = count >= 32_768 ? createKernel(count * 16 + 12) : null;
+  const sweep = kernel?.exports.sweep as ((...args: number[]) => void) | undefined;
+  const buffer = kernel?.buffer ?? new ArrayBuffer(count * 16);
+  const seed = new Float32Array(buffer, kernel ? page + 12 : 0, count * 3);
+  const dist = new Float32Array(buffer, seed.byteOffset + seed.byteLength, count).fill(Infinity);
+  if (sweep) new Float32Array(buffer, page, count * 3 + 3).fill(Infinity);
 
   const layer = nx * ny;
   const put = (i: number, d: number, x: number, y: number, z: number) => {
@@ -222,6 +232,11 @@ export function* bakeProximityField(
     for (let slab = 0; slab < nz; slab++) {
       const z = dz > 0 ? slab : nz - 1 - slab;
       const behind = slab > 0 ? -dz * layer : 0;
+      if (sweep) {
+        sweep(seed.byteOffset, dist.byteOffset, nx, ny, z, dx, dy, behind);
+        yield;
+        continue;
+      }
       for (let line = 0; line < ny; line++) {
         const y = dy > 0 ? line : ny - 1 - line;
         const row = nx * (y + ny * z);
