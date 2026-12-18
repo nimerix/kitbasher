@@ -349,6 +349,7 @@ test('tabs and the agent edit one scene, each with its own view', async ({ brows
     await page.goto(url);
     await expect(page.getByText('Shared with agent')).toBeVisible();
     await expect(page.locator('.part-row')).toHaveCount(2);
+    await waitForPaintedCanvas(page);
   }
   const field = (page: Page, axis: string) =>
     page.getByRole('spinbutton', { name: `Position ${axis}`, exact: true });
@@ -470,7 +471,7 @@ test('refusing an ordinary shared edit discards its queued undo', async ({ page 
   expect(undoRequests).toEqual([]);
 });
 
-async function startSharedSculpt(page: Page, name = 'Sculpt block') {
+async function waitForPaintedCanvas(page: Page) {
   // The live host can load the part list before the viewport bundle. Wait for a
   // painted canvas before sending camera shortcuts and the first pointer events.
   await page.waitForFunction(() => {
@@ -490,6 +491,10 @@ async function startSharedSculpt(page: Page, name = 'Sculpt block') {
     );
     return pixel[3] > 0;
   });
+}
+
+async function startSharedSculpt(page: Page, name = 'Sculpt block') {
+  await waitForPaintedCanvas(page);
   await page.locator(part(name)).click();
   await page.keyboard.press('1');
   await page.keyboard.press('Home');
