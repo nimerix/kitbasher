@@ -125,8 +125,8 @@ test('menus return keyboard focus, and every operation is reachable on a phone',
   await expect(more).toHaveAttribute('aria-expanded', 'false');
   await expect(page.getByText('Pick the first surface point')).toBeVisible();
   await page.getByRole('button', { name: 'Transform settings' }).click();
-  await page.getByRole('button', { name: 'Snap', exact: true }).click();
-  await expect(page.getByLabel('Snap distance')).toBeInViewport();
+  await page.getByRole('button', { name: 'Steps', exact: true }).click();
+  await expect(page.getByLabel('Step distance')).toBeInViewport();
   await page.keyboard.press('Escape');
   await expect(page.getByRole('button', { name: 'Transform settings' })).toBeFocused();
 });

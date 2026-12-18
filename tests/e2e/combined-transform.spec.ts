@@ -201,10 +201,10 @@ test('removes scaling from display and picking, persists the choice, and keeps m
 test('rotates in the viewport plane in perspective and orthographic views', async ({ page }) => {
   await open(page);
   await page.getByRole('button', { name: 'Local', exact: true }).click();
-  const snap = page.getByRole('spinbutton', { name: 'Transform rotation snap', exact: true });
+  const snap = page.getByRole('spinbutton', { name: 'Transform rotation step', exact: true });
   await snap.fill('15');
   await snap.press('Enter');
-  await page.getByRole('button', { name: 'Snap', exact: true }).click();
+  await page.getByRole('button', { name: 'Steps', exact: true }).click();
   await page.getByRole('button', { name: 'Perspective', exact: true }).click();
   await page.getByRole('button', { name: 'Isometric', exact: true }).click();
 
@@ -354,10 +354,10 @@ test('supports planar movement, uniform scaling, and Shift precision', async ({ 
 
 test('snaps rotation and ends an active scale drag when scaling is disabled', async ({ page }) => {
   await open(page);
-  const step = page.getByRole('spinbutton', { name: 'Transform rotation snap', exact: true });
+  const step = page.getByRole('spinbutton', { name: 'Transform rotation step', exact: true });
   await step.fill('7');
   await step.press('Enter');
-  await page.getByRole('button', { name: 'Snap', exact: true }).click();
+  await page.getByRole('button', { name: 'Steps', exact: true }).click();
   const from = await point(page, 'transform:rotate:Z', [
     0.78 * Math.cos(Math.PI / 4),
     0.78 * Math.sin(Math.PI / 4),
@@ -374,7 +374,7 @@ test('snaps rotation and ends an active scale drag when scaling is disabled', as
   expect(degrees).toBeGreaterThan(7);
   expect(degrees / 7).toBeCloseTo(Math.round(degrees / 7), 5);
   await page.keyboard.press('Control+z');
-  await page.getByRole('button', { name: 'Snap', exact: true }).click();
+  await page.getByRole('button', { name: 'Steps', exact: true }).click();
   const scale = await point(page, 'transform:scale:X');
   await page.mouse.move(scale.x, scale.y);
   await page.mouse.down();

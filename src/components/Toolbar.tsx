@@ -223,20 +223,20 @@ function TransformOptions() {
       <div className="toolbar-right">
         <button
           className={`snap-toggle ${view.snap ? 'active' : ''}`}
-          aria-label="Snap"
-          title="Snap transforms to increments"
+          aria-label="Steps"
+          title="Move, rotate and scale in fixed increments"
           aria-pressed={view.snap}
           onClick={() => useEditor.getState().setView({ snap: !view.snap })}
         >
           <Magnet size={15} />
-          <span>Snap</span>
+          <span>Steps</span>
         </button>
         {view.snap && tool === 'scale' ? (
           <span className="scale-snap-step">10%</span>
         ) : view.snap ? (
           <select
             className="snap-step"
-            aria-label={tool === 'rotate' ? 'Snap angle' : 'Snap distance'}
+            aria-label={tool === 'rotate' ? 'Step angle' : 'Step distance'}
             value={tool === 'rotate' ? view.rotationSnapStep : view.snapStep}
             onChange={(e) =>
               useEditor

@@ -112,7 +112,7 @@ test('local steps follow the part while absolute position stays explicitly in wo
   );
 });
 
-test('shows the actual rotation snap and uses a custom angle for a real handle drag', async ({
+test('shows the actual rotation step and uses a custom angle for a real handle drag', async ({
   page,
 }) => {
   await openFixture(page);
@@ -120,8 +120,8 @@ test('shows the actual rotation snap and uses a custom angle for a real handle d
   const step = page.getByRole('spinbutton', { name: 'Rotation step', exact: true });
   await step.fill('7');
   await step.press('Enter');
-  await page.getByRole('button', { name: 'Snap dragging', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Snap angle' })).toHaveValue('7');
+  await page.getByRole('button', { name: 'Steps while dragging', exact: true }).click();
+  await expect(page.getByRole('combobox', { name: 'Step angle' })).toHaveValue('7');
   const box = (await page.locator('canvas').boundingBox())!;
   const at = (angle: number) => ({
     x: box.x + box.width / 2 + 100 * Math.cos((angle * Math.PI) / 180),
@@ -142,7 +142,7 @@ test('shows the actual rotation snap and uses a custom angle for a real handle d
   await page.keyboard.press('Control+z');
   expect((await state(page)).parts[0].quaternion).toEqual([0, 0, 0, 1]);
   await page.getByRole('button', { name: 'Move (G)', exact: true }).click();
-  await expect(page.getByRole('combobox', { name: 'Snap distance' })).toHaveValue('1');
+  await expect(page.getByRole('combobox', { name: 'Step distance' })).toHaveValue('1');
   await page.getByRole('button', { name: 'Rotate (R)', exact: true }).click();
   await expect(step).toHaveValue('7');
 });

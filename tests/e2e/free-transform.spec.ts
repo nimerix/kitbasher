@@ -184,8 +184,8 @@ test('constrains move and rotation axes, reaches depth, and uses the chosen snap
   page,
 }) => {
   const pointer = await openFixture(page);
-  await page.getByRole('button', { name: 'Snap', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Snap distance' }).selectOption('0.5');
+  await page.getByRole('button', { name: 'Steps', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Step distance' }).selectOption('0.5');
   await page.mouse.move(pointer.x, pointer.y);
   await page.keyboard.press('Shift+g');
   await page.keyboard.press('z');
@@ -198,7 +198,7 @@ test('constrains move and rotation axes, reaches depth, and uses the chosen snap
   expect(preview.position[2] / 0.5).toBeCloseTo(Math.round(preview.position[2] / 0.5), 6);
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Rotate (R)', exact: true }).click();
-  await page.getByRole('combobox', { name: 'Snap angle' }).selectOption('5');
+  await page.getByRole('combobox', { name: 'Step angle' }).selectOption('5');
   await page.mouse.move(pointer.x, pointer.y);
   await page.keyboard.press('Shift+r');
   await page.keyboard.press('z');

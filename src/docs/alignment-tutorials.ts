@@ -751,11 +751,10 @@ const precision = tutorial(
     {
       title: 'Use small steps and fine dragging',
       paragraphs: [
-        'Set Move Step to 0.1 mm, then click X + once. Each axis −/+ button moves by the chosen increment. Turn on Snap dragging to use the same increment with handles. Rotate has its own Step in degrees; the combined Transform tool has separate Move snap and Rotation snap settings.',
-        'Hold Shift during a handle drag for one-tenth sensitivity. You can press or release Shift mid-drag without a jump. One continuous drag is one undo step; each step-button adjustment is a separate undo step. Snap increments and precision sensitivity serve different purposes and can be used together.',
+        'Set Move Step to 0.1 mm, then click X + once. Each axis −/+ button moves by the chosen increment. Turn on Steps to use the same increment with handles. Rotate has its own Step in degrees. The combined Transform tool has separate Move step and Rotation step settings.',
+        'Hold Shift during a handle drag for one-tenth sensitivity. You can press or release Shift mid-drag without a jump. One continuous drag is one undo step. Each step-button adjustment is a separate undo step. You can use Steps and Shift together.',
       ],
-      caption:
-        'Move uses a 0.1 mm step with Snap dragging enabled after one positive X adjustment.',
+      caption: 'Move uses a 0.1 mm step with Steps enabled after one positive X adjustment.',
     },
     {
       title: 'Pick a useful rotation pivot',

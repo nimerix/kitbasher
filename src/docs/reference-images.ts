@@ -29,15 +29,15 @@ export const referenceImages = {
     src: './images/reference/toolbar.webp',
     width: 1440,
     height: 164,
-    alt: 'Header and toolbar with Import, Align, Contact paint, Joint, Pin, Anchors, Merge, Warp, Refine, Sculpt, Measure, Snap, No clip, and World axes.',
+    alt: 'Header and toolbar with Import, Align, Contact paint, Joint, Snap guides, Pins, Anchors, Cut, Merge, Warp, Refine, Sculpt, Measure, Steps, No clip, and World axes.',
     caption:
-      'Tools sit directly below the header. Snap, No clip, allowed overlap, and axes are on the right.',
+      'Tools sit directly below the header. Steps, No clip, allowed overlap, and axes are on the right.',
   },
   placementSettings: {
     src: './images/reference/placement-settings.webp',
     width: 480,
     height: 100,
-    alt: 'Right end of the toolbar with Snap off, No clip enabled, allowed overlap set to 0.1 mm, and World axes.',
+    alt: 'Right end of the toolbar with Steps off, No clip enabled, allowed overlap set to 0.1 mm, and World axes.',
     caption:
       'The millimeter field beside No clip is Allowed overlap; this example uses the default 0.1 mm.',
   },
@@ -93,7 +93,7 @@ export const referenceImages = {
     src: './images/reference/precision-controls.webp',
     width: 760,
     height: 800,
-    alt: 'Move inspector for Torso shell with World and Local axes, Step, Snap dragging, axis minus and plus buttons, and numeric transforms.',
+    alt: 'Move inspector for Torso shell with World and Local axes, Step, Steps off, axis minus and plus buttons, and numeric transforms.',
     caption:
       'Move exposes Step and the axis −/+ buttons above the absolute Position fields. Check the axes before adjusting a value.',
   },

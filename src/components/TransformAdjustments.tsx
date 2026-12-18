@@ -129,13 +129,13 @@ export function TransformAdjustments() {
               : null}
           </p>
           <p className="transform-help">
-            Shift: fine adjustment · Uses Snap and the selected pivot.
+            Hold Shift for finer control. Turn on Steps to drag in fixed increments.
           </p>
           <div className="transform-setting-row">
-            <span>Move snap</span>
+            <span>Move step</span>
             <div className="transform-step-input">
               <NumericInput
-                label="Transform move snap"
+                label="Transform move step"
                 value={view.snapStep}
                 min={0.001}
                 step={0.1}
@@ -145,10 +145,10 @@ export function TransformAdjustments() {
             </div>
           </div>
           <div className="transform-setting-row">
-            <span>Rotation snap</span>
+            <span>Rotation step</span>
             <div className="transform-step-input">
               <NumericInput
-                label="Transform rotation snap"
+                label="Transform rotation step"
                 value={view.rotationSnapStep}
                 min={0.001}
                 max={180}
@@ -232,7 +232,7 @@ export function TransformAdjustments() {
             </div>
             <button
               className="transform-snap"
-              aria-label="Snap dragging"
+              aria-label="Steps while dragging"
               aria-pressed={view.snap}
               title="Use this step when dragging handles"
               onClick={() => useEditor.getState().setView({ snap: !view.snap })}
@@ -271,7 +271,9 @@ export function TransformAdjustments() {
             ))}
           </div>
           <p className="transform-help">
-            Each − / + adjusts by {step} {unit}. Hold Shift for 10× finer dragging.
+            {pivotSnap && !rotating
+              ? 'Choose Rotate to adjust the angle in steps.'
+              : `Each − / + adjusts by ${step} ${unit}. Hold Shift for 10× finer dragging.`}
           </p>
           {rotating && selection.parts.length ? (
             <p className="transform-pivot">
