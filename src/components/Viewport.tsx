@@ -11,6 +11,7 @@ import {
   useState,
 } from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import type { ThreeEvent } from '@react-three/fiber';
 import {
@@ -169,7 +170,29 @@ const toolsPicking = [
 let gizmoPressed = false;
 const gizmoWasPressed = () => gizmoPressed;
 
+// Subscribe to common display settings once. Selection and the actual
+// preview geometry can still update one surface independently of the rest.
+function useSurfaceView() {
+  const settings = useEditor(
+    useShallow((s) => ({
+      tool: s.tool,
+      partColors: s.view.partColors,
+      wireframe: s.view.wireframe,
+      explode: s.view.explode,
+      inspecting: s.view.inspection.enabled && !hasAlignmentView(s.tool, s.operation),
+      context: s.view.inspection.context,
+      pivotPicking: s.pivotPicking,
+      warping: s.tool === 'warp' ? s.warp?.partId : undefined,
+      refining: s.tool === 'refine' ? s.refine?.partId : undefined,
+    })),
+  );
+  const detail = useDisplayPerformance((s) => s.detail);
+  const headset = useXR((s) => !!s.session);
+  return useMemo(() => ({ ...settings, detail, headset }), [settings, detail, headset]);
+}
+
 interface SurfaceProps {
+  view: ReturnType<typeof useSurfaceView>;
   ghost: boolean;
   nearby?: NearbySurfaces;
   distinct?: string;
@@ -185,7 +208,7 @@ const PartMesh = memo(function PartMesh({
   hidden,
   ...surface
 }: SurfaceProps & { part: Part; frame?: ExplodeFrame; hidden: boolean }) {
-  const explode = useEditor((s) => s.view.explode);
+  const { explode } = surface.view;
   const shown = part.visible && !hidden;
   const [brushHit, setBrushHit] = useState<SurfacePoint | null>(null);
   return (
@@ -222,6 +245,7 @@ const PartSurface = memo(function PartSurface({
   distinct,
   target,
   outline,
+  view,
   setBrushHit,
 }: SurfaceProps &
   Pick<Part, 'id' | 'geometry' | 'color' | 'displayColor'> & {
@@ -229,30 +253,30 @@ const PartSurface = memo(function PartSurface({
     setBrushHit: (point: SurfacePoint | null) => void;
   }) {
   const selected = useEditor((s) => partIds(s.selected).has(id));
-  const inspection = useEditor((s) => s.view.inspection);
-  const focused = useEditor((s) => hasAlignmentView(s.tool, s.operation));
-  const inspecting = inspection.enabled && !focused;
-  const partColors = useEditor((s) => s.view.partColors);
+  const {
+    tool,
+    inspecting,
+    partColors,
+    context,
+    wireframe,
+    explode,
+    detail,
+    headset,
+    pivotPicking,
+  } = view;
   const paint = shownColor({ geometry, color, displayColor }, partColors, distinct);
-  const casts = !nearby && !ghost && (!inspecting || inspection.context);
+  const casts = !nearby && !ghost && (!inspecting || context);
   const vertexColors = !inspecting && !ghost && paint.vertexColors;
-  const tool = useEditor((s) => s.tool),
-    wireframe = useEditor((s) => s.view.wireframe),
-    explode = useEditor((s) => s.view.explode),
-    navigationMode = useEditor((s) => (s.temporaryOrbit ? 'orbit' : s.navigationMode));
-  const detail = useDisplayPerformance((s) => s.detail);
-  const headset = useXR((s) => !!s.session);
-  const pivotPicking = useEditor((s) => s.pivotPicking);
   const warpPreview = useEditor((s) => shownWarpPreview(s.warp, id));
-  // Lines and points drawn on the warped surface stay in front of it.
-  const warping = useEditor((s) => s.tool === 'warp' && s.warp?.partId === id);
   const refinePreview = useEditor((s) => shownRefinePreview(s.refine, id));
-  const refining = useEditor((s) => s.tool === 'refine' && s.refine?.partId === id);
+  // Lines and points drawn on the warped surface stay in front of it.
+  const warping = view.warping === id;
+  const refining = view.refining === id;
   const [proxy, setProxy] = useState<{ source: BufferGeometry; geometry: BufferGeometry } | null>(
     null,
   );
   useEffect(() => {
-    if (!shown || detail === 'full') return;
+    if (!shown || detail === 'full' || triangleCount(geometry) < proxyThreshold) return;
     let current = true;
     void displayProxy(geometry, target).then((proxy) => {
       if (current && proxy) setProxy({ source: geometry, geometry: proxy });
@@ -497,11 +521,13 @@ const PartSurface = memo(function PartSurface({
       }}
       onPointerOver={(e) => {
         e.stopPropagation();
-        document.body.style.cursor = navigationMode
-          ? 'grab'
-          : useEditor.getState().pivotPicking || toolsPicking.includes(tool)
-            ? 'crosshair'
-            : 'pointer';
+        const state = useEditor.getState();
+        document.body.style.cursor =
+          state.navigationMode || state.temporaryOrbit
+            ? 'grab'
+            : state.pivotPicking || toolsPicking.includes(state.tool)
+              ? 'crosshair'
+              : 'pointer';
       }}
       onPointerOut={() => {
         setBrushHit(null);
@@ -516,7 +542,7 @@ const PartSurface = memo(function PartSurface({
         {...(nearby ? { side: DoubleSide } : {})}
         color={inspecting || ghost ? '#a4aab4' : paint.color}
         transparent={inspecting || ghost}
-        opacity={ghost ? 0.18 : inspecting ? (inspection.context ? 0.12 : 0) : 1}
+        opacity={ghost ? 0.18 : inspecting ? (context ? 0.12 : 0) : 1}
         depthWrite={!inspecting && !ghost}
         // The Warp grid's dark core and light casing are tuned to this surface response.
         roughness={warping ? 0.64 : 0.5}
@@ -1238,7 +1264,8 @@ function Scene({
   const refineSession = useEditor((s) => s.tool === 'refine' && s.refine?.stage === 'ready');
   const isolated = useEditor((s) => s.isolated);
   const focused = hasAlignmentView(tool, operation);
-  const headset = useXR((s) => !!s.session);
+  const display = useSurfaceView();
+  const { headset } = display;
   const nearby = useNearbySurfaces();
   const target = useMemo(
     () =>
@@ -1284,6 +1311,7 @@ function Scene({
         return (
           <PartMesh
             key={part.id}
+            view={display}
             part={part}
             frame={frame}
             hidden={alignmentDisplay ? alignmentDisplay === 'hidden' : outside && !surfaces}
