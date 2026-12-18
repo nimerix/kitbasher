@@ -641,20 +641,26 @@ test('reconstructs a scan and adjusts the strength of the same pass', async ({ p
       editor().setScene({ name: 'Scan', parts: [part], joints: [] });
       editor().select('scan');
       await commit();
-      const finish = async (key: string, start: number) => {
-        await commit();
-        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      const record = (key: string, start: number) => {
         const time = performance.now() - start;
         if (run) (samples[key] ??= []).push(time);
         else first[key] = time;
       };
+      const finish = async (key: string, start: number) => {
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        record(key, start);
+      };
+      const ready = async (start: number) => {
+        while (editor().refine?.stage !== 'ready') {
+          if (!editor().refine || performance.now() - start > 15000)
+            throw Error('Refine failed to prepare the scan');
+          await commit();
+        }
+      };
       const begin = performance.now();
       if (!editor().startRefine()) throw Error('Unable to enter Refine');
-      while (editor().refine?.stage !== 'ready') {
-        if (!editor().refine || performance.now() - begin > 15000)
-          throw Error('Refine failed to prepare the scan');
-        await commit();
-      }
+      await ready(begin);
       editor().setRefineMode('clean');
       await finish('enterRefine', begin);
       const start = editor().refine!.model!.mesh.position;
@@ -693,6 +699,12 @@ test('reconstructs a scan and adjusts the strength of the same pass', async ({ p
       const before = performance.now();
       if (!editor().applyRefine()) throw Error('Unable to apply the fit');
       await finish('applyFit', before);
+      // Apply displays the result and prepares a new editable session. Don't
+      // let the next fixture cancel preparation before it completes.
+      await ready(before);
+      if (editor().refine!.source !== editor().scene.parts[0].geometry)
+        throw Error('Refine prepared a different scan');
+      record('applyReady', before);
     }
     return { samples, first, digest };
   });
