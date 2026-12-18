@@ -29,7 +29,9 @@ The browser, workers and server bundles use the checked-in modules
 `src/core/*-wasm.ts`. Rebuild them with `node scripts/build-geometry-wasm.mjs`
 after editing any of the following sources.
 
-- `packing.c` finds identical positions and checks flat normals for scene saves. It expands packed faces and rebuilds their normals when reopening a scene.
+- `packing.c` finds identical positions and checks flat normals for scene saves. It writes meshoptimizer v1.3 index sequences into the unused hash buckets
+  (see [license](../src/vendor/meshoptimizer/LICENSE.md)). It expands packed
+  faces and rebuilds their normals when reopening a scene.
   Its topology lookup walks corners in face order and shares the position table
   implementation. Exact export, seam welding and Boolean operations use their
   own comparison rules. More than 2.5 million distinct positions or a quantized

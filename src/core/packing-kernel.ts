@@ -31,7 +31,23 @@ export async function positionTable(values: Uint32Array, pause: Pause) {
     if (!total) return undefined;
     if (i + block < count) await pause();
   }
+  // The map block is copied out before reusing the bucket space. No
+  // extra scan of every index is needed to find an allocation bound.
+  const sequence = job.exports.sequence as (...args: number[]) => number;
+  const encodeMap = (start: number, size: number) => {
+    if (
+      !Number.isInteger(start) ||
+      !Number.isInteger(size) ||
+      start < 0 ||
+      size < 0 ||
+      start + size > count
+    )
+      return null;
+    const bytes = sequence(mapAt + 4 * start, size, page, capacity * 4);
+    return bytes ? new Uint8Array(job.buffer, page, bytes).slice() : null;
+  };
   return {
+    encodeMap,
     distinct: new Uint32Array(job.buffer, distinctAt, total * 3),
     map: new Uint32Array(job.buffer, mapAt, count),
   };

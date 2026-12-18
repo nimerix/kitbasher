@@ -415,6 +415,30 @@ describe('packed meshes', () => {
     }
   });
 
+  it('encodes independent position map blocks across predictor and byte boundaries', async () => {
+    await MeshoptEncoder.ready;
+    const { map, encodeMap } = (await positionTable(new Uint32Array(3 * 2 ** 17), async () => {}))!;
+    const jumps = [0, 29, 59, 28, 31, 32, 127, 128, 2048, 4096, 2 ** 21, 3_000_000];
+    for (let i = 0; i < map.length; i++) map[i] = jumps[i % jumps.length];
+    const first = encodeMap(0, map.length);
+    for (const [start, count] of [
+      [7, 1],
+      [3, 65536],
+      [0, map.length],
+    ]) {
+      const bytes = new Uint8Array(map.buffer, map.byteOffset + 4 * start, 4 * count);
+      const encoded = start === 0 ? first : encodeMap(start, count);
+      expect(
+        Buffer.from(encoded!).equals(
+          Buffer.from(MeshoptEncoder.encodeIndexSequence(bytes, count, 4)),
+        ),
+      ).toBe(true);
+    }
+    expect(encodeMap(-1, 1)).toBeNull();
+    expect(encodeMap(1, map.length)).toBeNull();
+    expect(encodeMap(0, NaN)).toBeNull();
+  });
+
   it('expands tiles in place with exact flat normals and checks every corner id', async () => {
     const points = values(scan(192), 'position');
     points.set([0, 1, 0, -0, 1, 0, 1, 2, 3]);

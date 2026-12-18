@@ -205,16 +205,19 @@ async function packValues(values: Uint32Array, shared: boolean, data: Uint8Array
 }
 
 /** Which distinct position each vertex uses, compressed: neighbors mostly name neighbors. */
-async function packMap(map: Uint32Array, data: Uint8Array[], pause: Pause) {
+async function packMap(
+  table: { map: Uint32Array; encodeMap?: (start: number, size: number) => Uint8Array | null },
+  data: Uint8Array[],
+  pause: Pause,
+) {
+  const { map } = table;
   const bytes = new Uint8Array(map.buffer, map.byteOffset, map.byteLength);
   const blocks: PackedBlock[] = [];
   for (let start = 0; start < map.length; start += indicesPerBlock) {
     const count = Math.min(indicesPerBlock, map.length - start);
-    const block = MeshoptEncoder.encodeIndexSequence(
-      bytes.subarray(start * 4, (start + count) * 4),
-      count,
-      4,
-    );
+    const block =
+      table.encodeMap?.(start, count) ??
+      MeshoptEncoder.encodeIndexSequence(bytes.subarray(start * 4, (start + count) * 4), count, 4);
     data.push(block);
     blocks.push([count, block.length]);
     await pause();
@@ -252,7 +255,7 @@ async function pack(geometry: BufferGeometry, pause: Pause): Promise<PackedMesh>
   const positions: PackedLayout['positions'] = {
     blocks: await packValues(welded?.distinct ?? bits(mesh.positions), !!welded, data, pause),
   };
-  if (welded) positions.map = await packMap(welded.map, data, pause);
+  if (welded) positions.map = await packMap(welded, data, pause);
   const layout: PackedMesh['layout'] = { length: 0, vertices, positions };
   if (mesh.normals) {
     const computed = normalsFollowTriangles(mesh);

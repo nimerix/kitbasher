@@ -137,3 +137,34 @@ int faces(const float *distinct, u32 limit, const u32 *map, u32 count, float *p,
     }
     return (int)next;
 }
+
+// meshoptimizer 1.3 index sequence v1. See src/vendor/meshoptimizer/LICENSE.md.
+// The position table already owns the indices. Encode into its spent hash
+// buckets, using a separate predictor for long jumps across a triangle strip.
+u32 sequence(const u32 *map, u32 count, unsigned char *out, u32 room) {
+    if (room < 5) return 0;
+    u32 at = 0, last = 0, alt = 0, lane = 0;
+    out[at++] = 0xd1;
+    for (u32 i = 0; i < count; i++) {
+        const u32 id = map[i];
+        // Unsigned wrap puts deltas -29 through +29 in [0, 58].
+        if (id - last + 29 >= 59) {
+            const u32 tmp = last;
+            last = alt;
+            alt = tmp;
+            lane ^= 1;
+        }
+        const u32 delta = id - last;
+        last = id;
+        u32 value = ((delta << 1) ^ (0u - (delta >> 31))) << 1 | lane;
+        if (at > room - 5) return 0;
+        while (value > 127) {
+            out[at++] = (unsigned char)(value | 128);
+            value >>= 7;
+        }
+        out[at++] = (unsigned char)value;
+    }
+    if (at > room - 4) return 0;
+    out[at] = out[at + 1] = out[at + 2] = out[at + 3] = 0;
+    return at + 4;
+}
