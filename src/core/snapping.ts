@@ -117,7 +117,7 @@ function crossedGuide(
   part: Part,
   guide: SnapGuide | null,
   motion: Line3,
-  range: number,
+  maxGapSquared: number,
 ): Crossing | null {
   const matrix = partMatrix(part);
   const ray = new Ray(motion.start, motion.delta(new Vector3()).normalize());
@@ -132,7 +132,7 @@ function crossedGuide(
     // Resolve a whole path or patch as one target. Prefer the closest pass, breaking ties
     // by distance along the drag so a thin mesh catches the entry face, not the exit.
     if (
-      gap > range * range ||
+      gap > maxGapSquared ||
       (first &&
         (gap > first.gap + 1e-16 || (Math.abs(gap - first.gap) <= 1e-16 && travel >= first.travel)))
     )
@@ -159,7 +159,8 @@ function crossedGuide(
     // An interior closest approach is perpendicular to the drag. Its distance to the
     // midpoint is bounded by the gap and half the length, even on a diagonal stroke.
     const middle = motion.getCenter(new Vector3());
-    const radius = Math.sqrt(range ** 2 + lengthSquared / 4);
+    const radius = Math.sqrt(maxGapSquared + lengthSquared / 4);
+    const range = Math.sqrt(maxGapSquared);
     const reaches = (box: Box3) => {
       bounds.copy(box).applyMatrix4(matrix);
       if (bounds.distanceToPoint(middle) > radius + 1e-10) return false;
@@ -235,13 +236,15 @@ export function nearestSnap(
         // A crossing must improve on the start and at least tie the end. A wide capture
         // range should not make a short withdrawal scan the entire surrounding mesh.
         let last: Vector3 | null | undefined;
-        let limit = range;
+        // Keep the squared distance for exact ties. Squaring a rounded root can drop
+        // the earlier contact on an edge in favor of the drag endpoint.
+        let limitSquared = range ** 2;
         if (short && (!guide || guide.kind === 'area')) {
           last = projectSnap(part, guide, motion.start, range);
-          if (last) limit = Math.min(limit, last.distanceTo(motion.start));
-          if (end) limit = Math.min(limit, Math.sqrt(endGap + 1e-16));
+          if (last) limitSquared = Math.min(limitSquared, last.distanceToSquared(motion.start));
+          if (end) limitSquared = Math.min(limitSquared, endGap + 1e-16);
         }
-        const pass = motion && crossedGuide(part, guide, motion, limit);
+        const pass = motion && crossedGuide(part, guide, motion, limitSquared);
         const crossed = pass && (!end || pass.gap <= endGap + 1e-16) ? pass : null;
         const point = crossed?.point ?? end;
         if (!point) return;
