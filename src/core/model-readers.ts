@@ -30,42 +30,46 @@ const assertDrawable = (floats: number) => {
 
 type OnBytes = (length: number) => void;
 
-const listChunkBits = 16;
-const listChunkLength = 1 << listChunkBits;
-const listChunkMask = listChunkLength - 1;
+// Address complete xyz/rgb triples so a read or write touches just one chunk.
+const chunkBits = 14;
+const chunkLength = 1 << chunkBits;
+const offsetOf = (index: number) => (index & (chunkLength - 1)) * 3;
 
-/** Grows without copying, because a mesh this large could not spare the memory to. */
-class NumberList<T extends Float32Array | Float64Array> {
+class Triples<T extends Float32Array | Float64Array> {
   private chunks: T[] = [];
-  length = 0;
+  count = 0;
   constructor(private create: (length: number) => T) {}
-  push(value: number) {
-    const offset = this.length & listChunkMask;
+  push(x: number, y: number, z: number) {
+    const offset = offsetOf(this.count);
     if (!offset) {
-      if (this.length >= 2 ** 32) throw new RangeError('Array buffer allocation failed');
-      this.chunks.push(this.create(listChunkLength));
+      if (this.count >= 2 ** 32) throw new RangeError('Array buffer allocation failed');
+      if (this.count || !this.chunks.length) this.chunks.push(this.create(chunkLength * 3));
     }
-    this.chunks[this.length >>> listChunkBits][offset] = value;
-    this.length++;
+    const chunk = this.chunk(this.count++);
+    chunk[offset] = x;
+    chunk[offset + 1] = y;
+    chunk[offset + 2] = z;
   }
-  at(index: number) {
-    return this.chunks[index >>> listChunkBits][index & listChunkMask];
+  chunk(index: number) {
+    return this.chunks[index >>> chunkBits];
   }
   /** Releases each chunk once it is copied, so the mesh is never held twice in full. */
   take() {
-    const result = this.create(this.length);
+    const result = this.create(this.count * 3);
     for (let i = 0; i < this.chunks.length; i++) {
-      const start = i * listChunkLength;
-      result.set(this.chunks[i].subarray(0, Math.min(listChunkLength, this.length - start)), start);
-      this.chunks[i] = undefined as unknown as T;
+      const start = i * chunkLength * 3;
+      const chunk = this.chunks[i];
+      result.set(chunk.subarray(0, result.length - start), start);
+      // Reuse one buffer across OBJ groups. The returned arrays are independent.
+      if (i) this.chunks[i] = undefined as unknown as T;
     }
-    this.chunks = [];
-    this.length = 0;
+    this.chunks.length = Math.min(this.chunks.length, 1);
+    this.count = 0;
     return result;
   }
 }
 
-const floats = () => new NumberList((length) => new Float32Array(length));
+const floats = () => new Triples((length) => new Float32Array(length));
 
 const powersOfTen = [
   1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15, 1e16, 1e17,
@@ -140,26 +144,28 @@ async function readBlocks(
   file: Blob,
   onBlock: (bytes: Uint8Array, end: number) => void,
   onBytes?: OnBytes,
+  blockBytes = readChunkBytes,
 ) {
-  let carry: Uint8Array = new Uint8Array(0);
-  for (let offset = 0; offset < file.size; offset += readChunkBytes) {
-    const chunk = new Uint8Array(await file.slice(offset, offset + readChunkBytes).arrayBuffer());
-    let block = chunk;
-    if (carry.length) {
-      block = new Uint8Array(carry.length + chunk.length);
-      block.set(carry);
-      block.set(chunk, carry.length);
-    }
+  let start = 0;
+  let end = 0;
+  while (end < file.size) {
+    // Reread the trailing partial line instead of copying the entire next block.
+    // Grow geometrically when one very long line spans several reads.
+    const pending = end - start;
+    const step = Math.min(
+      file.size - end,
+      maxLineBytes + 1 - pending,
+      Math.max(blockBytes, pending),
+    );
+    end += step;
+    const block = new Uint8Array(await file.slice(start, end).arrayBuffer());
     const last = block.lastIndexOf(10);
-    if (last < 0) carry = block;
-    else {
-      onBlock(block, last);
-      carry = block.subarray(last + 1);
-    }
-    if (carry.length > maxLineBytes) throw new Error('A line of text is too long to read.');
-    onBytes?.(chunk.length);
+    if (last >= 0) onBlock(block, last);
+    start += last + 1;
+    if (end - start > maxLineBytes) throw new Error('A line of text is too long to read.');
+    onBytes?.(step);
+    if (end === file.size && start < end) onBlock(block.subarray(last + 1), end - start);
   }
-  if (carry.length) onBlock(carry, carry.length);
 }
 
 function attribute(values: Float32Array) {
@@ -249,19 +255,26 @@ async function readBinaryStl(file: Blob, head: DataView, onBytes?: OnBytes) {
 function stlGeometry(p: Float32Array, normals: Float32Array, colors?: Float32Array) {
   const same = (a: number, b: number) =>
     p[a] === p[b] && p[a + 1] === p[b + 1] && p[a + 2] === p[b + 2];
+  // A single collapsed facet near the beginning otherwise forces a separate
+  // copy for every remaining facet. Move contiguous runs of valid faces.
+  let start = 0;
   let end = 0;
+  const keepUntil = (limit: number) => {
+    if (start !== end && start < limit) {
+      p.copyWithin(end, start, limit);
+      normals.copyWithin(end, start, limit);
+      colors?.copyWithin(end, start, limit);
+    }
+    end += limit - start;
+  };
   for (let i = 0; i < p.length; i += 9) {
-    if (same(i, i + 3) || same(i + 3, i + 6) || same(i + 6, i)) {
-      // Leave invalid coordinates for the importer's error check.
-      if (p.subarray(i, i + 9).every(Number.isFinite)) continue;
-    }
-    if (end !== i) {
-      p.copyWithin(end, i, i + 9);
-      normals.copyWithin(end, i, i + 9);
-      colors?.copyWithin(end, i, i + 9);
-    }
-    end += 9;
+    if (!same(i, i + 3) && !same(i + 3, i + 6) && !same(i + 6, i)) continue;
+    // Leave invalid coordinates for the importer's error check.
+    if (!p.subarray(i, i + 9).every(Number.isFinite)) continue;
+    keepUntil(i);
+    start = i + 9;
   }
+  keepUntil(p.length);
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', attribute(p.subarray(0, end)));
   geometry.setAttribute('normal', attribute(normals.subarray(0, end)));
@@ -293,7 +306,7 @@ async function readTextStl(file: Blob, onBytes?: OnBytes) {
       scanner.bytes = bytes;
       scanner.at = 0;
       scanner.end = end;
-      assertDrawable(positions.length);
+      assertDrawable(positions.count * 3);
       for (;;) {
         scanner.skipSpaces();
         if (scanner.at >= end) return;
@@ -301,12 +314,8 @@ async function readTextStl(file: Blob, onBytes?: OnBytes) {
         scanner.skipToken();
         const length = scanner.at - start;
         if (tokenIs(bytes, start, length, vertexWord)) {
-          positions.push(scanner.number());
-          positions.push(scanner.number());
-          positions.push(scanner.number());
-          normals.push(nx);
-          normals.push(ny);
-          normals.push(nz);
+          positions.push(scanner.number(), scanner.number(), scanner.number());
+          normals.push(nx, ny, nz);
         } else if (tokenIs(bytes, start, length, normalWord)) {
           nx = scanner.number();
           ny = scanner.number();
@@ -315,15 +324,15 @@ async function readTextStl(file: Blob, onBytes?: OnBytes) {
           // A solid's name is free text, and could contain words that mean something here.
           const lineEnd = bytes.indexOf(10, scanner.at);
           scanner.at = lineEnd < 0 || lineEnd > end ? end : lineEnd;
-        } else if (tokenIs(bytes, start, length, endFacetWord) && positions.length % 9) {
+        } else if (tokenIs(bytes, start, length, endFacetWord) && positions.count % 3) {
           throw new Error('A facet does not have three vertices.');
         }
       }
     },
     onBytes,
   );
-  if (positions.length % 9) throw new Error('The last facet does not have three vertices.');
-  assertDrawable(positions.length);
+  if (positions.count % 3) throw new Error('The last facet does not have three vertices.');
+  assertDrawable(positions.count * 3);
   return stlGeometry(positions.take(), normals.take());
 }
 
@@ -340,37 +349,31 @@ const noColor = -1;
 export async function readObj(file: Blob, onBytes?: OnBytes) {
   const root = new Group();
   // Doubles, because large scan coordinates would give noisy face normals as 32-bit floats.
-  const vertices = new NumberList((length) => new Float64Array(length));
+  const vertices = new Triples((length) => new Float64Array(length));
   const vertexNormals = floats();
   let vertexColors: ReturnType<typeof floats> | undefined;
 
   let name = '';
   let declared = false;
-  let positions = floats();
-  let normals = floats();
-  let colors: ReturnType<typeof floats> | undefined;
+  const positions = floats();
+  const normals = floats();
+  const colors = floats();
   // Without a material library, three's loader gives every mesh a white default material.
   const material = new MeshStandardMaterial({ color: '#ffffff' });
 
   const finishObject = () => {
-    if (!positions.length) return;
-    assertDrawable(positions.length);
+    if (!positions.count) return;
+    assertDrawable(positions.count * 3);
     const geometry = new BufferGeometry();
     geometry.setAttribute('position', attribute(positions.take()));
     geometry.setAttribute('normal', attribute(normals.take()));
-    if (colors) geometry.setAttribute('color', attribute(colors.take()));
-    colors = undefined;
+    if (colors.count) geometry.setAttribute('color', attribute(colors.take()));
     const mesh = new Mesh(geometry, material);
     mesh.name = name;
     root.add(mesh);
   };
 
   const scanner = new Scanner();
-  const faceVertices: number[] = [];
-  const faceNormals: number[] = [];
-  const vertexCount = () => vertices.length / 3;
-  const normalCount = () => vertexNormals.length / 3;
-
   const integer = () => {
     const { bytes, end } = scanner;
     let i = scanner.at;
@@ -385,110 +388,110 @@ export async function readObj(file: Blob, onBytes?: OnBytes) {
     return negative ? -value : value;
   };
 
-  const addCorner = (vertex: number, normalX: number, normalY: number, normalZ: number) => {
-    const index = vertex * 3;
-    positions.push(vertices.at(index));
-    positions.push(vertices.at(index + 1));
-    positions.push(vertices.at(index + 2));
-    normals.push(normalX);
-    normals.push(normalY);
-    normals.push(normalZ);
-    if (!vertexColors) return;
-    const red = vertexColors.at(index);
-    if (red !== noColor && !colors) {
-      // The first colored corner of this mesh: earlier corners had none, so stay white.
-      colors = floats();
-      for (let i = 3; i < positions.length; i++) colors.push(1);
+  const addColor = (vertex: number) => {
+    const chunk = vertexColors!.chunk(vertex);
+    const offset = offsetOf(vertex);
+    const red = chunk[offset];
+    if (!colors.count) {
+      if (red === noColor) return;
+      // Fill in uncolored corners, including those at the start of this triangle.
+      for (let i = 0; i < positions.count; i++) colors.push(1, 1, 1);
     }
-    if (!colors) return;
-    colors.push(red === noColor ? 1 : red);
-    colors.push(red === noColor ? 1 : vertexColors.at(index + 1));
-    colors.push(red === noColor ? 1 : vertexColors.at(index + 2));
+    if (red === noColor) colors.push(1, 1, 1);
+    else colors.push(red, chunk[offset + 1], chunk[offset + 2]);
   };
 
-  const addTriangle = (a: number, b: number, c: number) => {
-    const va = faceVertices[a];
-    const vb = faceVertices[b];
-    const vc = faceVertices[c];
-    const na = faceNormals[a];
-    const nb = faceNormals[b];
-    const nc = faceNormals[c];
+  const addNormal = (normal: number) => {
+    const chunk = vertexNormals.chunk(normal);
+    const offset = offsetOf(normal);
+    normals.push(chunk[offset], chunk[offset + 1], chunk[offset + 2]);
+  };
+
+  const addTriangle = (va: number, vb: number, vc: number, na: number, nb: number, nc: number) => {
+    const a = vertices.chunk(va);
+    const b = vertices.chunk(vb);
+    const c = vertices.chunk(vc);
+    const ai = offsetOf(va);
+    const bi = offsetOf(vb);
+    const ci = offsetOf(vc);
+    if (vertexColors) addColor(va);
+    positions.push(a[ai], a[ai + 1], a[ai + 2]);
+    if (vertexColors) addColor(vb);
+    positions.push(b[bi], b[bi + 1], b[bi + 2]);
+    if (vertexColors) addColor(vc);
+    positions.push(c[ci], c[ci + 1], c[ci + 2]);
     if (na >= 0 && nb >= 0 && nc >= 0) {
-      addCorner(
-        va,
-        vertexNormals.at(na * 3),
-        vertexNormals.at(na * 3 + 1),
-        vertexNormals.at(na * 3 + 2),
-      );
-      addCorner(
-        vb,
-        vertexNormals.at(nb * 3),
-        vertexNormals.at(nb * 3 + 1),
-        vertexNormals.at(nb * 3 + 2),
-      );
-      addCorner(
-        vc,
-        vertexNormals.at(nc * 3),
-        vertexNormals.at(nc * 3 + 1),
-        vertexNormals.at(nc * 3 + 2),
-      );
+      addNormal(na);
+      addNormal(nb);
+      addNormal(nc);
       return;
     }
-    const bx = vertices.at(vb * 3);
-    const by = vertices.at(vb * 3 + 1);
-    const bz = vertices.at(vb * 3 + 2);
-    const cbx = vertices.at(vc * 3) - bx;
-    const cby = vertices.at(vc * 3 + 1) - by;
-    const cbz = vertices.at(vc * 3 + 2) - bz;
-    const abx = vertices.at(va * 3) - bx;
-    const aby = vertices.at(va * 3 + 1) - by;
-    const abz = vertices.at(va * 3 + 2) - bz;
+    const cbx = c[ci] - b[bi];
+    const cby = c[ci + 1] - b[bi + 1];
+    const cbz = c[ci + 2] - b[bi + 2];
+    const abx = a[ai] - b[bi];
+    const aby = a[ai + 1] - b[bi + 1];
+    const abz = a[ai + 2] - b[bi + 2];
     const x = cby * abz - cbz * aby;
     const y = cbz * abx - cbx * abz;
     const z = cbx * aby - cby * abx;
     const length = Math.sqrt(x * x + y * y + z * z) || 1;
-    addCorner(va, x / length, y / length, z / length);
-    addCorner(vb, x / length, y / length, z / length);
-    addCorner(vc, x / length, y / length, z / length);
+    const nx = x / length;
+    const ny = y / length;
+    const nz = z / length;
+    normals.push(nx, ny, nz);
+    normals.push(nx, ny, nz);
+    normals.push(nx, ny, nz);
   };
 
   const readFace = () => {
-    const { bytes } = scanner;
-    faceVertices.length = 0;
-    faceNormals.length = 0;
+    const { bytes, end } = scanner;
+    const count = vertices.count;
+    const available = vertexNormals.count;
+    // Fan a polygon as it is read. Only the first and previous corners have to survive.
+    let first = -1;
+    let previous = -1;
+    let firstNormal = -1;
+    let previousNormal = -1;
     for (;;) {
       scanner.skipSpaces();
-      if (scanner.at >= scanner.end) break;
+      if (scanner.at >= end) break;
       const vertex = integer();
       let normal = NaN;
-      if (bytes[scanner.at] === 47 && scanner.at < scanner.end) {
+      if (scanner.at < end && bytes[scanner.at] === 47) {
         scanner.at++;
         // A texture coordinate, which this editor does not keep.
-        integer();
-        if (bytes[scanner.at] === 47 && scanner.at < scanner.end) {
+        if (bytes[scanner.at] !== 47) integer();
+        if (scanner.at < end && bytes[scanner.at] === 47) {
           scanner.at++;
           normal = integer();
         }
       }
       scanner.skipToken();
-      const count = vertexCount();
       const index = vertex >= 0 ? vertex - 1 : vertex + count;
       // Also rejects 0 and malformed numbers, which three's loader turned into NaN vertices.
       if (!(index >= 0 && index < count))
         throw new Error('A face uses a vertex that is not in the file.');
-      faceVertices.push(index);
-      const available = normalCount();
-      const normalIndex = normal >= 0 ? normal - 1 : normal + available;
-      faceNormals.push(normalIndex >= 0 && normalIndex < available ? normalIndex : -1);
+      const candidate = normal >= 0 ? normal - 1 : normal + available;
+      const normalIndex = candidate >= 0 && candidate < available ? candidate : -1;
+      if (first < 0) {
+        first = index;
+        firstNormal = normalIndex;
+        continue;
+      }
+      if (previous >= 0)
+        addTriangle(first, previous, index, firstNormal, previousNormal, normalIndex);
+      previous = index;
+      previousNormal = normalIndex;
     }
-    for (let i = 1; i < faceVertices.length - 1; i++) addTriangle(0, i, i + 1);
   };
 
   const linear = new Color();
+  let lastRed: number | undefined;
+  let lastGreen: number | undefined;
+  let lastBlue: number | undefined;
   const readVertex = () => {
-    vertices.push(scanner.number());
-    vertices.push(scanner.number());
-    vertices.push(scanner.number());
+    vertices.push(scanner.number(), scanner.number(), scanner.number());
     scanner.skipSpaces();
     let hasColor = false;
     if (scanner.at < scanner.end) {
@@ -502,20 +505,23 @@ export async function readObj(file: Blob, onBytes?: OnBytes) {
           hasColor = true;
           if (!vertexColors) {
             vertexColors = floats();
-            for (let i = 3; i < vertices.length; i++) vertexColors.push(noColor);
+            for (let i = 1; i < vertices.count; i++) vertexColors.push(noColor, noColor, noColor);
           }
-          linear.setRGB(red, green, blue, SRGBColorSpace);
-          vertexColors.push(linear.r);
-          vertexColors.push(linear.g);
-          vertexColors.push(linear.b);
+          if (
+            !Object.is(lastRed, red) ||
+            !Object.is(lastGreen, green) ||
+            !Object.is(lastBlue, blue)
+          ) {
+            linear.setRGB(red, green, blue, SRGBColorSpace);
+            lastRed = red;
+            lastGreen = green;
+            lastBlue = blue;
+          }
+          vertexColors.push(linear.r, linear.g, linear.b);
         }
       }
     }
-    if (!hasColor && vertexColors) {
-      vertexColors.push(noColor);
-      vertexColors.push(noColor);
-      vertexColors.push(noColor);
-    }
+    if (!hasColor && vertexColors) vertexColors.push(noColor, noColor, noColor);
   };
 
   const readLine = (bytes: Uint8Array, start: number, end: number) => {
@@ -532,9 +538,7 @@ export async function readObj(file: Blob, onBytes?: OnBytes) {
         readVertex();
       } else if (second === 110 && scanner.at + 2 < end && isSpace(bytes[scanner.at + 2])) {
         scanner.at += 2;
-        vertexNormals.push(scanner.number());
-        vertexNormals.push(scanner.number());
-        vertexNormals.push(scanner.number());
+        vertexNormals.push(scanner.number(), scanner.number(), scanner.number());
       }
     } else if (first === 102 && isSpace(second)) {
       scanner.at++;
@@ -546,48 +550,52 @@ export async function readObj(file: Blob, onBytes?: OnBytes) {
       while (nameEnd > scanner.at && isSpace(bytes[nameEnd - 1])) nameEnd--;
       const next = decoder.decode(bytes.subarray(scanner.at, nameEnd));
       // Faces before the first declaration belong to it, as they do in three's loader.
-      if (declared) {
-        finishObject();
-        positions = floats();
-        normals = floats();
-      }
+      if (declared) finishObject();
       declared = true;
       name = next;
     }
   };
 
-  let continued: Uint8Array | undefined;
+  // Backslash continuations can cross block boundaries. Append geometrically
+  // so a long polygon split over thousands of lines is still linear to read.
+  let joined = new Uint8Array(0);
+  let continued = 0;
+  const append = (part: Uint8Array) => {
+    const size = continued + part.length;
+    if (joined.length < size) {
+      const next = new Uint8Array(Math.max(size, joined.length * 2));
+      next.set(joined);
+      joined = next;
+    }
+    joined.set(part, continued);
+    continued = size;
+  };
   await readBlocks(
     file,
     (bytes, blockEnd) => {
-      assertDrawable(positions.length);
+      assertDrawable(positions.count * 3);
       let start = 0;
       while (start < blockEnd) {
-        let end = bytes.indexOf(10, start);
-        if (end < 0 || end > blockEnd) end = blockEnd;
+        let end = start;
+        while (end < blockEnd && bytes[end] !== 10) end++;
         let lineEnd = end;
         if (lineEnd > start && bytes[lineEnd - 1] === 13) lineEnd--;
         if (lineEnd > start && bytes[lineEnd - 1] === 92) {
           // A trailing backslash joins this line to the next one.
-          const part = bytes.subarray(start, lineEnd - 1);
-          const joined = new Uint8Array((continued?.length ?? 0) + part.length);
-          if (continued) joined.set(continued);
-          joined.set(part, continued?.length ?? 0);
-          continued = joined;
+          append(bytes.subarray(start, lineEnd - 1));
         } else if (continued) {
-          const part = bytes.subarray(start, lineEnd);
-          const joined = new Uint8Array(continued.length + part.length);
-          joined.set(continued);
-          joined.set(part, continued.length);
-          continued = undefined;
-          readLine(joined, 0, joined.length);
+          append(bytes.subarray(start, lineEnd));
+          readLine(joined, 0, continued);
+          continued = 0;
+          if (joined.length > readChunkBytes) joined = new Uint8Array(0);
         } else readLine(bytes, start, lineEnd);
         start = end + 1;
       }
     },
     onBytes,
+    2 * 2 ** 20, // Give the browser a chance to process input between face batches.
   );
-  if (continued) readLine(continued, 0, continued.length);
+  if (continued) readLine(joined, 0, continued);
   finishObject();
   return root;
 }

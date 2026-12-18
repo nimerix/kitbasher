@@ -87,6 +87,37 @@ f 2 3 4
     await expectObjMatchesThree(`o a\n${square}f 1 2 3\no b\nf 1 3 4\nv 2 2 2\nf -1 1 2\n`);
   });
 
+  it('keeps group buffers independent and resets partial colors after large faces', async () => {
+    const text = `${square}v 2 2 2 1 0 0\no a\nf 1 2 5\no b\n${'f 2 3 4\n'.repeat(5500)}o c\nf 5 3 2`;
+    const [a, b, c] = meshes(await readObj(new Blob([text]))).map((mesh) => mesh.geometry);
+    expect(b.getAttribute('position').count).toBe(16500);
+    expect(b.getAttribute('color')).toBeUndefined();
+    expect(a.getAttribute('position').getX(0)).toBe(0);
+    expect(Array.from(a.getAttribute('color').array)).toEqual([1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    expect(Array.from(c.getAttribute('color').array)).toEqual([1, 0, 0, 1, 1, 1, 1, 1, 1]);
+    expect(a.getAttribute('normal').array.buffer).not.toBe(c.getAttribute('normal').array.buffer);
+  });
+
+  it('joins continuations across block boundaries and counts every source byte once', async () => {
+    const start = `${square}#`;
+    const line = 'f 1 \\\n';
+    const text =
+      start +
+      'x'.repeat(2 ** 21 - start.length - line.length - 2) +
+      '\n' +
+      line +
+      '2 \\\n'.repeat(4096) +
+      '3 4\n' +
+      '#' +
+      'y'.repeat(5 * 2 ** 20) +
+      '\nf 1 2 3';
+    const progress: number[] = [];
+    const [obj] = meshes(await readObj(new Blob([text]), (n) => progress.push(n)));
+    expect(progress.length).toBeGreaterThan(1);
+    expect(progress.reduce((a, b) => a + b, 0)).toBe(text.length);
+    expect(obj.geometry.getAttribute('position').count).toBe((4097 + 1) * 3);
+  });
+
   it('reads vertex colors in linear space', async () => {
     const [mesh] = await expectObjMatchesThree(`v 0 0 0 1 0 0
 v 1 0 0 0 1 0

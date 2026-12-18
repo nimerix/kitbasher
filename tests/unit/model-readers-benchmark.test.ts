@@ -26,6 +26,12 @@ function obj(attributes: boolean) {
   return new File([lines.join('')], attributes ? 'colors.obj' : 'grid.obj');
 }
 
+function groups() {
+  const vertices = 'v 0 0 0\nv 1 0 0\nv 0 1 0\n';
+  const objects = Array.from({ length: 1500 }, (_, i) => `o Piece ${i}\nf 1 2 3\n`);
+  return new File([vertices, ...objects], 'objects.obj');
+}
+
 function ascii() {
   const lines = ['solid sheet\n'];
   for (let i = 0; i < 100000; i++)
@@ -36,7 +42,7 @@ function ascii() {
   return new File([lines.join('')], 'ascii.stl');
 }
 
-function binary() {
+function binary(collapsed: boolean) {
   const count = 1000000;
   const view = new DataView(new ArrayBuffer(84 + count * 50));
   view.setUint32(80, count, true);
@@ -44,37 +50,41 @@ function binary() {
     const start = 84 + i * 50;
     view.setFloat32(start + 8, 1, true);
     view.setFloat32(start + 12, i, true);
-    view.setFloat32(start + 24, i + 0.5, true);
+    view.setFloat32(start + 24, collapsed && i % 1000 === 0 ? i : i + 0.5, true);
     view.setFloat32(start + 36, i, true);
     view.setFloat32(start + 40, 1, true);
   }
-  return new File([view.buffer], 'binary.stl');
+  return new File([view.buffer], collapsed ? 'collapsed.stl' : 'binary.stl');
 }
 
 it.skipIf(!runs)(
   'times large file imports and fingerprints every output attribute',
   async () => {
-    for (const make of [() => obj(false), () => obj(true), ascii, binary]) {
+    for (const [make, triangles] of [
+      [() => obj(false), 240000],
+      [() => obj(true), 240000],
+      [groups, 1500],
+      [ascii, 100000],
+      [() => binary(false), 1000000],
+      [() => binary(true), 999000],
+    ] as const) {
       const file = make();
       const samples: number[] = [];
       let digest: string | undefined;
       for (let i = 0; i <= runs; i++) {
         const start = performance.now();
-        const [part] = await importModels([file], { units: 'mm', up: 'z', center: true });
+        const parts = await importModels([file], { units: 'mm', up: 'z', center: true });
         samples.push(performance.now() - start);
-        const triangles = file.name.endsWith('.obj')
-          ? 240000
-          : file.name === 'ascii.stl'
-            ? 100000
-            : 1000000;
-        expect(triangleCount(part.geometry)).toBe(triangles);
+        expect(parts.reduce((n, part) => n + triangleCount(part.geometry), 0)).toBe(triangles);
         const hash = createHash('sha256');
-        for (const array of Object.values(binaryGeometry(part.geometry)))
-          if (array) hash.update(array);
+        for (const part of parts) {
+          for (const array of Object.values(binaryGeometry(part.geometry)))
+            if (array) hash.update(array);
+          part.geometry.dispose();
+        }
         const result = hash.digest('hex');
         if (digest) expect(result).toBe(digest);
         digest = result;
-        part.geometry.dispose();
       }
       const sorted = samples.slice(1).sort((a, b) => a - b);
       console.log(
