@@ -9,9 +9,11 @@ import {
   InterleavedBufferAttribute,
   Mesh,
   MeshStandardMaterial,
+  Scene,
   Sphere,
   Vector3,
 } from 'three';
+import { singleShadow } from '../../src/components/copy-depth';
 import { denseTriangles, fitShadow, ShadowCasters } from '../../src/components/shadow-casters';
 
 function block() {
@@ -23,6 +25,27 @@ function block() {
 }
 
 describe('shadow updates', () => {
+  it('shares copy transforms only with one active directional shadow camera', () => {
+    const scene = new Scene();
+    const a = new DirectionalLight(),
+      b = new DirectionalLight();
+    scene.add(a, b);
+    for (const light of [a, b]) {
+      light.castShadow = true;
+      light.shadow.autoUpdate = false;
+      fitShadow(light, new Vector3(0, 1, 0), new Vector3(), 20);
+    }
+    expect(singleShadow(scene)).toBeUndefined();
+    b.shadow.needsUpdate = false;
+    expect(singleShadow(scene)).toBe(a.shadow);
+    a.shadow.needsUpdate = false;
+    expect(singleShadow(scene)).toBeUndefined();
+    b.shadow.autoUpdate = true;
+    expect(singleShadow(scene)).toBe(b.shadow);
+    b.shadow.camera.layers.set(0);
+    expect(singleShadow(scene)).toBeUndefined();
+  });
+
   it('skips empty geometry and can invalidate a map with no casters', () => {
     const casters = new ShadowCasters();
     const mesh = new Mesh(new BufferGeometry());

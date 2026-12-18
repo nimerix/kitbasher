@@ -20,6 +20,7 @@ import type {
 } from 'three';
 import type { RenderItem } from 'three/src/renderers/webgl/WebGLRenderLists.js';
 import { fitViewDepth } from '../core/navigation';
+import { copyDepthMaterial, DepthCopies, GroundDepth, singleShadow } from './copy-depth';
 import { casterLayers, groundLayer, stablePartShadows } from './shadow-casters';
 
 const minimumCopies = 32;
@@ -73,11 +74,17 @@ function copyMaterials(outline: ShaderMaterial) {
   ink.uniforms = outline.uniforms;
   ink.vertexShader =
     'attribute mat4 partView;\n' + outline.vertexShader.replaceAll('modelViewMatrix', 'partView');
-  return { surface: new MeshStandardMaterial(), ink };
+  return {
+    surface: new MeshStandardMaterial(),
+    ink,
+    floor: new GroundDepth(true),
+    depth: copyDepthMaterial(),
+  };
 }
 
 class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
   first = 0;
+  depth?: DepthCopies;
   readonly transforms: InstancedInterleavedBuffer;
 
   private readonly hull: Mesh<InstancedBufferGeometry, ShaderMaterial>;
@@ -92,6 +99,7 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
     this.raycast = () => {};
     this.frustumCulled = false;
     this.receiveShadow = true;
+    this.visible = false;
     this.material.onBeforeCompile = partMatrices;
     this.hull = new Mesh(this.geometry, materials.ink);
     this.hull.renderOrder = 1;
@@ -133,7 +141,7 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
       });
     let count = 0;
     for (const mesh of parts) {
-      // The original mesh still casts its own shadow and handles pointer events.
+      // Keep original casters available until the shadow pass is prepared.
       mesh.layers.set(groundLayer);
       hidden.push(mesh);
       if (this.hull.visible) {
@@ -155,6 +163,7 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
 
   dispose() {
     this.removeFromParent();
+    this.depth?.dispose();
     // These attributes belong to the source, including its GPU buffers.
     this.geometry.index = null;
     for (const key of ['position', 'normal', 'color']) this.geometry.deleteAttribute(key);
@@ -199,7 +208,7 @@ function consecutive(left: Solid, right: Solid) {
   );
 }
 
-/** Batch only the main desktop view, between matrix updates and projection. */
+/** Batch the desktop view and its shadows, between matrix updates and projection. */
 export function preparePartRendering(
   scene: Scene,
   camera: Camera,
@@ -216,62 +225,89 @@ export function preparePartRendering(
     hidden: Solid[] = [];
   let used = 0;
   let materials: ReturnType<typeof copyMaterials> | undefined;
-  function flush() {
+  function flush(eye: Camera, shadow: ReturnType<typeof singleShadow>) {
+    const ground = eye !== camera;
     if (run.length >= minimumCopies) {
+      materials ??= copyMaterials(outline);
       let batch = batches[used];
       if (!batch || batch.capacity < run.length) {
         batch?.dispose();
         batches[used] = batch = new Copies(
           2 ** Math.ceil(Math.log2(run.length)),
           outline,
-          (materials ??= copyMaterials(outline)),
+          materials,
           used === 0,
         );
         scene.add(batch);
       }
       used++;
-      batch.fill(run, camera, frustum, hidden, hulls);
+      if (ground) {
+        for (const mesh of run) hidden.push(mesh);
+      } else batch.fill(run, camera, frustum, hidden, hulls);
+      if (ground || shadow) {
+        if (!batch.depth) {
+          batch.depth = new DepthCopies(batch.capacity, materials.floor, materials.depth);
+          scene.add(batch.depth);
+        }
+        if (shadow) batch.depth.fill(run, shadow.camera, shadow.getFrustum(), false);
+        else batch.depth.fill(run, eye, frustum, true);
+      } else if (
+        batch.depth &&
+        batch.depth.geometry.attributes.position !== run[0].geometry.attributes.position
+      ) {
+        // A different assembly can reuse this slot with shadows disabled.
+        batch.depth.dispose();
+        batch.depth = undefined;
+      }
     }
     run.length = 0;
   }
 
   scene.onBeforeRender = function (...args) {
     before.apply(this, args);
-    const renderer = args[0];
-    if (
-      args[2] !== camera ||
-      renderer.xr.isPresenting ||
-      scene.overrideMaterial ||
-      camera.layers.isEnabled(groundLayer) ||
-      !camera.layers.isEnabled(0)
-    )
-      return;
-    // WebGLRenderer has just updated the camera and every visible part. Fit
-    // the near plane before it builds the frustum, without another tree walk.
-    if (camera instanceof PerspectiveCamera) fitViewDepth(camera, parts.values(), true);
+    const [renderer, , eye] = args;
+    if (renderer.xr.isPresenting) return;
+    if (eye !== camera) {
+      if (!(scene.overrideMaterial instanceof GroundDepth) || eye.layers.mask !== 1 << groundLayer)
+        return;
+    } else {
+      if (
+        scene.overrideMaterial ||
+        camera.layers.isEnabled(groundLayer) ||
+        !camera.layers.isEnabled(0)
+      )
+        return;
+      // WebGLRenderer has just updated the camera and every visible part. Fit
+      // the near plane before it builds the frustum, without another tree walk.
+      if (camera instanceof PerspectiveCamera) fitViewDepth(camera, parts.values(), true);
+    }
     if (REVISION !== '187' || (parts.size < minimumCopies && !batches.length)) return;
     frustum.setFromProjectionMatrix(
-      clip.multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse),
-      camera.coordinateSystem,
-      camera.reversedDepth,
+      clip.multiplyMatrices(eye.projectionMatrix, eye.matrixWorldInverse),
+      eye.coordinateSystem,
+      eye.reversedDepth,
     );
+    const shadow = eye === camera ? singleShadow(scene) : undefined;
     for (const mesh of parts.values()) {
       if (!solid(mesh, scene)) {
-        flush();
+        flush(eye, shadow);
         continue;
       }
-      if (run.length && !consecutive(run[run.length - 1], mesh)) flush();
+      if (run.length && !consecutive(run[run.length - 1], mesh)) flush(eye, shadow);
       run.push(mesh);
     }
-    flush();
+    flush(eye, shadow);
     while (batches.length > used) batches.pop()!.dispose();
-    if (used) renderer.setOpaqueSort(opaqueOrder);
+    if (used && eye === camera) renderer.setOpaqueSort(opaqueOrder);
   };
   scene.onAfterRender = function (...args) {
     if (used) {
-      args[0].setOpaqueSort(null);
+      if (args[2] === camera) args[0].setOpaqueSort(null);
       for (const mesh of hidden) mesh.layers.mask = casterLayers.mask;
-      for (const batch of batches) batch.visible = false;
+      for (const batch of batches) {
+        batch.visible = false;
+        if (batch.depth) batch.depth.visible = false;
+      }
       for (const hull of hulls) hull.visible = true;
       hidden.length = hulls.length = used = 0;
     }
@@ -281,6 +317,8 @@ export function preparePartRendering(
     scene.onBeforeRender = before;
     scene.onAfterRender = after;
     for (const batch of batches) batch.dispose();
+    materials?.depth.dispose();
+    materials?.floor.dispose();
     materials?.ink.dispose();
     materials?.surface.dispose();
   };

@@ -57,7 +57,8 @@ at another source tree with the same dependencies.
   The benchmark disables clipping for the independent transforms. Scan movement
   with clipping has its own diagnostic.
 - **Orbit** times batches of draws, with pixel readback at the end of each
-  batch. Pointer movement has its own event batches. These times per operation
+  batch. A separate test moves one part between frames to include the cost
+  of updating shadows. Pointer movement has its own event batches. These times per operation
   do not predict the frame rate of a display or headset.
 - **Workers** include the time needed to send the data and receive a result.
   Cut and mesh preparation can start while the dialog is open. The tests
@@ -148,10 +149,14 @@ history, invalidation and implementation limits independently of these timings.
   content during movement, defer layout of offscreen row groups and share
   selection material within the viewport.
 - Group consecutive matching opaque copies for the main desktop draw. Keep
-  the individual meshes for picking and shadows. The instance data includes
-  the model, model-view and normal matrices calculated by Three. Verify draw
-  order and shader inputs against Three r187 before changing this path.
-  Mirrored meshes, wireframes and XR retain their original draws.
+  the individual meshes for picking. The instance data includes the model,
+  model-view and normal matrices calculated by Three. Reuse the first material
+  across scene changes and share the outline shader. Ground and direct shadows
+  can reuse a separate set of model-view matrices, including offscreen casters.
+  Fall back to ordinary shadow draws for custom hooks or multiple lights
+  updating at once. Verify draw order, shader inputs and shadow passes against
+  Three r187 before changing this path. Mirrored meshes, wireframes and XR
+  retain their original draws.
 - Traverse only the affected joint branches during a drag. Reuse the graph
   for snap targets and eligibility checks. The ordered solver still handles
   coupled movements and constraints. Check undo, grouping, isolation and

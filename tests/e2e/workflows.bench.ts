@@ -813,6 +813,15 @@ test('orbits and points at repeated parts in the workbench', async ({ page }) =>
       const { triangles, calls } = info.render;
       if (triangles < count * 12) throw Error('Missing triangles');
       stats.push({ triangles, calls });
+      // Change one pose after every draw so the ground and direct shadows
+      // must follow it. Isolate rendering from the editor and parts-list work.
+      const pose = middle.parent!.position;
+      const y = pose.y;
+      measure('caster' + count, frames, (i) => {
+        pose.y = i % 2 ? y : y + 3;
+        draw();
+      });
+      if (middle.matrixWorld.elements[13] !== y) throw Error('Lost the original pose');
       const moves = 100;
       measure('pointer' + count, moves, (i) => {
         canvas.dispatchEvent(

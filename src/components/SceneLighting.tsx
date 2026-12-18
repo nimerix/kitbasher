@@ -19,6 +19,7 @@ import { sceneBounds, triangleCount } from '../core/geometry';
 import { sceneLighting, useEditor } from '../core/store';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
+import { GroundDepth } from './copy-depth';
 import {
   denseTriangles,
   fitShadow,
@@ -187,14 +188,7 @@ function groundResources(plane: PlaneGeometry) {
   const camera = new OrthographicCamera();
   camera.layers.set(groundLayer);
   camera.rotation.x = Math.PI / 2;
-  const depth = new ShaderMaterial({
-    vertexShader: `void main() {
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }`,
-    fragmentShader: `void main() {
-      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0 - gl_FragCoord.z);
-    }`,
-  });
+  const depth = new GroundDepth();
   // Convolve the original nine-tap filters at 2.5 and 1 texel spacing. Each
   // bilinear lookup combines two adjacent weights, in one pass per axis.
   const blur = new ShaderMaterial({

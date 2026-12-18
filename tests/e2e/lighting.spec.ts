@@ -637,7 +637,12 @@ test('repeated parts keep the same lighting, selection, depth and picking as sep
       const frame = (single: boolean) => {
         const auto = info.autoReset;
         try {
-          // The previous draw has already fitted the camera to this pose.
+          // Force both ground and direct shadows to redraw at this pose.
+          const pose = part('60').parent!.position;
+          const y = pose.y;
+          pose.y = y + 1;
+          draw();
+          pose.y = y;
           if (single) root.scene.onBeforeRender = () => {};
           info.autoReset = false;
           info.reset();
@@ -712,8 +717,10 @@ test('repeated parts keep the same lighting, selection, depth and picking as sep
     expect(state.saved).toBeGreaterThan(90);
     expect(state.changed).toBe(0);
   }
-  expect(result.all.saved).toBeGreaterThan(190);
+  // Check the savings across the surface, outline, ground and light passes.
+  expect(result.plain.saved).toBeGreaterThan(300);
+  expect(result.all.saved).toBeGreaterThan(410);
   expect(result.duplicate.changed).toBe(0);
-  expect(result.duplicate.saved).toBeGreaterThan(280);
+  expect(result.duplicate.saved).toBeGreaterThan(700);
   expect(result.wire).toEqual({ changed: 0, saved: 0 });
 });
