@@ -172,3 +172,72 @@ test('bakes proximity previews through worker transfer and readback', async ({ p
   console.log(JSON.stringify(result.fields));
   report(result.samples);
 });
+
+test('inspects a pair and a large assembly through the rendered result', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const samples = await scene.evaluate(async ({ editor, commit, gl, root }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const samples: Record<string, number[]> = {};
+    const template = editor().scene.parts[0];
+    const geometry = new BoxGeometry(10, 10, 10);
+    const pixel = new Uint8Array(4);
+    const tick = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const inspect = async (
+      name: string,
+      update: () => void,
+      pairs: number,
+      distance: number,
+      warmup: boolean,
+    ) => {
+      const start = performance.now();
+      update();
+      while (true) {
+        await tick();
+        const status = document.querySelector('.inspection-status');
+        if (
+          status?.textContent?.includes(`${pairs} ${pairs === 1 ? 'pair' : 'pairs'} checked`) &&
+          status.textContent.includes(`1 within ${distance} mm`) &&
+          status.textContent.includes('200 mm³ pairwise overlap')
+        )
+          break;
+        if (performance.now() - start > 15000)
+          throw Error(status?.textContent ?? 'Missing inspection result');
+      }
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      if (!root.scene.getObjectByName('nearby:0')) throw Error('Missing inspection overlay');
+      (samples[warmup ? name + 'First' : name] ??= []).push(performance.now() - start);
+    };
+    for (const count of [2, 100]) {
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...template,
+        geometry,
+        id: String(i),
+        name: 'Box ' + i,
+        position: [i === 1 ? 8 : i * 20, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        locked: false,
+        visible: true,
+      }));
+      editor().setScene({ name: 'Interference', parts, joints: [] });
+      await commit();
+      const pairs = (count * (count - 1)) / 2;
+      const settings = editor().view.inspection;
+      for (let i = 0; i <= 7; i++) {
+        const distance = (50 + i) / 100;
+        const change = (d: number) =>
+          editor().setView({
+            inspection: { ...settings, enabled: true, scope: 'all', distance: d },
+          });
+        await inspect('inspect' + count, () => change(distance), pairs, distance, i === 0);
+        await inspect('recheck' + count, () => change(distance + 1), pairs, distance + 1, i === 0);
+        editor().setView({ inspection: { ...settings, enabled: false } });
+        await commit();
+      }
+    }
+    return samples;
+  });
+  report(samples);
+});
