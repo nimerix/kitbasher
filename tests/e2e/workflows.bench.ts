@@ -1322,3 +1322,80 @@ test('loads a visible scan through picking and Auto display preparation', async 
   console.log(JSON.stringify({ scanHit: result.signature, motion: result.motion }));
   report(result.samples);
 });
+
+test('opens and reconciles a saved scene with a simulated Drive response', async ({ page }) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const {
+      GoogleDriveClient,
+      sceneFileBlob,
+    }: typeof import('../../src/core/google-drive') & typeof import('../../src/core/scene-file') = (
+      window as any
+    ).__workflows;
+    const geometry = new SphereGeometry(50, 1024, 256);
+    const document = {
+      name: 'Test',
+      parts: [{ ...editor().scene.parts[0], id: 'fixture', geometry }],
+      joints: [],
+    };
+    const data = await sceneFileBlob(document);
+    if (data.size < 8 * 1024 * 1024) throw Error('Missing dense fixture');
+    const last = new Uint8Array(await data.slice(-1).arrayBuffer());
+    last[0] ^= 1;
+    const different = new Blob([data.slice(0, -1), last]);
+    const file = { id: 'test', name: 'Test.kitbash', version: '2' };
+    const binding = { id: file.id, version: '1', pendingWriteId: 'retry' };
+    const samples: Record<string, number[]> = {};
+    const client = new GoogleDriveClient(() => 'fixture');
+    const original = window.fetch;
+    let body = data;
+    const requests: string[] = [];
+    try {
+      // Only measure the client and its Blob reads. No requests leave the page.
+      window.fetch = async (url, options) => {
+        if (options?.method && options.method !== 'GET') throw Error('Unexpected write');
+        if (String(url).endsWith('?alt=media')) {
+          requests.push('read');
+          return new Response(body);
+        }
+        requests.push('metadata');
+        return Response.json(file);
+      };
+      for (let run = 0; run <= 7; run++) {
+        for (const label of ['openDrive', 'retryDrive', 'conflictDrive']) {
+          body = label === 'conflictDrive' ? different : data;
+          requests.length = 0;
+          const signal = new AbortController().signal;
+          const start = performance.now();
+          if (label === 'openDrive') {
+            const { scene } = await client.open(file.id, signal);
+            const opened = scene.parts[0].geometry;
+            if (opened.index?.count !== geometry.index?.count) throw Error('Incomplete file');
+            opened.dispose();
+          } else {
+            let conflict = false;
+            try {
+              const result = await client.save(document, binding, signal, () => {});
+              if (result.version !== file.version) throw Error('Stale revision');
+            } catch (error) {
+              if ((error as { kind?: string }).kind !== 'conflict') throw error;
+              conflict = true;
+            }
+            if (conflict !== (body === different)) throw Error('Incorrect content comparison');
+          }
+          (samples[label + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          if (requests.join() !== 'metadata,read,metadata') throw Error('Missing revision check');
+        }
+      }
+    } finally {
+      window.fetch = original;
+      geometry.dispose();
+    }
+    const digest = await crypto.subtle.digest('SHA-256', await data.arrayBuffer());
+    return { samples, bytes: data.size, digest: Array.from(new Uint8Array(digest)).join('.') };
+  });
+  console.log(JSON.stringify({ driveBytes: result.bytes, driveDigest: result.digest }));
+  report(result.samples);
+});

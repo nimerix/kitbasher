@@ -38,9 +38,10 @@ export default mergeConfig(
           import { CutJob } from './core/cut-job';
           import { bakeProximityInWorker } from './core/proximity-job';
           import { saveRecovery, readRecovery } from './core/recovery';
+          import { GoogleDriveClient } from './core/google-drive';
           import { sceneFileBlob, readSceneFile } from './core/scene-file';
           import * as files from './core/files';
-          window.__workflows = { meshJob, CutJob, unzipSync, Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
+          window.__workflows = { meshJob, CutJob, unzipSync, Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile, GoogleDriveClient,
             ...files };
           `
             : '';
