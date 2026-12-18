@@ -135,6 +135,37 @@ describe('lossless mesh preparation', () => {
     },
   );
 
+  it('widens and offsets shared indices, then rechecks vertex coverage on the next merge', () => {
+    const geometry = new BoxGeometry(10, 8, 6, 80, 80, 80);
+    const inputs = [part(geometry), part(geometry), part(geometry, true)];
+    const count = geometry.attributes.position.count;
+    const indices = geometry.index!.array;
+    expect(indices).toBeInstanceOf(Uint16Array);
+    const merged = combineParts(inputs);
+    expect(merged.index!.array).toBeInstanceOf(Uint32Array);
+    const result = merged.index!.array;
+    expect(result.length).toBe(3 * indices.length);
+    expect(
+      indices.every((value, i) => {
+        const mirror = i % 3 === 0 ? i : i % 3 === 1 ? i + 1 : i - 1;
+        return (
+          result[i] === value &&
+          result[indices.length + i] === count + value &&
+          result[2 * indices.length + mirror] === 2 * count + value
+        );
+      }),
+    ).toBe(true);
+
+    // The last vertex is no longer used. All copies should exclude the outlier.
+    geometry.setIndex([0, 1, 2]);
+    geometry.attributes.position.setX(count - 1, 1e6);
+    const expanded = combineParts(inputs);
+    expect(expanded.index).toBeNull();
+    expect(expanded.attributes.position.count).toBe(9);
+    expanded.computeBoundingBox();
+    expect(expanded.boundingBox!.max.x).toBeLessThan(100);
+  });
+
   it('centers the rounded scan surface exactly even far from the origin', () => {
     const scan = new SphereGeometry(1, 16, 10).toNonIndexed();
     const inputs = [part(scan), part(scan, true)];

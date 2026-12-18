@@ -14,6 +14,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { indicesInRange } from './topology-kernel';
 import {
   computedNormals,
+  directAttribute,
   finiteVectors,
   packedVectors,
   positionBounds,
@@ -413,15 +414,14 @@ function canKeepIndex(geometry: BufferGeometry) {
   // Expanding used to discard unreferenced vertices. Keeping outliers would change
   // the merged bounds/pivot, and generating indexed normals would smooth flat faces.
   const used = new Uint8Array(geometry.getAttribute('position').count);
-  let remaining = used.length;
-  for (let i = 0; i < geometry.index.count && remaining; i++) {
-    const vertex = geometry.index.getX(i);
-    if (!used[vertex]) {
-      used[vertex] = 1;
-      remaining--;
-    }
+  const index = geometry.index;
+  if (directAttribute(index) && index.itemSize === 1) {
+    const ids = index.array;
+    for (let i = 0; i < ids.length; i++) used[ids[i]] = 1;
+  } else {
+    for (let i = 0; i < index.count; i++) used[index.getX(i)] = 1;
   }
-  return remaining === 0;
+  return !used.includes(0);
 }
 
 /** Bake the common worker input directly into its final buffers. Keep the
@@ -431,6 +431,8 @@ function bakePacked(parts: Part[]) {
     corners = 0,
     indexed = false;
   const inputs = [];
+  // Copies in this merge share an index scan. Don't retain it across edits.
+  const coverage = parts.length > 1 ? new Map<BufferGeometry, boolean>() : undefined;
   for (const part of parts) {
     const geometry = part.geometry;
     const points = packedVectors(geometry, 'position');
@@ -448,7 +450,12 @@ function bakePacked(parts: Part[]) {
       return;
     // Unreferenced vertices must stay out of the merged bounds. Expand the
     // referenced corners directly, without materializing all source attributes.
-    const expand = index && !canKeepIndex(geometry) ? index.array : null;
+    let keep = coverage?.get(geometry);
+    if (index && keep === undefined) {
+      keep = canKeepIndex(geometry);
+      coverage?.set(geometry, keep);
+    }
+    const expand = index && !keep ? index.array : null;
     const count = expand?.length ?? points.length / 3;
     vertices += count;
     corners += index?.count ?? count;
@@ -510,7 +517,10 @@ function bakePacked(parts: Part[]) {
       colors[to + 2] = (input.colors?.[from + 2] ?? 1) * tint.b;
     }
     if (indices) {
-      if (index) {
+      if (index && !mirrored && !base) {
+        indices.set(index, offset);
+        offset += index.length;
+      } else if (index) {
         for (let i = 0; i < index.length; i += 3) {
           indices[offset++] = base + index[i];
           indices[offset++] = base + index[i + (mirrored ? 2 : 1)];
