@@ -101,7 +101,11 @@ async function weld(
   // A mesh with an index has usually shared its vertices already. Its first vertices show
   // whether it has, before a search of all of them is paid for.
   const sample = 2 ** 16;
-  if (indexed && count > sample && !search(values, sample, sample * 0.75)) return undefined;
+  if (indexed && count > sample) {
+    const prefix = await positionTable(values.subarray(0, 3 * sample), pause, 'sample');
+    if (prefix === undefined || (prefix === null && !search(values, sample, sample * 0.75)))
+      return undefined;
+  }
   const table = await positionTable(values, pause);
   return table === null ? search(values, count, Math.floor(count / 2)) : table;
 }

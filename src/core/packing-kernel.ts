@@ -35,10 +35,16 @@ export function encodeValues(block: Uint8Array) {
 
 /** Null selects the portable search. Undefined means there were too few repeats to pack.
  * Only the table and outputs are long-lived. Stream the source through a small window. */
-export async function positionTable(values: Uint32Array, pause: Pause) {
+export async function positionTable(
+  values: Uint32Array,
+  pause: Pause,
+  mode: 'pack' | 'sample' = 'pack',
+) {
   const count = values.length / 3;
-  if (count < 100_000 || !Number.isInteger(count)) return null;
-  const limit = Math.floor(count / 2);
+  if (count < (mode === 'sample' ? 65536 : 100_000) || !Number.isInteger(count)) return null;
+  // The indexed prefix only rules out meshes unlikely to benefit. A full
+  // table still has to reduce the number of positions by at least half.
+  const limit = Math.floor(count * (mode === 'sample' ? 0.75 : 0.5));
   let capacity = 4;
   // Keep even a three-million-triangle soup within the memory cap.
   while (capacity < limit * 2 && capacity < 2 ** 23) capacity *= 2;

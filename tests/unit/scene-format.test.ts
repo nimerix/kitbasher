@@ -427,6 +427,23 @@ describe('packed meshes', () => {
     expect(indicesInRange(new Float32Array([NaN]), 3)).toBe(false);
   });
 
+  it('allows up to three quarters distinct positions in an indexed packing sample', async () => {
+    const count = 65536;
+    const input = new Uint32Array(count * 3);
+    for (let i = 0; i < count * 0.75; i++) input[i * 3] = i;
+    const check = () => positionTable(input, async () => {}, 'sample');
+    expect((await check())?.distinct.length).toBe(3 * count * 0.75);
+    // Negative zero in the last triple is a new bit pattern.
+    input[input.length - 1] = 0x80000000;
+    expect(await check()).toBeUndefined();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(await check()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps first-seen IDs across shared edges, repeated lookups and tile boundaries', async () => {
     const strip = 3 * 8192 * 2;
     const ids = new Uint32Array(2 * strip + 3 * 8192 + 13 * 3);
