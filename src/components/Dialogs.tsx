@@ -31,11 +31,11 @@ import {
   arrangeForPrint,
   download,
   downloadScene,
-  export3mf,
+  export3mfAsync,
   exportBlenderPackage,
   exportGlb,
   exportStl,
-  exportStlArchive,
+  exportStlArchiveAsync,
   importModels,
   modelDimensions,
   printSpacing,
@@ -153,8 +153,9 @@ function ExportDialog() {
           'application/zip',
         );
       if (format === '3mf')
-        await download(export3mf(document, parts), `${filename}.3mf`, 'model/3mf');
-      if (archive) await download(exportStlArchive(parts), `${filename}.zip`, 'application/zip');
+        await download(await export3mfAsync(document, parts), `${filename}.3mf`, 'model/3mf');
+      if (archive)
+        await download(await exportStlArchiveAsync(parts), `${filename}.zip`, 'application/zip');
       else if (format === 'stl') await download(exportStl(parts), `${filename}.stl`, 'model/stl');
       if (format === 'kitbash') await downloadScene(document, name);
       notify(`Exported ${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · ${option.ext}`);

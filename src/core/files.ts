@@ -414,7 +414,7 @@ export function exportStl(parts: Part[]): ArrayBuffer {
 
 /** Keep each printable part separate, even when two have the same name.
  * Numbering makes the order stable and keeps every entry at the archive root. */
-export function exportStlArchive(parts: Part[]): Uint8Array {
+function stlFiles(parts: Part[]) {
   const bytes = parts.reduce((sum, part) => sum + 84 + 50 * triangleCount(part.geometry), 0);
   // Bound both ZIP32 offsets and path length on extraction. Each entry has
   // two headers, each containing its name (at most 253 UTF-8 bytes).
@@ -430,7 +430,17 @@ export function exportStlArchive(parts: Part[]): Uint8Array {
     const name = new TextDecoder().decode(encoded.subarray(0, 240), { stream: true });
     entries[`${number} - ${name}.stl`] = new Uint8Array(exportStl([part]));
   }
-  return zipSync(entries, { level: bytes > 2 ** 28 ? 0 : 1 });
+  return { entries, level: bytes > 2 ** 28 ? 0 : 1 } as const;
+}
+
+export function exportStlArchive(parts: Part[]) {
+  const { entries, level } = stlFiles(parts);
+  return zipSync(entries, { level });
+}
+
+export async function exportStlArchiveAsync(parts: Part[]) {
+  const { entries, level } = stlFiles(parts);
+  return level ? zipExport(entries, level) : zipSync(entries, { level });
 }
 
 export const printSpacing = 10;
@@ -523,7 +533,7 @@ function meshXml(geometry: BufferGeometry) {
   return blocks.join('');
 }
 
-export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
+function threeMfFiles(scene: SceneDocument, parts: Part[]) {
   // The shortest possible text for each element. Building past the limit takes 24 s to fail.
   const shortestText = parts.reduce(
     (bytes, { geometry }) =>
@@ -548,21 +558,32 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
     return `<item objectid="${i + 1}" transform="${[e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10], e[12], e[13], e[14]].join(' ')}"/>`;
   });
   const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Title">${xml(scene.name)}</metadata><metadata name="Application">Kitbasher</metadata><resources>${resources.join('')}</resources><build>${items.join('')}</build></model>`;
-  return zipSync(
-    {
-      '[Content_Types].xml': strToU8(
-        '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
-      ),
-      '_rels/.rels': strToU8(modelRelationships),
-      '3D/3dmodel.model': strToU8(model),
-    },
-    { level: 2 },
-  );
+  return {
+    '[Content_Types].xml': strToU8(
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
+    ),
+    '_rels/.rels': strToU8(modelRelationships),
+    '3D/3dmodel.model': strToU8(model),
+  };
+}
+
+export function export3mf(scene: SceneDocument, parts: Part[]) {
+  return zipSync(threeMfFiles(scene, parts), { level: 2 });
+}
+
+export async function export3mfAsync(scene: SceneDocument, parts: Part[]) {
+  return zipExport(threeMfFiles(scene, parts), 2);
 }
 
 async function zipExport(files: Record<string, Uint8Array>, level: 1 | 2 | 6) {
-  const bytes = Object.values(files).reduce((total, file) => total + file.length, 0);
-  if (bytes >= 2 ** 21 && bytes <= 2 ** 28 && typeof Worker !== 'undefined') {
+  const inputs = Object.values(files);
+  const bytes = inputs.reduce((total, file) => total + file.length, 0);
+  if (
+    bytes >= 2 ** 21 &&
+    bytes <= 2 ** 28 &&
+    typeof Worker !== 'undefined' &&
+    inputs.some((file) => file.length >= 128 * 1024)
+  ) {
     try {
       const { parallelZip } = await import('./parallel-zip');
       return await parallelZip(files, level);

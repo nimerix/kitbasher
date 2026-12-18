@@ -74,6 +74,7 @@ test('saves, restores and exchanges full models in Chrome', async ({ page }) => 
     const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
     const api: typeof import('../../src/core/recovery') &
       typeof import('../../src/core/scene-file') &
+      typeof import('fflate') &
       typeof import('../../src/core/files') = (window as any).__workflows;
     const samples: Record<string, number[]> = {};
     const copies = (count: number, segments: number, shared: boolean): SceneDocument => {
@@ -96,7 +97,8 @@ test('saves, restores and exchanges full models in Chrome', async ({ page }) => 
         const value = await action();
         const time = performance.now() - start;
         if (run) (samples[name] ??= []).push(time);
-        else if (name.startsWith('glb') || name.startsWith('3mf')) samples[name + 'First'] = [time];
+        else if (name.startsWith('glb') || name.startsWith('3mf') || name.startsWith('stl'))
+          samples[name + 'First'] = [time];
         return value;
       };
       const many = copies(200, 3, false);
@@ -115,7 +117,7 @@ test('saves, restores and exchanges full models in Chrome', async ({ page }) => 
         const model = await measure(format + 'Write', async () =>
           format === 'glb'
             ? api.exportGlb(models, models.parts)
-            : api.export3mf(models, models.parts).slice(),
+            : (await (api.export3mfAsync ?? api.export3mf)(models, models.parts)).slice(),
         );
         sizes[format] = model.byteLength;
         const input = new File([model], 'models.' + format);
@@ -124,6 +126,19 @@ test('saves, restores and exchanges full models in Chrome', async ({ page }) => 
         );
         if (parts.length !== 8 || Math.abs(parts[7].position[0] - 84) > 0.001)
           throw Error('Round trip changed placement for ' + format);
+      }
+      const archive = await measure('stlArchive', () =>
+        (api.exportStlArchiveAsync ?? api.exportStlArchive)(models.parts),
+      );
+      sizes.stlArchive = archive.byteLength;
+      if (!run || run === 7) {
+        const entries = Object.values(api.unzipSync(archive));
+        if (entries.length !== 8) throw Error('Missing print files');
+        for (const [index, entry] of entries.entries()) {
+          const expected = new Uint8Array(api.exportStl([models.parts[index]]));
+          if (entry.length !== expected.length || entry.some((byte, i) => byte !== expected[i]))
+            throw Error('STL bytes changed in the archive');
+        }
       }
     }
     return { samples, sizes };
