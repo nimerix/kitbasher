@@ -354,3 +354,77 @@ export function diffuseKernel(
     return values;
   };
 }
+
+// A detection pass can solve thousands of small fits synchronously. Borrow
+// a single two-page instance, returning it only after all reweighting rounds.
+// Larger clouds and overlapping calls always have their own workspace.
+let spareFit: ReturnType<typeof createKernel> = null;
+let clearingFit = false;
+function clearFit() {
+  spareFit = null;
+  clearingFit = false;
+}
+
+export function fitEquations(points: Float64Array, size: number) {
+  const count = points.length / 3;
+  if (
+    points.length % 3 !== 0 ||
+    count < 96 ||
+    (size !== 4 && size !== 5) ||
+    typeof WebAssembly === 'undefined'
+  )
+    return null;
+  // XYZ, weights, current and trial residuals. Five states of up to seven
+  // coordinates, followed by the square normal matrix and gradient.
+  const bytes = 8 * (count * 6 + 35 + size * size + size);
+  const kernel = bytes <= page && spareFit ? spareFit : createKernel(bytes);
+  if (!kernel) return null;
+  if (kernel === spareFit) spareFit = null;
+  const { buffer, exports } = kernel;
+  const [p, w] = copyArrays(buffer, page, [points]);
+  const weights = new Float64Array(buffer, w, count);
+  const current = new Float64Array(buffer, w + 8 * count, count);
+  const next = new Float64Array(buffer, w + 16 * count, count);
+  const states = new Float64Array(buffer, w + 24 * count, 35);
+  const normal = new Float64Array(buffer, states.byteOffset + 35 * 8, size * size);
+  const gradient = new Float64Array(buffer, normal.byteOffset + normal.byteLength, size);
+  const form = exports.equations as (...args: number[]) => void;
+  const loss = exports.loss as (...args: number[]) => number;
+  let released = false;
+  return {
+    normal,
+    gradient,
+    current,
+    next,
+    weights,
+    probe(column: number, state: Float64Array) {
+      states.set(state, column * 7);
+    },
+    release() {
+      if (released || bytes > page) return;
+      released = true;
+      spareFit = kernel;
+      if (!clearingFit) {
+        clearingFit = true;
+        queueMicrotask(clearFit);
+      }
+    },
+    cost(state: Float64Array, residual: Float64Array) {
+      states.set(state);
+      return loss(count, size, p, states.byteOffset, w, residual.byteOffset);
+    },
+    solve(h: number, residual: Float64Array) {
+      form(
+        count,
+        size,
+        h,
+        p,
+        states.byteOffset,
+        w,
+        residual.byteOffset,
+        normal.byteOffset,
+        gradient.byteOffset,
+      );
+    },
+  };
+}

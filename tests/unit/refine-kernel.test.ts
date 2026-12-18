@@ -8,7 +8,8 @@ import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature'
 import { smoothTargets } from '../../src/core/refine-smooth';
 import * as kernels from '../../src/core/refine-kernel';
 import { curvatureKernel, smoothingKernel } from '../../src/core/refine-kernel';
-import { modelOf } from '../helpers/refine';
+import { fitShape } from '../../src/core/refine-fit';
+import { modelOf, ringedCloud } from '../helpers/refine';
 import { rivetedPlate } from '../helpers/soft-edges';
 
 describe('Refine curvature kernel', () => {
@@ -281,5 +282,58 @@ describe('Reconstruction field blur', () => {
       prepare.mockRestore();
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('Refine shape fitting', () => {
+  it.each(['cylinder', 'sphere'] as const)(
+    'matches each weighted and unweighted %s fit',
+    (kind) => {
+      const { points, normals } = ringedCloud(kind);
+      const weights = Float64Array.from({ length: points.length / 3 }, (_, i) =>
+        i % 11 === 0 ? 0 : 1 + (i % 7) / 8,
+      );
+      const fit = () => [
+        fitShape(points, normals, kind, 0.001),
+        fitShape(points, normals, kind, 0.001, weights),
+      ];
+      const prepare = vi.spyOn(kernels, 'fitEquations');
+      try {
+        const actual = fit();
+        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(prepare).toHaveLastReturnedWith(
+          expect.objectContaining({ solve: expect.any(Function) }),
+        );
+        expect(actual[0]?.shape.kind).toBe(kind);
+        expect(actual[1]?.shape.kind).toBe(kind);
+        expect(actual[0]).not.toEqual(actual[1]);
+        vi.stubGlobal('WebAssembly', undefined);
+        expect(fit()).toEqual(actual);
+        expect(prepare).toHaveLastReturnedWith(null);
+      } finally {
+        prepare.mockRestore();
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
+  it('loans each small workspace to one fit at a time and drops it after the batch', async () => {
+    const points = new Float64Array(320 * 3);
+    expect(kernels.fitEquations(points, 6)).toBeNull();
+    expect(kernels.fitEquations(points.subarray(0, 95 * 3), 4)).toBeNull();
+    const a = kernels.fitEquations(points, 5)!;
+    const b = kernels.fitEquations(points, 4)!;
+    expect(a.current.buffer).not.toBe(b.current.buffer);
+    a.release();
+    const c = kernels.fitEquations(points, 4)!;
+    expect(c.current.buffer).toBe(a.current.buffer);
+    a.release();
+    const d = kernels.fitEquations(points, 5)!;
+    expect(d.current.buffer).not.toBe(c.current.buffer);
+    d.release();
+    b.release();
+    c.release();
+    await Promise.resolve();
+    expect(kernels.fitEquations(points, 5)!.current.buffer).not.toBe(c.current.buffer);
   });
 });

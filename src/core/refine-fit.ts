@@ -1,4 +1,5 @@
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
+import { fitEquations } from './refine-kernel';
 import { solveLinearSystem } from './refine-lu';
 import { type RefineMesh, type RefineTopology, vertexNormal } from './refine-mesh';
 import type { Vec3 } from './types';
@@ -297,13 +298,14 @@ function cloudOf(
 
 /**
  * A model in cloud units: `residuals` writes the distance of every point, `gradient` the outward
- * direction of the distance at a point, and `perturb` moves the state by a small parameter step.
+ * direction of the distance at a point, and `perturb` prepares one local frame
+ * for every trial step from the current state.
  */
 interface Model {
   parameters: number;
   residuals(state: Float64Array, out: Float64Array): void;
   gradient(state: Float64Array, i: number): Vec3;
-  perturb(state: Float64Array, step: Float64Array): Float64Array;
+  perturb(state: Float64Array): (step: Float64Array, out?: Float64Array) => Float64Array;
 }
 
 /**
@@ -421,74 +423,88 @@ function roundNormalEquations(
 }
 
 /** Damped Gauss-Newton on the weighted squared residuals, with a forward-difference Jacobian. */
-function refine(model: Model, cloud: Cloud, state: Float64Array, weight: Float64Array) {
+function prepareRefinement(model: Model, cloud: Cloud) {
   const { count } = cloud;
   const size = model.parameters,
     h = 1e-6;
-  let residual = new Float64Array(count),
-    trial = new Float64Array(count);
-  const jacobian = Array.from({ length: size }, () => new Float64Array(count));
-  const cost = (r: Float64Array) => {
-    let sum = 0;
-    for (let i = 0; i < count; i++) sum += weight[i] * r[i] * r[i];
-    return sum;
-  };
-  model.residuals(state, residual);
-  let current = cost(residual),
-    damping = 1e-3;
+  const kernel = fitEquations(cloud.p, size);
+  let residual = kernel?.current ?? new Float64Array(count),
+    trial = kernel?.next ?? new Float64Array(count);
+  const jacobian = kernel ? [] : Array.from({ length: size }, () => new Float64Array(count));
   const step = new Float64Array(size);
-  const normal = new Float64Array(size * size),
-    gradient = new Float64Array(size);
+  const normal = kernel?.normal ?? new Float64Array(size * size),
+    gradient = kernel?.gradient ?? new Float64Array(size);
   const damped = new Float64Array(size * size),
     delta = new Float64Array(size);
-  for (let iteration = 0; iteration < 20; iteration++) {
-    for (let j = 0; j < size; j++) {
-      step.fill(0);
-      step[j] = h;
-      const column = jacobian[j];
-      model.residuals(model.perturb(state, step), column);
-      for (let i = 0; i < count; i++) column[i] = (column[i] - residual[i]) / h;
-    }
-    if (size === 4 || size === 5) {
-      roundNormalEquations(jacobian, weight, residual, normal, gradient);
-    } else {
-      for (let a = 0; a < size; a++) {
-        const ja = jacobian[a];
-        let g = 0;
-        for (let i = 0; i < count; i++) g += weight[i] * ja[i] * residual[i];
-        gradient[a] = -g;
-        for (let b = a; b < size; b++) {
-          const jb = jacobian[b];
-          let sum = 0;
-          for (let i = 0; i < count; i++) sum += weight[i] * ja[i] * jb[i];
-          normal[a * size + b] = normal[b * size + a] = sum;
+  // Perturbations share a destination. An accepted step owns its state.
+  const probeState = new Float64Array(size === 4 ? 4 : 7);
+  function refit(state: Float64Array, weight: Float64Array) {
+    kernel?.weights.set(weight);
+    const cost = (candidate: Float64Array, r: Float64Array) => {
+      if (kernel) return kernel.cost(candidate, r);
+      model.residuals(candidate, r);
+      let sum = 0;
+      for (let i = 0; i < count; i++) sum += weight[i] * r[i] * r[i];
+      return sum;
+    };
+    let current = cost(state, residual),
+      damping = 1e-3;
+    for (let iteration = 0; iteration < 20; iteration++) {
+      const perturb = model.perturb(state);
+      for (let j = 0; j < size; j++) {
+        step.fill(0);
+        step[j] = h;
+        const probe = perturb(step, probeState);
+        if (kernel) {
+          kernel.probe(j, probe);
+          continue;
+        }
+        const column = jacobian[j];
+        model.residuals(probe, column);
+        for (let i = 0; i < count; i++) column[i] = (column[i] - residual[i]) / h;
+      }
+      if (kernel) kernel.solve(h, residual);
+      else if (size === 4 || size === 5) {
+        roundNormalEquations(jacobian, weight, residual, normal, gradient);
+      } else {
+        for (let a = 0; a < size; a++) {
+          const ja = jacobian[a];
+          let g = 0;
+          for (let i = 0; i < count; i++) g += weight[i] * ja[i] * residual[i];
+          gradient[a] = -g;
+          for (let b = a; b < size; b++) {
+            const jb = jacobian[b];
+            let sum = 0;
+            for (let i = 0; i < count; i++) sum += weight[i] * ja[i] * jb[i];
+            normal[a * size + b] = normal[b * size + a] = sum;
+          }
         }
       }
-    }
-    let improved = false;
-    while (damping < 1e8) {
-      damped.set(normal);
-      for (let i = 0; i < damped.length; i += size + 1)
-        damped[i] = normal[i] * (1 + damping) + 1e-12;
-      delta.set(gradient);
-      if (!solveLinearSystem(damped, delta)) throw new Error('LU matrix is singular');
-      const next = delta.every(Number.isFinite) ? model.perturb(state, delta) : null;
-      if (next) model.residuals(next, trial);
-      const value = next ? cost(trial) : Infinity;
-      if (next && value <= current) {
-        const settled = current - value <= 1e-12 * current;
-        state = next;
-        current = value;
-        [residual, trial] = [trial, residual];
-        damping = Math.max(damping / 10, 1e-9);
-        improved = !settled;
-        break;
+      let improved = false;
+      while (damping < 1e8) {
+        damped.set(normal);
+        for (let i = 0; i < damped.length; i += size + 1)
+          damped[i] = normal[i] * (1 + damping) + 1e-12;
+        delta.set(gradient);
+        if (!solveLinearSystem(damped, delta)) throw new Error('LU matrix is singular');
+        const next = delta.every(Number.isFinite) ? perturb(delta) : null;
+        const value = next ? cost(next, trial) : Infinity;
+        if (next && value <= current) {
+          const settled = current - value <= 1e-12 * current;
+          state = next;
+          current = value;
+          [residual, trial] = [trial, residual];
+          damping = Math.max(damping / 10, 1e-9);
+          improved = !settled;
+          break;
+        }
+        damping *= 10;
       }
-      damping *= 10;
+      if (!improved) break;
     }
-    if (!improved) break;
+    return state;
   }
-  return state;
+  return { refit, release: kernel?.release };
 }
 
 interface Fitted {
@@ -507,7 +523,13 @@ interface Fitter<M extends Scorer> {
   model(cloud: Cloud): M;
   /** Start states from the points with weight, one for each orientation the normals leave open. */
   starts(cloud: Cloud, weight: Float64Array): (Float64Array | null)[];
-  refit(cloud: Cloud, model: M, weight: Float64Array, previous: Float64Array): Float64Array | null;
+  prepare(
+    model: M,
+    cloud: Cloud,
+  ): {
+    refit(state: Float64Array, weight: Float64Array): Float64Array | null;
+    release?(): void;
+  };
 }
 
 /** The points at `indices`, in the cloud's own frame. */
@@ -692,6 +714,8 @@ function robust<M extends Scorer>(
       }
     }
   }
+  if (!state) return null;
+  const solver = fitter.prepare(model, cloud);
   const weight = new Float64Array(count),
     residual = new Float64Array(count),
     absolute = new Float64Array(count);
@@ -700,10 +724,11 @@ function robust<M extends Scorer>(
     reweight(cloud, residual, noise, weight, absolute);
     if (prior) for (let i = 0; i < count; i++) weight[i] *= prior[i];
     const previous: Float64Array = state;
-    state = fitter.refit(cloud, model, weight, previous);
+    state = solver.refit(previous, weight);
     // The next reweight and fit would have identical inputs.
     if (state?.every((value, i) => Object.is(value, previous[i]))) break;
   }
+  solver.release?.();
   const final: Float64Array | null = state;
   if (!final || !final.every(Number.isFinite)) return null;
   model.residuals(final, residual);
@@ -784,7 +809,7 @@ const planeFitter: Fitter<Scorer> = {
     gradient: (s) => [s[3], s[4], s[5]],
   }),
   starts: (cloud, weight) => [planeThrough(cloud, weight)],
-  refit: (cloud, _, weight) => planeThrough(cloud, weight),
+  prepare: (_, cloud) => ({ refit: (_, weight) => planeThrough(cloud, weight) }),
 };
 
 /** Solves the weighted least squares rows . x = rhs; null when the rows do not fix x. */
@@ -828,7 +853,12 @@ const sphereFitter: Fitter<Model> = {
   size: 4,
   model: (cloud) => ({
     parameters: 4,
-    perturb: (state, step) => state.map((v, i) => v + step[i]),
+    perturb:
+      (state) =>
+      (step, out: Float64Array = new Float64Array(4)) => {
+        for (let j = 0; j < 4; j++) out[j] = state[j] + step[j];
+        return out;
+      },
     residuals(s, out) {
       const p = cloud.p,
         count = cloud.count;
@@ -860,7 +890,7 @@ const sphereFitter: Fitter<Model> = {
     const radius = Math.sqrt(x[3] + x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     return Number.isFinite(radius) ? [Float64Array.from([x[0], x[1], x[2], radius])] : [];
   },
-  refit: (cloud, model, weight, previous) => refine(model, cloud, previous, weight),
+  prepare: prepareRefinement,
 };
 
 /**
@@ -899,23 +929,24 @@ function normalAxis(cloud: Cloud, centred: boolean, weight: Float64Array) {
 }
 
 /** Tilt the axis and move the reference point in the same local frame. */
-function moveAxis(s: Float64Array, step: Float64Array, cone: boolean) {
+function moveAxis(s: Float64Array, cone: boolean) {
   const axis = s.subarray(3, 6);
   const [u, v] = perpendiculars(axis);
-  const out = new Float64Array(7);
-  for (let k = 0; k < 3; k++) {
-    out[k] = s[k] + step[2] * u[k] + step[3] * v[k];
-    if (cone) out[k] += step[4] * axis[k];
-    out[3 + k] = axis[k] + step[0] * u[k] + step[1] * v[k];
-  }
-  const length = Math.hypot(out[3], out[4], out[5]);
-  for (let k = 0; k < 3; k++) out[3 + k] /= length;
-  if (!cone) {
-    const along = out[0] * out[3] + out[1] * out[4] + out[2] * out[5];
-    for (let k = 0; k < 3; k++) out[k] -= along * out[3 + k];
-  }
-  out[6] = s[6] + step[cone ? 5 : 4];
-  return out;
+  return (step: Float64Array, out: Float64Array = new Float64Array(7)) => {
+    for (let k = 0; k < 3; k++) {
+      out[k] = s[k] + step[2] * u[k] + step[3] * v[k];
+      if (cone) out[k] += step[4] * axis[k];
+      out[3 + k] = axis[k] + step[0] * u[k] + step[1] * v[k];
+    }
+    const length = Math.hypot(out[3], out[4], out[5]);
+    for (let k = 0; k < 3; k++) out[3 + k] /= length;
+    if (!cone) {
+      const along = out[0] * out[3] + out[1] * out[4] + out[2] * out[5];
+      for (let k = 0; k < 3; k++) out[k] -= along * out[3 + k];
+    }
+    out[6] = s[6] + step[cone ? 5 : 4];
+    return out;
+  };
 }
 
 /** State: point on the axis nearest the cloud centre (3), unit axis (3), radius. */
@@ -946,7 +977,7 @@ const cylinderFitter: Fitter<Model> = {
       const h = dot(w, s.subarray(3, 6));
       return normalize(w.map((v, k) => v - h * s[3 + k]));
     },
-    perturb: (s, step) => moveAxis(s, step, false),
+    perturb: (s) => moveAxis(s, false),
   }),
   starts(cloud, weight) {
     const start = normalAxis(cloud, false, weight);
@@ -971,7 +1002,7 @@ const cylinderFitter: Fitter<Model> = {
     const point = [0, 1, 2].map((k) => x[0] * u[k] + x[1] * v[k]);
     return [Float64Array.from([...point, ...axis, radius])];
   },
-  refit: (cloud, model, weight, previous) => refine(model, cloud, previous, weight),
+  prepare: prepareRefinement,
 };
 
 /** State: apex (3), unit axis (3), angle from the axis. */
@@ -999,7 +1030,7 @@ const coneFitter: Fitter<Model> = {
         return normalize(w.map((v) => (coneDistance(w[0], w[1], w[2], frame) < 0 ? -v : v)));
       return [0, 1, 2].map((k) => frame[3] * radial[k] - frame[4] * frame[k]) as Vec3;
     },
-    perturb: (s, step) => moveAxis(s, step, true),
+    perturb: (s) => moveAxis(s, true),
   }),
   starts(cloud, weight) {
     const start = normalAxis(cloud, true, weight);
@@ -1020,7 +1051,7 @@ const coneFitter: Fitter<Model> = {
     if (!apex || !(angle > 0)) return [];
     return [1, -1].map((k) => Float64Array.from([...apex, ...start.axis.map((v) => k * v), angle]));
   },
-  refit: (cloud, model, weight, previous) => refine(model, cloud, previous, weight),
+  prepare: prepareRefinement,
 };
 
 const world = (cloud: Cloud, p: ArrayLike<number>): Vec3 => [

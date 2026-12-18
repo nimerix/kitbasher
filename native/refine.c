@@ -382,3 +382,98 @@ void diffuse(u32 count, const u32 *restrict start, const u32 *restrict neighbour
         to[v] = keep * from[v] + spread * sum / (degree ? degree : 1);
     }
 }
+
+typedef double v2 __attribute__((ext_vector_type(2)));
+
+// Differential columns for two neighbouring parameter perturbations.
+// SIMD works across columns, preserving the addition order over samples.
+static inline v2 perturbed(const double *s, const double *p, u32 cylinder) {
+    const v2 x = p[0] - (v2){s[0], s[7]};
+    const v2 y = p[1] - (v2){s[1], s[8]};
+    const v2 z = p[2] - (v2){s[2], s[9]};
+    v2 r = {s[3], s[10]};
+    v2 d = x * x + y * y + z * z;
+    if (cylinder) {
+        const v2 h = x * r + y * (v2){s[4], s[11]} + z * (v2){s[5], s[12]};
+        d = __builtin_wasm_max_f64x2((v2){0, 0}, d - h * h);
+        r = (v2){s[6], s[13]};
+    }
+    return __builtin_wasm_sqrt_f64x2(d) - r;
+}
+
+static inline double round_distance(const double *s, const double *p, u32 cylinder) {
+    const double x = p[0] - s[0], y = p[1] - s[1], z = p[2] - s[2];
+    double d = x * x + y * y + z * z;
+    if (cylinder) {
+        const double h = x * s[3] + y * s[4] + z * s[5];
+        d = max(0, d - h * h);
+    }
+    return __builtin_sqrt(d) - s[cylinder ? 6 : 3];
+}
+
+double loss(u32 count, u32 size, const double *restrict points, const double *restrict state,
+            const double *restrict weights, double *restrict out) {
+    double value = 0;
+    for (u32 i = 0; i < count; i++) {
+        const double r = round_distance(state, points + 3 * i, size == 5);
+        out[i] = r;
+        value += weights[i] * r * r;
+    }
+    return value;
+}
+
+// Four sphere parameters or five cylinder parameters. The corresponding
+// trial states start seven doubles apart. Accumulate J'WJ and -J'Wr
+// without storing a point-by-parameter array of partial derivatives.
+void equations(u32 count, u32 size, double h, const double *restrict points, const double *restrict s,
+               const double *restrict weights, const double *restrict residual, double *restrict m,
+               double *restrict g) {
+    const u32 cylinder = size == 5;
+    v2 gab = {0, 0}, gcd = {0, 0}, aa_ab = {0, 0}, ac_ad = {0, 0}, bc_bd = {0, 0}, cc_cd = {0, 0},
+       ae_be = {0, 0}, ce_de = {0, 0};
+    double bb = 0, dd = 0, ge = 0, ee = 0;
+    for (u32 i = 0; i < count; i++) {
+        const double *p = points + 3 * i;
+        const double w = weights[i], r = residual[i];
+        const v2 ab = (perturbed(s, p, cylinder) - r) / h,
+                 cd = (perturbed(s + 14, p, cylinder) - r) / h;
+        const v2 wab = w * ab, wcd = w * cd;
+        gab += wab * r;
+        gcd += wcd * r;
+        aa_ab += wab.x * ab;
+        ac_ad += wab.x * cd;
+        bb += wab.y * ab.y;
+        bc_bd += wab.y * cd;
+        cc_cd += wcd.x * cd;
+        dd += wcd.y * cd.y;
+        if (cylinder) {
+            const double e = (round_distance(s + 28, p, 1) - r) / h, we = w * e;
+            ae_be += wab * e;
+            ce_de += wcd * e;
+            ee += we * e;
+            ge += we * r;
+        }
+    }
+    g[0] = -gab.x;
+    g[1] = -gab.y;
+    g[2] = -gcd.x;
+    g[3] = -gcd.y;
+    m[0] = aa_ab.x;
+    m[1] = m[size] = aa_ab.y;
+    m[2] = m[2 * size] = ac_ad.x;
+    m[3] = m[3 * size] = ac_ad.y;
+    m[size + 1] = bb;
+    m[size + 2] = m[2 * size + 1] = bc_bd.x;
+    m[size + 3] = m[3 * size + 1] = bc_bd.y;
+    m[2 * size + 2] = cc_cd.x;
+    m[2 * size + 3] = m[3 * size + 2] = cc_cd.y;
+    m[3 * size + 3] = dd;
+    if (cylinder) {
+        m[4] = m[20] = ae_be.x;
+        m[9] = m[21] = ae_be.y;
+        m[14] = m[22] = ce_de.x;
+        m[19] = m[23] = ce_de.y;
+        m[24] = ee;
+        g[4] = -ge;
+    }
+}

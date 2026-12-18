@@ -45,6 +45,9 @@ after editing any of the following sources.
   normals and sharpens bends. Dense reconstruction passes accumulate each
   face in triangle order and use the host's `Math.hypot` to normalize the
   results. Sparse edits and partial topologies retain the local calculation.
+  Sphere and cylinder fits evaluate pairs of finite differences, keeping
+  the sample order in every matrix entry. Fits can reuse a 128 KiB workspace
+  after its previous owner releases it, until the next microtask.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
 
