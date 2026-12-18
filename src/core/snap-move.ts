@@ -167,35 +167,38 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
       seat: { ...parentJoint, parentAnchor: point.applyMatrix4(matrix.invert()).toArray() },
     };
   }
-  // Recheck an unfinished stroke against the live guides. A collision preview can
-  // end partway to a snap even while the pointer keeps moving toward it.
+  // An interrupted collision preview is not a position the pointer requested.
+  // Even if the next sample overshoots the contact, sweep from the real start.
+  const changed = delta.lengthSq() > 0;
+  if (changed && !retry?.interrupted) retry = undefined;
+  const from = retry ? { ...original, position: retry.from } : original;
   const excluded = excludedTargets(state, pose.id);
-  const search = (stroke?: Approach) => {
-    const hit = nearestSnap(
-      stroke ? { ...pose, position: stroke.to } : pose,
-      scene.parts,
-      view.snapRange,
-      view.snapToSurface,
-      excluded,
-      { from: stroke ? { ...original, position: stroke.from } : original, continuous: !!gesture },
-    );
+  const search = (to: Part) => {
+    const hit = nearestSnap(to, scene.parts, view.snapRange, view.snapToSurface, excluded, {
+      from,
+      continuous: !!gesture,
+    });
     if (!hit) return null;
     const source = vec(hit.source.point).applyMatrix4(partMatrix(pose));
     return { hit, offset: hit.point.clone().sub(source) };
   };
-  const changed = delta.lengthSq() > 0;
   if (retry && changed) {
-    // A blocked placement, retreat past the start or change of axis is a new approach.
+    // Retreat past the start or a switch to a perpendicular axis redirects the stroke.
     const start = vec(retry.from);
-    const forward = vec(pose.position).sub(start).dot(vec(retry.to).sub(start));
-    if (!retry.interrupted || forward <= 0) retry = undefined;
+    if (vec(pose.position).sub(start).dot(vec(retry.to).sub(start)) <= 0) retry = undefined;
   }
-  let candidate = search(retry);
+  let candidate = search(retry ? { ...pose, position: retry.to } : pose);
   if (retry && changed && (!candidate || candidate.offset.lengthSq() > view.snapRange ** 2)) {
     retry = undefined;
-    candidate = search();
+    candidate = search(pose);
   }
-  if (!candidate) return { scene, pose };
+  // Even a clear redirected stroke can stop midway through a collision preview.
+  // Continue checking from the real start until it finishes or is blocked.
+  const replay =
+    gesture && view.clip.enabled && (candidate || from !== original)
+      ? { drag, from: from.position, to: retry?.to ?? pose.position }
+      : undefined;
+  if (!candidate) return { scene, pose, retry: replay };
   const { hit, offset } = candidate;
   const seat: Joint = {
     id: uid(),
@@ -217,10 +220,7 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
     scene,
     pose: { ...pose, position: vec(pose.position).add(offset).toArray() },
     seat,
-    retry:
-      gesture && view.clip.enabled
-        ? { drag, from: retry?.from ?? original.position, to: retry?.to ?? pose.position }
-        : undefined,
+    retry: replay,
   };
 }
 
@@ -242,10 +242,10 @@ export function finishSnapMove(
       return { ...original, parts, joints };
     }
     if (sliding) return original;
-    if (move?.retry) {
-      const { drag, from, to } = move.retry;
-      drag.approach = { from, to, interrupted };
-    }
+  }
+  if (move?.retry && (seat || interrupted)) {
+    const { drag, from, to } = move.retry;
+    drag.approach = { from, to, interrupted };
   }
   return parts === scene.parts ? scene : { ...scene, parts };
 }
