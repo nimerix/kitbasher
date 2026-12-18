@@ -283,6 +283,26 @@ for (const target of ['line', 'curve', 'area', 'surface']) {
   });
 }
 
+test('Steps and Model snapping are named and controlled independently', async ({ page }) => {
+  await open(page);
+  await page.keyboard.press('g');
+  const steps = page.getByRole('button', { name: 'Steps', exact: true });
+  const handles = page.getByRole('button', { name: 'Steps while dragging', exact: true });
+  const snap = page.getByRole('switch', { name: 'Model snapping' });
+  await expect(steps).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Snap', exact: true })).toHaveCount(0);
+  await expect(steps).toHaveAttribute('aria-pressed', 'false');
+  await expect(snap).toBeChecked();
+  await steps.click();
+  await expect(handles).toHaveAttribute('aria-pressed', 'true');
+  await expect(snap).toBeChecked();
+  await snap.click();
+  await expect(steps).toHaveAttribute('aria-pressed', 'true');
+  await handles.click();
+  await expect(steps).toHaveAttribute('aria-pressed', 'false');
+  await expect(snap).not.toBeChecked();
+});
+
 test('a snapped pivot offers rotation and protects Position and Move steps until released', async ({
   page,
 }) => {

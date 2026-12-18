@@ -465,7 +465,7 @@ try {
       await screenshot(slug, 2);
       await field('Move step', 0.1);
       await button('Move X positive').click();
-      await button('Snap dragging').click();
+      await button('Steps while dragging').click();
       await screenshot(slug, 3, page.locator('.transform-adjustments'));
       await act((s) => {
         s.setPartPivot({ partId: 'moving', point: [10, 0, 0], normal: [1, 0, 0] });

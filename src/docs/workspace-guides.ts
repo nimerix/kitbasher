@@ -406,7 +406,7 @@ export const workspaceGuides: DocArticle[] = [
         ],
         bullets: [
           'Click a non-camera light’s viewport handle to edit it without changing part selection.',
-          'With Select active, drag the light arrows; snapping and Shift fine adjustment apply.',
+          'With Select active, drag the light arrows. Steps and Shift fine adjustment apply.',
           'Use Reset to default to restore your browser’s default lighting, Use as default to save a new default, or Restore built-in default for Studio.',
         ],
       },
@@ -477,7 +477,7 @@ export const workspaceGuides: DocArticle[] = [
         title: 'Choose orbit and transform behavior',
         paragraphs: [
           'Orbit around selection uses the selection’s visible center or a part’s custom pivot whenever you orbit. It is the same preference available beside the viewport and through Shift + .. Panning remains free; the next orbit rotates around the selection without snapping the panned view back.',
-          'Transform tool → Enable scaling controls whether the combined Transform gizmo shows scale handles. Turn it off for placement work where accidental resizing would be costly. The dedicated Scale tool and numeric scale fields remain available. Snapping and World/Local axes are workbench controls rather than a reason to change this preference.',
+          'Transform tool → Enable scaling controls whether the combined Transform gizmo shows scale handles. Turn it off for placement work where accidental resizing would be costly. The dedicated Scale tool and numeric scale fields remain available. Set Steps and World/Local axes in the workbench.',
         ],
       },
       {

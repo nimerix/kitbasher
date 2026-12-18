@@ -53,7 +53,7 @@ export const assemblyGuides: DocArticle[] = [
         ],
         paragraphs: [
           'To shift a loose part 0.5 mm along world X, set Move step to 0.5 mm and click X + once. If Position X started at 12 mm, check that it now reads 12.5 mm. If it stops short, inspect the next surface and the No clip setting.',
-          'The combined Transform tool has separate Move snap and Rotation snap values. Scale snapping uses 10% increments. Each step-button adjustment is one undo step, and one continuous handle drag is one undo step. Undo and redo keep the transform tool active so you can continue refining the pose.',
+          'The combined Transform tool has separate Move step and Rotation step values. With Steps on, Scale uses 10% increments. Each step-button adjustment is one undo step, and one continuous handle drag is one undo step. Undo and redo keep the transform tool active so you can continue refining the pose.',
         ],
       },
       {
@@ -82,7 +82,7 @@ export const assemblyGuides: DocArticle[] = [
           'Press Enter or left-click to confirm. Press Esc or right-click to restore the starting poses. The viewport prompt also has Confirm and Cancel buttons.',
         ],
         paragraphs: [
-          'Free transforms respect the current axes, snapping, joints, and No clip. Preview movement remains local until confirmed. Clicking another interface control, losing window focus, resizing the viewport, or receiving a changed shared scene cancels the preview.',
+          'Free transforms respect the current axes, Steps, Model snapping, joints and No clip. Preview movement remains local until confirmed. Clicking another interface control, losing window focus, resizing the viewport, or receiving a changed shared scene cancels the preview.',
         ],
       },
       {
@@ -201,7 +201,7 @@ export const assemblyGuides: DocArticle[] = [
         title: 'Release or edit a snap',
         bullets: [
           'Hold Alt and drag with Move to pull the part away. The rest of that drag stays free. Release snap in the inspector disconnects the part in place.',
-          'Turning off Model snapping lets the next Move detach the part. The toolbar’s Snap setting controls fixed step increments separately.',
+          'Turning off Model snapping lets the next Move detach the part. Use Steps in the toolbar for fixed increments. It works independently of Model snapping.',
           'Use Undo pick or Escape while drawing to remove the last pick or cancel the whole draft. A finished guide or paint stroke takes one undo step.',
           'In Snap guides, choose a part under Part guides. Select a guide to highlight it. Removing it releases connections that use it.',
           'Save the .kitbash scene to keep guides and connections. They do not change the printable mesh.',
@@ -1351,7 +1351,7 @@ export const assemblyGuides: DocArticle[] = [
         title: 'Adjust a target with handles or coordinates',
         tutorials: ['tutorial-anchors'],
         paragraphs: [
-          'Drag the selected target’s XYZ handle, or edit Anchor target X, Y, and Z in the inspector. Target numeric coordinates are always world millimeters, with 0.01 mm input steps. Handle axes follow the available World/Local setting, and snapping applies when enabled.',
+          'Drag the selected target’s XYZ handle, or edit Anchor target X, Y, and Z in the inspector. Target numeric coordinates are always world millimeters, with 0.01 mm input steps. Handle axes follow the available World/Local setting. Turn on Steps for fixed increments.',
           'Hold Shift while dragging for ten times finer movement. Moving one target keeps the other targets fixed; Kitbasher then recomputes the part’s rigid translation and rotation to minimize their combined gaps. Each drag is one undo step.',
         ],
       },

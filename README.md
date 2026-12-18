@@ -112,7 +112,8 @@ for an empty workbench or to reload the sample.
    **Model snapping** on, select the moving part and use **Move** to bring its
    point within the capture distance (1 mm by default). Drag to pivot around a
    point or slide along the other targets. Alt-drag to pull free, or choose
-   **Release snap** to disconnect in place. Try the
+   **Release snap** to disconnect in place. Use **Steps** in the toolbar for fixed
+   increments. It works independently of **Model snapping**. Try the
    [Scout shoulder practice scene](public/docs/examples/snap-guides.kitbash).
 
    Use the **Camera** controls in the viewport for **Orbit (O)** and **Pan (H)**.
@@ -154,7 +155,7 @@ for an empty workbench or to reload the sample.
    Select a moving part, click **Add anchors on surface**, and place three points
    around the interface. Click **Finish adding anchors**, select a numbered target,
    and drag its XYZ handle, or edit its world coordinates in 0.01 mm increments.
-   Hold **Shift** while dragging for 10× finer movement; the existing Snap and
+   Hold **Shift** while dragging for 10× finer movement. The **Steps** and
    World/Local settings also apply. One or two anchors work too, retaining the
    current orientation wherever the points do not determine it.
 
@@ -633,9 +634,9 @@ While the panel is open, each light that does not follow the camera has a handle
 viewport: a dot in the light's color, with a dashed line to the center for directional lights.
 Click a handle to edit that light; this never changes the part selection. With the **Select**
 tool, drag the arrows on the active light to move it; other tools keep their own gizmos.
-Snapping applies, **Shift** gives one-tenth movement, and each drag is one undo step. Only a
-directional light's direction matters, so its handle sits just outside the parts, where it
-stays in view.
+Turn on **Steps** for fixed increments. **Shift** gives one-tenth movement, and each drag
+is one undo step. Only a directional light's direction matters, so its handle sits just
+outside the parts, where it stays in view.
 
 A scene uses your default lighting until you change it, and **Reset to default** in the panel
 returns to it. The default is Studio, the editor's original lighting, until you save another
@@ -714,16 +715,16 @@ In the inspector, uncheck **Enable scaling** to remove every scale handle while
 keeping movement and rotation available. This choice is saved in this browser
 and also appears in Preferences → Navigation → Transform tool. The separate
 Scale tool and numeric scale fields remain available for deliberate resizing.
-World/Local axes, custom pivots, joints, snapping, and Shift fine adjustment apply;
-each drag is one undo step. Move and Rotate preserve the exact scale values.
+World/Local axes, custom pivots, joints, Steps, Model snapping and Shift fine adjustment
+apply. Each drag is one undo step. Move and Rotate preserve the exact scale values.
 
 Select a part, place the pointer over the viewport, and press **Shift + G** for free
 movement or **Shift + R** for free rotation. Release the shortcut keys, then move the
 pointer without holding a mouse button. Move follows the view plane; rotation behaves
 like a trackball around the selected pivot. **X**, **Y**, or **Z** constrains an axis;
 press the same axis again to return to free movement. The current World/Local or joint
-axes, snapping increments, joints, and Avoid clipping still apply. A group moves or
-rotates together.
+axes, Steps, Model snapping, joints and Avoid clipping still apply. Include a snapped
+part’s parent in a group move or release the snap to move the part independently.
 
 Press **Enter** or **left-click** to confirm one undo step. **Esc** or **right-click**
 restores the starting poses and keeps redo available. Clicking another interface control,
