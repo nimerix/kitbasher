@@ -490,3 +490,95 @@ test('exports dense meshes and repeated parts to GLB and Blender', async ({ page
   console.log(JSON.stringify({ digests: result.digests, sizes: result.sizes }));
   report(result.samples);
 });
+
+test('changes the cut plane and previews keyed pieces in the solid worker', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async () => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const { CutJob, Matrix4 }: typeof import('../../src/core/cut-job') & typeof import('three') = (
+      window as any
+    ).__workflows;
+    const samples: Record<string, number[]> = {};
+    const digests: Record<string, string> = {};
+    const geometry = new SphereGeometry(22, 256, 128).toNonIndexed();
+    const plane = (offset: number) =>
+      new Matrix4().makeRotationY(0.33).setPosition(0, 0, offset).toArray();
+    for (let run = 0; run <= 7; run++) {
+      const record = (key: string, since: number) => {
+        (samples[key + (run ? '' : 'First')] ??= []).push(performance.now() - since);
+      };
+      const start = performance.now();
+      let job = new CutJob(geometry, plane(2.1));
+      try {
+        const layout = await job.run(() => {});
+        record('setPlane', start);
+        if (!('face' in layout) || layout.face.length !== 1) throw Error('Invalid face');
+        const setting = performance.now();
+        // Older builds discard both the worker and the input on Back.
+        const reusable = job as typeof job & {
+          setPlane?: (matrix: ReturnType<typeof plane>) => void;
+        };
+        if (reusable.setPlane) reusable.setPlane(plane(3.5));
+        else {
+          job.dispose();
+          job = new CutJob(geometry, plane(3.5));
+        }
+        const changed = await job.run(() => {});
+        record('changePlane', setting);
+        if (!('face' in changed) || JSON.stringify(layout.face) === JSON.stringify(changed.face))
+          throw Error('Stale face');
+        for (const y of [0, 3]) {
+          const name = y ? 'moveKey' : 'twoKeys';
+          const since = performance.now();
+          const result = await job.run(() => {}, {
+            diameter: 4,
+            depth: 3,
+            clearance: 0.2,
+            profile: 'D',
+            reverse: false,
+            centers: [
+              [-6, 0],
+              [6, y],
+            ],
+          });
+          record(name, since);
+          if (!('pieces' in result)) throw Error('Missing pieces');
+          const hashes: string[] = [];
+          for (const piece of result.pieces) {
+            for (const attribute of [
+              piece.index!,
+              piece.attributes.position,
+              piece.attributes.normal,
+            ]) {
+              const buffer = attribute.array;
+              const digest = await crypto.subtle.digest(
+                'SHA-256',
+                new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).slice(),
+              );
+              hashes.push(
+                Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join(''),
+              );
+            }
+            piece.dispose();
+          }
+          const hash = await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(hashes.join('')),
+          );
+          const signature = Array.from(new Uint8Array(hash), (x) =>
+            x.toString(16).padStart(2, '0'),
+          ).join('');
+          if (run && digests[name] !== signature) throw Error('Cut result varied across runs');
+          digests[name] = signature;
+        }
+      } finally {
+        job.dispose();
+      }
+    }
+    geometry.dispose();
+    return { samples, digests };
+  });
+  console.log(JSON.stringify({ digests: result.digests }));
+  report(result.samples);
+});
