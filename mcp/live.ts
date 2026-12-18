@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { createGzip, gunzip } from 'node:zlib';
+import { constants, createBrotliCompress, createGzip, gunzip } from 'node:zlib';
 import type { BufferGeometry } from 'three';
 import {
   appendGeometry,
@@ -52,11 +52,31 @@ const meshKey = /^[\w-]{1,64}$/;
 const maxEditBytes = 256 * 2 ** 20;
 const decompress = promisify(gunzip);
 
-function acceptsGzip(request: IncomingMessage) {
-  return request.headers['accept-encoding']?.split(',').some((entry) => {
-    const gzip = /^\s*gzip\s*(?:;\s*q\s*=\s*([\d.]+))?\s*$/i.exec(entry);
-    return gzip && (gzip[1] === undefined || Number(gzip[1]) > 0);
-  });
+/** Only use encodings the browser names. Prefer Brotli for equal weights. */
+function transferEncoding(request: IncomingMessage) {
+  let gzip = 0;
+  let br = 0;
+  for (const entry of request.headers['accept-encoding']?.split(',') ?? []) {
+    const match = /^\s*(gzip|br)\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/i.exec(
+      entry,
+    );
+    if (!match) continue;
+    const weight = Number(match[2] ?? 1);
+    if (match[1].toLowerCase() === 'br') br = weight;
+    else gzip = weight;
+  }
+  if (br > 0 && br >= gzip) return 'br';
+  if (gzip > 0) return 'gzip';
+}
+
+// The browser caches versioned assets. A live mesh crosses again on every
+// join, so use a quicker setting and keep both transfers streaming.
+function compressor(encoding: 'br' | 'gzip', kind: 'asset' | 'mesh') {
+  return encoding === 'br'
+    ? createBrotliCompress({
+        params: { [constants.BROTLI_PARAM_QUALITY]: kind === 'mesh' ? 3 : 5 },
+      })
+    : createGzip({ level: kind === 'mesh' ? 1 : 4 });
 }
 
 function bodyOf(geometry: BufferGeometry) {
@@ -612,16 +632,18 @@ export class LiveView {
     }
     const data = new Blob(parts);
     // Bound compression work on loopback, where large scans can be read at memory speed.
-    const gzip =
-      data.size >= 1024 && (network || data.size <= gzipMeshLimit) && acceptsGzip(request);
+    const encoding =
+      data.size >= 1024 && (network || data.size <= gzipMeshLimit) && transferEncoding(request);
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
       'Cache-Control': 'no-store',
       Vary: 'Accept-Encoding',
-      ...(gzip ? { 'Content-Encoding': 'gzip' } : { 'Content-Length': data.size }),
+      ...(encoding ? { 'Content-Encoding': encoding } : { 'Content-Length': data.size }),
     });
     const stream = Readable.fromWeb(data.stream());
-    return gzip ? pipeline(stream, createGzip({ level: 1 }), response) : pipeline(stream, response);
+    return encoding
+      ? pipeline(stream, compressor(encoding, 'mesh'), response)
+      : pipeline(stream, response);
   }
 
   private file(path: string, request: IncomingMessage, response: ServerResponse) {
@@ -638,12 +660,12 @@ export class LiveView {
     const extension = extname(file).toLowerCase();
     const versioned = versionedAsset(path);
     const compressible = versioned && ['.js', '.css', '.wasm'].includes(extension);
-    const gzip = compressible && acceptsGzip(request);
+    const encoding = compressible && transferEncoding(request);
     response.writeHead(200, {
       'Content-Type': contentTypes[extension] ?? 'application/octet-stream',
       ...(versioned ? { 'Cache-Control': 'private, max-age=31536000, immutable' } : {}),
       ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
-      ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
+      ...(encoding ? { 'Content-Encoding': encoding } : {}),
       ...(process.env.KITBASHER_CROSS_ORIGIN_ISOLATED === '1'
         ? {
             'Cross-Origin-Opener-Policy': 'same-origin',
@@ -652,7 +674,9 @@ export class LiveView {
         : {}),
     });
     const stream = createReadStream(file);
-    return gzip ? pipeline(stream, createGzip({ level: 4 }), response) : pipeline(stream, response);
+    return encoding
+      ? pipeline(stream, compressor(encoding, 'asset'), response)
+      : pipeline(stream, response);
   }
 }
 

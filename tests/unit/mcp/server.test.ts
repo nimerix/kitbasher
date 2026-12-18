@@ -348,12 +348,21 @@ describe('live view', () => {
     const { base } = await start();
     const url = base + 'assets/main-a3fBE_-8.js';
     const get = (encoding: string) => fetch(url, { headers: { 'Accept-Encoding': encoding } });
-    const compressed = await get('deflate, gzip;q=0.8');
-    expect(compressed.headers.get('Vary')).toBe('Accept-Encoding');
-    expect(compressed.headers.get('Content-Encoding')).toBe('gzip');
-    expect(compressed.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable');
-    expect(await compressed.text()).toBe('export {}');
-    for (const encoding of ['gzip; q=0.000, br', 'identity']) {
+    for (const [accept, encoding] of [
+      ['deflate, gzip;q=0.8', 'gzip'],
+      ['br;q=0.2, gzip', 'gzip'],
+      ['br;q=0, gzip', 'gzip'],
+      ['gzip; q=0.000, br', 'br'],
+      ['gzip, deflate, br, zstd', 'br'],
+      ['BR; q=0.9, gzip;q=0.2', 'br'],
+    ]) {
+      const compressed = await get(accept);
+      expect(compressed.headers.get('Vary')).toBe('Accept-Encoding');
+      expect(compressed.headers.get('Content-Encoding')).toBe(encoding);
+      expect(compressed.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable');
+      expect(await compressed.text()).toBe('export {}');
+    }
+    for (const encoding of ['gzip; q=0.000, br;q=0', 'identity', 'br; q=3, gzip;q=xyz']) {
       const raw = await get(encoding);
       expect(raw.headers.has('Content-Encoding')).toBe(false);
       expect(await raw.text()).toBe('export {}');

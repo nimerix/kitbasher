@@ -319,11 +319,13 @@ describe('meshes from a tab', () => {
     expect(await upload('second', layout, single)).toBe(204);
     const url = base + 'live/geometry/second,first';
     const expected = Buffer.from(await new Blob([single, other.body]).arrayBuffer());
-    for (const encoding of ['identity', 'gzip']) {
+    for (const encoding of ['identity', 'gzip', 'br']) {
       const response = await fetch(url, { headers: { 'Accept-Encoding': encoding } });
       expect(response.status).toBe(200);
       expect(response.headers.get('Cache-Control')).toBe('no-store');
-      expect(response.headers.get('Content-Encoding')).toBe(encoding === 'gzip' ? 'gzip' : null);
+      expect(response.headers.get('Content-Encoding')).toBe(
+        encoding === 'identity' ? null : encoding,
+      );
       expect(Buffer.from(await response.arrayBuffer()).equals(expected)).toBe(true);
     }
   });
