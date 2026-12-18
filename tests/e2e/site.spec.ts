@@ -122,6 +122,40 @@ test('keeps malformed and private URLs out of search and preserves old links', a
   }
 });
 
+test('keeps the editor out of public pages and bounds the production startup requests', async ({
+  request,
+}) => {
+  for (const [path, budget] of [
+    ['/', 32 * 1024],
+    ['/docs/', 768 * 1024],
+    ['/workbench/', 2560 * 1024],
+  ] as const) {
+    const page = await request.get(path);
+    const { document } = parseHTML(await page.text());
+    const imports = [
+      ...document.querySelectorAll('script[type="module"][src], link[rel="modulepreload"]'),
+    ].map(
+      (element) =>
+        new URL(element.getAttribute('src') ?? element.getAttribute('href')!, page.url()),
+    );
+    expect(imports.length).toBeGreaterThan(0);
+    if (path !== '/workbench/') {
+      for (const url of imports)
+        expect(url.pathname).not.toMatch(/\/assets\/(?:app|editor|three)-|\/src\/main\.tsx/);
+    }
+    // The development server uses source modules and injects a hot-reload client.
+    if (!imports.some((url) => url.pathname.startsWith('/assets/'))) continue;
+    if (path === '/workbench/') expect(imports.length).toBeLessThanOrEqual(12);
+    let bytes = 0;
+    for (const url of imports) {
+      const asset = await request.get(url.href);
+      expect(asset.ok(), url.pathname).toBe(true);
+      bytes += (await asset.body()).length;
+    }
+    expect(bytes, path).toBeLessThan(budget);
+  }
+});
+
 test('warms workbench files on intent without launching the editor', async ({ page }) => {
   await page.goto('/');
   const launch = page.getByRole('link', { name: 'Open workbench' });

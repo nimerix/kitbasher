@@ -50,6 +50,21 @@ export default defineConfig({
     chunkSizeWarningLimit: 1500,
     rolldownOptions: {
       input: { home: 'index.html', app: 'workbench/index.html', docs: 'docs/index.html' },
+      // Group the editor's shared dependencies without making the home page or
+      // manual load the editor. Keep large third-party files stable across edits.
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: 'react', test: /\/node_modules\/(?:react|react-dom|scheduler)\//, priority: 2 },
+            {
+              name: 'three',
+              test: /\/node_modules\/three\/build\/three\.(?:core|module)\.js$/,
+              priority: 2,
+            },
+            { name: 'editor', test: /\/src\/core\/store\.ts$/ },
+          ],
+        },
+      },
     },
   },
 });
