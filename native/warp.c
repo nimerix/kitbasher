@@ -93,12 +93,21 @@ void solve(u32 count, const double *diagonal, const double *inverse,
 
 // Multi-source edge distances for the five closest control nodes.
 // Match the exact heap order of the JS fallback, including equal distances.
-typedef struct { double d; u32 vertex, node; } Entry;
+// Distances start at +0. All edge lengths are nonnegative and non-NaN.
+// Their IEEE-754 bits therefore compare in the same order as the doubles.
+// Keep all 64 bits, including when two paths are almost the same length.
+typedef struct {
+    union { double d; unsigned long long key; };
+    u32 vertex, node;
+} Entry;
+_Static_assert(sizeof(Entry) == 16, "Expected a 16-byte heap entry");
 
-static inline void push(Entry *heap, u32 i, Entry item) {
-    while (i) {
-        const u32 parent = (i - 1) >> 1;
-        if (heap[parent].d <= item.d) break;
+static inline void push(Entry *heap, u32 at, Entry item) {
+    // Index 0 is unused so each pair of children starts on a 32-byte boundary.
+    u32 i = at + 1;
+    while (i > 1) {
+        const u32 parent = i >> 1;
+        if (heap[parent].key <= item.key) break;
         heap[i] = heap[parent];
         i = parent;
     }
@@ -106,17 +115,33 @@ static inline void push(Entry *heap, u32 i, Entry item) {
 }
 
 static inline void pop(Entry *heap, u32 size) {
-    const Entry item = heap[size];
-    u32 i = 0;
-    for (;;) {
-        u32 child = 2*i + 1;
-        if (child >= size) break;
-        // A missing right child is the still-readable last entry. If it
-        // wins the comparison the next check ends the sift in place.
-        child += heap[child+1].d < heap[child].d;
-        if (heap[child].d >= item.d) break;
+    const Entry item = heap[size+1];
+    u32 i = 1;
+    // Follow the smaller child through eight complete levels at a time.
+    // The rightmost descendant in that block is (i+1)*256 - 1.
+    while (i + 1 <= ((size + 1) >> 8)) {
+        #pragma clang loop unroll(full)
+        for (u32 pass = 0; pass < 8; pass++) {
+            u32 child = 2*i;
+            child += heap[child+1].key < heap[child].key;
+            heap[i] = heap[child];
+            i = child;
+        }
+    }
+    // A missing right child is the still-readable last entry. If it
+    // wins the comparison the next check ends the sift in place.
+    while (i <= (size >> 1)) {
+        u32 child = 2*i;
+        child += heap[child+1].key < heap[child].key;
+        if (heap[child].key >= item.key) break;
         heap[i] = heap[child];
         i = child;
+    }
+    // Undo any excess descent. Return equal keys to their original
+    // slots as the single-level loop stops on equality too.
+    while (i > 1 && heap[i >> 1].key >= item.key) {
+        heap[i] = heap[i >> 1];
+        i >>= 1;
     }
     heap[i] = item;
 }
@@ -127,9 +152,9 @@ u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
             Entry *heap, u32 capacity) {
     if (sources > capacity) return 0;
     u32 size = sources;
-    for (u32 i = 0; i < sources; i++) heap[i] = (Entry){0, nodes[i], i};
+    for (u32 i = 0; i < sources; i++) heap[i+1] = (Entry){.d = 0, .vertex = nodes[i], .node = i};
     while (size) {
-        const Entry next = heap[0];
+        const Entry next = heap[1];
         pop(heap, --size);
         const u32 v = next.vertex, base = v*slots;
         if (count[v] >= slots) continue;
@@ -143,7 +168,7 @@ u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
             const u32 u = neighbors[e];
             if (count[u] >= slots) continue;
             if (size >= capacity) return 0;
-            push(heap, size++, (Entry){next.d+lengths[e], u, next.node});
+            push(heap, size++, (Entry){.d = next.d + lengths[e], .vertex = u, .node = next.node});
         }
     }
     return 1;

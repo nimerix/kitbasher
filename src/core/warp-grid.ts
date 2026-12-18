@@ -25,18 +25,30 @@ export async function buildWarpGrid(region: WarpGridRegion, density: number): Pr
   const target = warpDensityNodes[level];
 
   const { weldedCount, role, rest } = region;
-  const local = new Uint32Array(weldedCount).fill(0xffffffff);
-  const welded: number[] = [];
-  for (let v = 0; v < weldedCount; v++)
-    if (role[v] !== WarpRole.Outside) {
-      local[v] = welded.length;
-      welded.push(v);
+  // A whole part already has compact indices. For a painted patch the
+  // simplifier only needs the vertices in its triangles, in welded order.
+  const local = new Uint32Array(weldedCount);
+  let positions = rest,
+    indices = region.triangles;
+  let welded: Uint32Array | undefined;
+  if (role.includes(WarpRole.Outside)) {
+    welded = new Uint32Array(Math.min(weldedCount, indices.length));
+    let count = 0;
+    for (let v = 0; v < weldedCount; v++) {
+      if (role[v] === WarpRole.Outside) continue;
+      local[v] = count;
+      welded[count++] = v;
     }
-  const positions = new Float32Array(welded.length * 3);
-  for (let i = 0; i < welded.length; i++)
-    positions.set(rest.subarray(welded[i] * 3, welded[i] * 3 + 3), i * 3);
-  const indices = new Uint32Array(region.triangles.length);
-  for (let i = 0; i < indices.length; i++) indices[i] = local[region.triangles[i]];
+    positions = new Float32Array(count * 3);
+    for (let i = 0; i < count; i++) {
+      const from = welded[i] * 3;
+      positions[3 * i] = rest[from];
+      positions[3 * i + 1] = rest[from + 1];
+      positions[3 * i + 2] = rest[from + 2];
+    }
+    indices = new Uint32Array(region.triangles.length);
+    for (let i = 0; i < indices.length; i++) indices[i] = local[region.triangles[i]];
+  }
 
   const [simplified] = MeshoptSimplifier.simplify(
     indices,
@@ -48,11 +60,11 @@ export async function buildWarpGrid(region: WarpGridRegion, density: number): Pr
     ['LockBorder', 'Regularize'],
   );
 
-  const nodeOf = new Uint32Array(weldedCount).fill(0xffffffff);
+  const nodeOf = local.fill(0xffffffff);
   const nodeList: number[] = [];
   const triangles = new Uint32Array(simplified.length);
   for (let i = 0; i < simplified.length; i++) {
-    const w = welded[simplified[i]];
+    const w = welded ? welded[simplified[i]] : simplified[i];
     if (nodeOf[w] === 0xffffffff) {
       nodeOf[w] = nodeList.length;
       nodeList.push(w);

@@ -123,6 +123,15 @@ describe('bindPoint', () => {
 });
 
 describe('equidistant nodes', () => {
+  it('uses portable comparisons if a distance is not finite', () => {
+    const region = buildWarpRegion(new BoxGeometry(20, 20, 20, 32, 32, 32), null);
+    const { adjacencyStart, adjacency, rest } = region;
+    const nodes = Uint32Array.of(0);
+    expect(nearestWarpNodes(adjacencyStart, adjacency, nodes, rest, K + 1)).not.toBeNull();
+    rest[0] = NaN;
+    expect(nearestWarpNodes(adjacencyStart, adjacency, nodes, rest, K + 1)).toBeNull();
+  });
+
   it('preserves the portable heap tie order and exact weights on a regular grid', async () => {
     const region = buildWarpRegion(new BoxGeometry(20, 20, 20, 32, 32, 32), null);
     const grid = await buildWarpGrid(region, 3);

@@ -83,16 +83,15 @@ export function nearestWarpNodes(
     return null;
   for (const node of nodes) if (node >= n) return null;
   const capacity = Math.min(750000, Math.max(65536, neighbors.length, nodes.length));
+  // Index zero is unused in the one-based heap.
+  const heapBytes = (capacity + 1) * 16;
   const bytes =
-    neighbors.length * 12 +
-    4 * (starts.length + nodes.length) +
-    n * (slots * 8 + 1) +
-    capacity * 16;
+    neighbors.length * 12 + 4 * (starts.length + nodes.length) + n * (slots * 8 + 1) + heapBytes;
   const kernel = createKernel(bytes);
   if (!kernel) return null;
   const { buffer } = kernel;
   const heap = page;
-  let offset = heap + capacity * 16;
+  let offset = heap + heapBytes;
   const length = new Float64Array(buffer, offset, neighbors.length);
   offset += length.byteLength;
   const copy = (array: Uint32Array) => {
@@ -119,6 +118,7 @@ export function nearestWarpNodes(
         rest[u * 3 + 1] - rest[v * 3 + 1],
         rest[u * 3 + 2] - rest[v * 3 + 2],
       );
+      if (!Number.isFinite(length[e])) return null;
     }
   }
   const run = kernel.exports.nearest as (...args: number[]) => number;
