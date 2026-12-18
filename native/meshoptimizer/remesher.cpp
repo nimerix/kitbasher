@@ -150,7 +150,11 @@ struct Voxel
 
 	float px, py, pz;
 	float w;
+};
 
+// Only the optional quadric solver stores these coefficients.
+struct Quadric
+{
 	// a00*x^2 + a11*y^2 + a22*z^2 + 2*a10*xy + 2*a20*xz + 2*a21*yz + 2*b0*x + 2*b1*y + 2*b2*z + c
 	float a00, a11, a22;
 	float a10, a20, a21;
@@ -165,41 +169,41 @@ static void voxelAccumulate(Voxel& vox, float px, float py, float pz, float w)
 	vox.w += w;
 }
 
-static void voxelAccumulateQ(Voxel& vox, float a, float b, float c, float d, float w)
+static void voxelAccumulateQ(Quadric& q, float a, float b, float c, float d, float w)
 {
 	float aw = a * w;
 	float bw = b * w;
 	float cw = c * w;
 	float dw = d * w;
 
-	vox.a00 += a * aw;
-	vox.a11 += b * bw;
-	vox.a22 += c * cw;
-	vox.a10 += a * bw;
-	vox.a20 += a * cw;
-	vox.a21 += b * cw;
-	vox.b0 += a * dw;
-	vox.b1 += b * dw;
-	vox.b2 += c * dw;
-	vox.c += d * dw;
+	q.a00 += a * aw;
+	q.a11 += b * bw;
+	q.a22 += c * cw;
+	q.a10 += a * bw;
+	q.a20 += a * cw;
+	q.a21 += b * cw;
+	q.b0 += a * dw;
+	q.b1 += b * dw;
+	q.b2 += c * dw;
+	q.c += d * dw;
 }
 
-static float voxelError(const Voxel& vox, float x, float y, float z)
+static float voxelError(const Quadric& q, float x, float y, float z)
 {
-	float rx = (vox.b0 + vox.a10 * y) * 2.f + vox.a00 * x;
-	float ry = (vox.b1 + vox.a21 * z) * 2.f + vox.a11 * y;
-	float rz = (vox.b2 + vox.a20 * x) * 2.f + vox.a22 * z;
+	float rx = (q.b0 + q.a10 * y) * 2.f + q.a00 * x;
+	float ry = (q.b1 + q.a21 * z) * 2.f + q.a11 * y;
+	float rz = (q.b2 + q.a20 * x) * 2.f + q.a22 * z;
 
-	return fabsf(vox.c + rx * x + ry * y + rz * z);
+	return fabsf(q.c + rx * x + ry * y + rz * z);
 }
 
-static bool voxelSolve(float& rx, float& ry, float& rz, const Voxel& vox, float lambda)
+static bool voxelSolve(float& rx, float& ry, float& rz, const Voxel& vox, const Quadric& q, float lambda)
 {
 	// solve A*p = -b where A is the quadric matrix and b is the linear term
 	float rw = lambda * vox.w;
-	float a00 = rw + vox.a00, a11 = rw + vox.a11, a22 = rw + vox.a22;
-	float a10 = vox.a10, a20 = vox.a20, a21 = vox.a21;
-	float x0 = lambda * vox.px - vox.b0, x1 = lambda * vox.py - vox.b1, x2 = lambda * vox.pz - vox.b2;
+	float a00 = rw + q.a00, a11 = rw + q.a11, a22 = rw + q.a22;
+	float a10 = q.a10, a20 = q.a20, a21 = q.a21;
+	float x0 = lambda * vox.px - q.b0, x1 = lambda * vox.py - q.b1, x2 = lambda * vox.pz - q.b2;
 
 	float eps = 1e-6f * vox.w;
 
@@ -392,7 +396,7 @@ static void voxelizeThin(RowMask* mask, const unsigned char* grid, const unsigne
 }
 
 template <bool Accumulate>
-static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, float scale, const float offset[3], unsigned int options)
+static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, Quadric* quadrics, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	(void)vertex_count;
 
@@ -481,7 +485,8 @@ static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned in
 				if (Accumulate)
 				{
 					assert(grid[idx] != 0 && grid[idx] != 0xff);
-					Voxel& vox = voxels[rowmap[row] + (grid[idx] - 1)];
+					unsigned int cell = rowmap[row] + (grid[idx] - 1);
+					Voxel& vox = voxels[cell];
 
 					if (options & (meshopt_RemeshSolve | meshopt_RemeshInternalDebug))
 					{
@@ -496,7 +501,7 @@ static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned in
 					if (options & meshopt_RemeshSolve)
 					{
 						float distance = nx * px + ny * py + nz * pz;
-						voxelAccumulateQ(vox, nx, ny, nz, -distance, weight);
+						voxelAccumulateQ(quadrics[cell], nx, ny, nz, -distance, weight);
 					}
 				}
 				else
@@ -624,7 +629,7 @@ static void solidify(RowMask* solid, const RowMask* mask, const unsigned int* ro
 	}
 }
 
-static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int options)
+static void solve(Voxel* voxels, const Quadric* quadrics, size_t voxel_count, float scale, unsigned int options)
 {
 	// regularization factor is a tradeoff between solve stability/uniformity and adherence to the original surface
 	float factor = 3e-2f;
@@ -649,7 +654,7 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 		{
 			// compute minimizing point; this includes regularization to stabilize the solve
 			float sx, sy, sz;
-			if (voxelSolve(sx, sy, sz, vox, factor))
+			if (voxelSolve(sx, sy, sz, vox, quadrics[i], factor))
 			{
 				float d = (sx - px) * (sx - px) + (sy - py) * (sy - py) + (sz - pz) * (sz - pz);
 
@@ -731,12 +736,12 @@ static bool octantDecider(int x, int y, int z, int cube, const unsigned char* gr
 	return true;
 }
 
-static bool quadricDecider(int x, int y, int z, int cube, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float rscale)
+static bool quadricDecider(int x, int y, int z, int cube, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, const Quadric* quadrics, int resolution, float rscale)
 {
 	// quads are encoded implicitly as 0xabc 0xcbd
 	unsigned int quad = (kTriangleTable[cube][0][0] << 4) | (kTriangleTable[cube][0][1] & 0xf);
 
-	const Voxel* corner[4];
+	unsigned int corner[4];
 
 	for (int i = 0; i < 4; ++i)
 	{
@@ -745,24 +750,26 @@ static bool quadricDecider(int x, int y, int z, int cube, const unsigned char* g
 		size_t idx = (x + (c & 1)) + size_t(resolution) * row;
 
 		assert(grid[idx] != 0 && grid[idx] != 0xff);
-		corner[i] = &voxels[rowmap[row] + (grid[idx] - 1)];
+		corner[i] = rowmap[row] + (grid[idx] - 1);
 	}
 
 	// accumulate the quadrics of all four corners; we sum (a+d)+(b+c) to get the same results on both sides of thin sheets
-	const Voxel *va = corner[0], *vb = corner[1], *vc = corner[2], *vd = corner[3];
+	const Quadric *va = &quadrics[corner[0]], *vb = &quadrics[corner[1]], *vc = &quadrics[corner[2]], *vd = &quadrics[corner[3]];
 
-	Voxel sum = {};
+	Quadric sum = {};
 	sum.a00 = (va->a00 + vd->a00) + (vb->a00 + vc->a00), sum.a11 = (va->a11 + vd->a11) + (vb->a11 + vc->a11), sum.a22 = (va->a22 + vd->a22) + (vb->a22 + vc->a22);
 	sum.a10 = (va->a10 + vd->a10) + (vb->a10 + vc->a10), sum.a20 = (va->a20 + vd->a20) + (vb->a20 + vc->a20), sum.a21 = (va->a21 + vd->a21) + (vb->a21 + vc->a21);
 	sum.b0 = (va->b0 + vd->b0) + (vb->b0 + vc->b0), sum.b1 = (va->b1 + vd->b1) + (vb->b1 + vc->b1), sum.b2 = (va->b2 + vd->b2) + (vb->b2 + vc->b2);
-	sum.c = (va->c + vd->c) + (vb->c + vc->c), sum.w = (va->w + vd->w) + (vb->w + vc->w);
+	sum.c = (va->c + vd->c) + (vb->c + vc->c);
 
 	// evaluate error for midpoints of primary (bc) and alternate (ad) diagonal
-	float error0 = voxelError(sum, (vb->px + vc->px) * 0.5f, (vb->py + vc->py) * 0.5f, (vb->pz + vc->pz) * 0.5f);
-	float error1 = voxelError(sum, (va->px + vd->px) * 0.5f, (va->py + vd->py) * 0.5f, (va->pz + vd->pz) * 0.5f);
+	const Voxel &a = voxels[corner[0]], &b = voxels[corner[1]], &c = voxels[corner[2]], &d = voxels[corner[3]];
+	float weight = (a.w + d.w) + (b.w + c.w);
+	float error0 = voxelError(sum, (b.px + c.px) * 0.5f, (b.py + c.py) * 0.5f, (b.pz + c.pz) * 0.5f);
+	float error1 = voxelError(sum, (a.px + d.px) * 0.5f, (a.py + d.py) * 0.5f, (a.pz + d.pz) * 0.5f);
 
 	// select alternate configuration if it is clearly better and if the primary error is not too small, to avoid excessive flips
-	return error0 > sum.w * (0.1f * 0.1f * rscale * rscale) && error1 < error0 * (0.85f * 0.85f);
+	return error0 > weight * (0.1f * 0.1f * rscale * rscale) && error1 < error0 * (0.85f * 0.85f);
 }
 
 // Include the next column for cubes crossing a word boundary. At the
@@ -772,7 +779,7 @@ static unsigned long long columns(const RowMask& row, int word)
 	return row.bits[word] | (static_cast<unsigned long long>(row.bits[(word + 1) & 7]) << 32);
 }
 
-static size_t polygonize(const RowMask* solid, float* destination, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
+static size_t polygonize(const RowMask* solid, float* destination, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, const Quadric* quadrics, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	size_t result = 0;
 	float rscale = 1.f / scale;
@@ -814,7 +821,7 @@ static size_t polygonize(const RowMask* solid, float* destination, size_t max_tr
 					if (kTriangleAlt[cube] == 1)
 						alt = octantDecider(x, y, z, cube, grid, rowmap, voxels, resolution);
 					else if (kTriangleAlt[cube] == 2 && (options & meshopt_RemeshSolve))
-						alt = quadricDecider(x, y, z, cube, grid, rowmap, voxels, resolution, rscale);
+						alt = quadricDecider(x, y, z, cube, grid, rowmap, voxels, quadrics, resolution, rscale);
 
 					const unsigned short* tris = kTriangleTable[cube][alt];
 
@@ -863,7 +870,7 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	RowMask* mask = allocator.allocate<RowMask>(rows);
 	memset(mask, 0, rows * sizeof(RowMask));
 
-	voxelize<false>(mask, NULL, NULL, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
+	voxelize<false>(mask, NULL, NULL, NULL, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
 
 	// compute row offsets for occupied voxels; also stores ~0u for empty rows to accelerate further processing
 	unsigned int* rowmap = allocator.allocate<unsigned int>(rows);
@@ -876,16 +883,23 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	// allocate additional voxel data for each occupied voxel; this can be filled in the second pass to compute positions
 	// note that we only do this if we need to compute output triangles; counting runs skip it for performance
 	Voxel* voxels = NULL;
+	Quadric* quadrics = NULL;
 
 	if (destination)
 	{
 		// Retain the original limit of 128 MiB divided by 64 bytes per voxel.
-		static_assert(sizeof(Voxel) <= 60, "Dense voxels must fit in 120 MiB.");
+		static_assert(sizeof(Voxel) <= 20, "Dense voxels must fit in 40 MiB.");
+		static_assert(sizeof(Quadric) <= 40, "Optional quadrics must fit in 80 MiB.");
 		if (voxel_count > 2097152)
 			return size_t(-1);
 
 		voxels = allocator.allocate<Voxel>(voxel_count);
 		memset(voxels, 0, voxel_count * sizeof(Voxel));
+		if (options & meshopt_RemeshSolve)
+		{
+			quadrics = allocator.allocate<Quadric>(voxel_count);
+			memset(quadrics, 0, voxel_count * sizeof(Quadric));
+		}
 	}
 
 	RowMask* solid = mask;
@@ -899,14 +913,14 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 
 	// accumulate voxel positions: in the second pass, this computes enough data in each voxel to calculate positions
 	if (voxels)
-		voxelize<true>(NULL, grid, rowmap, voxels, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
+		voxelize<true>(NULL, grid, rowmap, voxels, quadrics, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
 
 	// compute final voxel positions; each voxel has a single resulting position that will be emitted during polygonization
 	if (voxels)
-		solve(voxels, voxel_count, scale, options);
+		solve(voxels, quadrics, voxel_count, scale, options);
 
 	// output triangles from the voxel grid; if destination is NULL, this still counts the number of triangles that would be generated
-	size_t result = polygonize(solid, destination, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
+	size_t result = polygonize(solid, destination, max_triangle_count, grid, rowmap, voxels, quadrics, resolution, scale, offset, options);
 
 #if TRACE
 	printf("remesher: %zu triangles (%zu capacity)\n", result, max_triangle_count);

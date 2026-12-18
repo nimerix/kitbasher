@@ -20,10 +20,12 @@ using the same single-precision coordinates as the general sampler. Centroid
 updates still visit every sample in the original order.
 
 The first sampling pass checks the 2,097,152 occupied voxel limit before
-allocating up to 120 MiB for the second pass. At resolution 256 the byte grid
+allocating up to 40 MiB for centroid and octant data. Only the optional
+quadric solver allocates its extra 80 MiB. At resolution 256 the byte grid
 takes 16 MiB, both sets of row masks take 4 MiB and the row map and queue
 take less than 1 MiB. Including the output arena, remeshing workspace is
-bounded to about 176 MiB, excluding input, preparation and the returned mesh.
+bounded to about 96 MiB by default or 176 MiB with the solver, excluding
+input, preparation and the returned mesh.
 
 Reduction reuses initial adjacency when every position has a unique index.
 Triangles with three manifold corners can emit one candidate per descending
