@@ -910,6 +910,7 @@ test('reduces and remeshes original geometry through the mesh worker', async ({ 
                 ).join(''),
               );
             }
+            if (!geometry.boundingBox) geometry.computeBoundingBox();
             if (
               !geometry.boundingBox ||
               !geometry.boundingSphere ||
@@ -918,7 +919,11 @@ test('reduces and remeshes original geometry through the mesh worker', async ({ 
             )
               throw Error('Incomplete mesh');
             const key = JSON.stringify([n, options]);
-            const value = [error, ...hashes].join(':');
+            const value = [
+              error,
+              ...hashes,
+              JSON.stringify([geometry.boundingBox, geometry.boundingSphere]),
+            ].join(':');
             if (digests[key] && digests[key] !== value) throw Error('Mesh result changed');
             digests[key] = value;
             geometry.dispose();
