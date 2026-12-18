@@ -244,6 +244,48 @@ describe('snapping a moving part', () => {
     expect(state().past).toHaveLength(1);
   });
 
+  it('explains a held group once per move, without checkpointing a motionless drag', () => {
+    state().patchParts(['parent'], { locked: false });
+    move([2.8, 0, 0]);
+    const forearm = { ...child(), id: 'forearm', position: [1, 0, 0] as Vec3 };
+    const elbow = {
+      ...joint(),
+      id: 'elbow',
+      childId: forearm.id,
+      parentId: child().id,
+      snap: undefined,
+    };
+    state().setScene({ ...scene(), parts: [...scene().parts, forearm], joints: [joint(), elbow] });
+    state().setTool('translate');
+    useEditor.setState({ selected: ['child', forearm.id], toast: null });
+    expect(transformSelection(state(), 'translate').blocked).toBeNull();
+    const before = state();
+    const group = (x: number) => [
+      ...patch([3 + x, 0, 0]),
+      { id: forearm.id, patch: { position: [1 + x, 0, 0] as Vec3 } },
+    ];
+    const gesture: SnapDrag = {};
+    const drag = (x: number) =>
+      state().transformMany(group(x), true, true, false, Infinity, undefined, false, gesture);
+    drag(0);
+    expect(state().toast).toBeNull();
+    drag(1);
+    const notice = state().toast;
+    expect(notice?.message).toMatch(/Arm.*Body.*release/i);
+    drag(2);
+    expect(state().toast).toBe(notice);
+    useEditor.setState({ toast: null }); // the message expires during a long drag
+    drag(3);
+    state().transformMany(group(3), true, true, true, Infinity, before.scene.parts, false, gesture);
+    expect(state().toast).toBeNull();
+    state().transformMany(group(4), false, true, false, Infinity, undefined, true, {});
+    expect(state().toast).toBeNull();
+    stepSelection(0, 1);
+    expect(state().toast?.message).toBe(notice?.message);
+    expect(scene()).toBe(before.scene);
+    expect(state().past).toBe(before.past);
+  });
+
   it.each([true, false])(
     'only suppresses the warning when an ordinary joint carries the snapped part (connected %s)',
     (keepConnected) => {

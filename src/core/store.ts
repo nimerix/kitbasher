@@ -5731,17 +5731,25 @@ export const useEditor = create<EditorState>((set, get) => ({
         return {};
       }
       const placed = finishSnapMove(state.scene, move, parts);
-      if (placed === state.scene) return {};
-      const firstMove = checkpoint || (preview && state.scene === state.freeTransform?.baseline);
-      const notice =
-        firstMove &&
-        moveConnected &&
-        ids.size > 1 &&
-        driven.some(({ patch }) => patch.position && !patch.quaternion && !patch.scale)
-          ? snapMoveNotice(state.scene, ids)
-          : null;
+      const sceneChanged = placed !== state.scene;
+      const firstMove = checkpoint && !snapDrag?.previous && !(settle && baseline);
+      const firstPreview = preview && sceneChanged && state.scene === state.freeTransform?.baseline;
+      let notice: string | null = null;
+      if (moveConnected && ids.size > 1 && (firstMove || firstPreview)) {
+        const requested = driven.find(({ id, patch }) => {
+          if (!patch.position || patch.quaternion || patch.scale) return false;
+          const part = state.scene.parts.find((p) => p.id === id)!;
+          return patch.position.some((value, i) => Math.abs(value - part.position[i]) > 1e-9);
+        });
+        if (requested) {
+          // A fully held group never checkpoints. Remember the first actual motion so
+          // subsequent drag events stay quiet even after the notification expires.
+          if (snapDrag) snapDrag.previous = requested.patch.position;
+          notice = snapMoveNotice(state.scene, ids);
+        }
+      }
       return {
-        ...(preview ? { scene: placed } : changed(state, placed, checkpoint)),
+        ...(!sceneChanged ? {} : preview ? { scene: placed } : changed(state, placed, checkpoint)),
         ...(notice && state.toast?.message !== notice
           ? { toast: { id: uid(), message: notice, kind: 'info' as const } }
           : {}),
