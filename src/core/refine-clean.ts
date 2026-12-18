@@ -1,4 +1,5 @@
 import { remapTriangles } from './refine-cut';
+import type { ReconstructionPreview } from './reconstruct/preview';
 import { reconstruct } from './reconstruct';
 import {
   type RefineMesh,
@@ -173,6 +174,7 @@ export function cleanSurface(
   input: CleanInput,
   report: (fraction: number) => void = () => {},
   signal?: AbortSignal,
+  preview?: ReconstructionPreview,
 ): CleanResult {
   const plan = cleanPlan(input, step);
   const check = () => {
@@ -207,6 +209,7 @@ export function cleanSurface(
       progress,
       check,
       {
+        preview,
         repairFolds: input.repairFolds,
         paint: blend ? free : undefined,
         wholePart: input.triangles === null,

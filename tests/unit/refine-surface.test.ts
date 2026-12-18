@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Matrix4, PlaneGeometry, Triangle, Vector3 } from 'three';
 import { detectDefaults, detectFeatures } from '../../src/core/refine-detect';
-import { pickSurfaceJob, releaseIdlePicker } from '../../src/core/refine-job';
+import { pickSurfaceJob, releaseIdleRefineWorker } from '../../src/core/refine-job';
 import { cloneRefineMesh, foldedTriangles } from '../../src/core/refine-mesh';
 import { applyRegion, solveRegion } from '../../src/core/refine-region';
 import {
@@ -306,7 +306,7 @@ describe('surface picking', () => {
       vi.advanceTimersByTime(15_000);
       expect(workers[1].terminate).toHaveBeenCalledOnce();
     } finally {
-      releaseIdlePicker();
+      releaseIdleRefineWorker();
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }

@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Matrix4 } from 'three';
+import type { ReconstructionPreview } from './reconstruct/preview';
 import { type CleanInput, type CleanResult, cleanSurface } from './refine-clean';
 import { type DetectOptions, type RefineProposal, detectFeatures } from './refine-detect';
 import { solveEdge } from './refine-edge';
@@ -219,6 +220,7 @@ export function runRefineRequest(
   request: RefineRequest,
   report: (fraction: number) => void,
   signal?: AbortSignal,
+  preview?: ReconstructionPreview,
 ): RefineModel | RefineProposal[] | CleanResult {
   if (request.type === 'build') return buildRefineModel(request.input);
   const model = unpackRefineModel(request.model);
@@ -236,6 +238,7 @@ export function runRefineRequest(
       request.input,
       report,
       signal,
+      preview,
     );
   const { mesh, topology, noise } = model;
   const found = detectFeatures(

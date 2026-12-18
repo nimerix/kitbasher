@@ -1,4 +1,5 @@
 import { idleWorker } from './idle-worker';
+import { keepRefineWorker } from './reconstruct/preview';
 import type { CleanInput, CleanResult } from './refine-clean';
 import type { DetectOptions, RefineProposal } from './refine-detect';
 import type { SurfaceRequest } from './refine-surface';
@@ -16,8 +17,8 @@ import {
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
 
-const { keep: keepPicker, take: takePicker, release: releaseIdlePicker } = idleWorker();
-export { releaseIdlePicker };
+const { keep: keepWorker, take: takeWorker, release: releaseIdleRefineWorker } = idleWorker();
+export { releaseIdleRefineWorker };
 
 /** Builds in a worker when available, in-thread otherwise. Transfers the input arrays. */
 export function buildRefineModelJob(
@@ -99,6 +100,8 @@ function run<T>(
       }
     });
 
+  const keep = keepRefineWorker(request);
+  if (!keep) releaseIdleRefineWorker();
   return new Promise<T>((resolve, reject) => {
     let worker: Worker | undefined;
     let settled = false;
@@ -109,7 +112,7 @@ function run<T>(
       try {
         if (error) throw error;
         const value = unpack(result);
-        if (worker && request.type === 'surface') keepPicker(worker);
+        if (worker && keep) keepWorker(worker);
         else worker?.terminate();
         resolve(value);
       } catch (failure) {
@@ -121,7 +124,7 @@ function run<T>(
     signal.addEventListener('abort', cancel, { once: true });
     try {
       worker =
-        (request.type === 'surface' ? takePicker() : undefined) ??
+        (keep ? takeWorker() : undefined) ??
         new Worker(new URL('./refine.worker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.type === 'progress') {
