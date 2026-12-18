@@ -1,7 +1,7 @@
 import type { BufferGeometry } from 'three';
 import { partMatrix, triangleCount, uid, vec } from './geometry';
 import { projectSnap } from './snapping';
-import { facesUnderBrush, maxPaintTriangles } from './surfaces';
+import { facesUnderBrush, maxPaintTriangles, paintFaces } from './surfaces';
 import type { Part, SceneDocument, SnapGuide, SurfacePoint } from './types';
 
 /** Removing a guide also releases its connections. Erasing part of a mask only releases points
@@ -67,18 +67,14 @@ export function paintSnapMask(
   const area = part.snaps?.find((g) => g.kind === 'area');
   const previous = area?.faces ?? [];
   const touched = facesUnderBrush(part, hit, radius, face);
-  const faces = new Set(previous);
-  for (const id of touched) {
-    if (erase) faces.delete(id);
-    else faces.add(id);
-  }
-  if (faces.size === previous.length) return null;
+  const faces = paintFaces(previous, touched, erase);
+  if (faces.length === previous.length) return null;
   const mask: SnapGuide = {
     id: area?.id ?? uid(),
     kind: 'area',
-    faces: [...faces].sort((a, b) => a - b),
+    faces,
   };
   const snaps = (part.snaps ?? []).filter((g) => g !== area);
-  if (faces.size) snaps.push(mask);
-  return { snaps, activeSnap: faces.size ? mask.id : null };
+  if (faces.length) snaps.push(mask);
+  return { snaps, activeSnap: faces.length ? mask.id : null };
 }

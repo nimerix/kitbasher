@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BoxGeometry,
   BufferAttribute,
@@ -10,9 +10,11 @@ import {
   Vector3,
 } from 'three';
 import {
+  connectedFaces,
   facesUnderBrush,
   faceAdjacency,
   contiguousRemainder,
+  paintFaces,
   readFace,
 } from '../../src/core/surfaces';
 import { fitPatchPlane, worldPlane } from '../../src/core/planes';
@@ -146,6 +148,54 @@ describe('AC-2: continuous gizmo precision', () => {
 });
 
 describe('AC-3/4: connected plane paint', () => {
+  it('indexes only the requested triangles and never crosses an earlier stroke', () => {
+    const geometry = strip();
+    geometry.computeBoundingBox();
+    const read = vi.spyOn(geometry.getAttribute('position'), 'getX');
+    const first = new Set([1, 0]);
+    expect(connectedFaces(geometry, first, 1)).toEqual([0, 1]);
+    expect([...first]).toEqual([1, 0]);
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(connectedFaces(geometry, first, 0)).toEqual([0, 1]);
+    expect(read).toHaveBeenCalledTimes(6);
+    expect(connectedFaces(geometry, new Set([0, 1, 2, 3, 4, 5]), 0)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(connectedFaces(geometry, new Set([0, 1, 4, 5]), 1)).toEqual([0, 1]);
+    expect(contiguousRemainder(geometry, [4, 5, 0, 1])).toEqual([4, 5]);
+  });
+  it('grows a restored patch across an edge but not a single vertex', () => {
+    const source = part('restored', strip());
+    const hit = { partId: source.id, point: [0.75, 0.25, 0] as Vec3, normal: [0, 0, 1] as Vec3 };
+    const apply = (face: number) =>
+      facesUnderBrush(source, hit, 0.05, 0, {
+        patch: { partId: source.id, faces: [face] },
+      });
+    expect(apply(3)).toEqual([0]);
+    expect(apply(2)).toEqual([]);
+    expect(apply(0)).toEqual([0]);
+  });
+  it('uses the entire scan tolerance and keeps every incident face on a non-manifold edge', () => {
+    const geometry = new BufferGeometry().setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float32Array([
+          0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.0001, 0, 1, 0.0001, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+          1, 100000, 0, 0, 100000, 1, 0, 100000, 0, 1,
+        ]),
+        3,
+      ),
+    );
+    expect(connectedFaces(geometry, new Set([1, 0, 2]), 1)).toEqual([0, 1, 2]);
+    expect(connectedFaces(geometry, new Set([2, 1]), 1)).toEqual([1, 2]);
+  });
+  it('combines sorted dabs with ordered or imported masks without modifying history', () => {
+    const previous = [6, 0, 1, 5];
+    expect(paintFaces(previous, [1, 2, 5, 9], false)).toEqual([0, 1, 2, 5, 6, 9]);
+    expect(paintFaces(previous, [1, 2, 5, 9], true)).toEqual([0, 6]);
+    expect(previous).toEqual([6, 0, 1, 5]);
+    const ordered = [0, 1, 5, 6];
+    expect(paintFaces(ordered, [1, 5], false)).toBe(ordered);
+    expect(paintFaces(ordered, [3, 4], true)).toBe(ordered);
+  });
   it('welds duplicate nonindexed edges, caches adjacency, and excludes disconnected coplanar surfaces', () => {
     const source = part('source', strip(false, true));
     const hit = { partId: source.id, point: [0.5, 0.5, 0] as Vec3, normal: [0, 0, 1] as Vec3 };

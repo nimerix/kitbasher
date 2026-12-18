@@ -61,6 +61,7 @@ import {
 import {
   completedSurfacePairs,
   contiguousRemainder,
+  paintFaces,
   facesUnderBrush,
   maxPaintTriangles,
 } from './surfaces';
@@ -2976,16 +2977,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     if (!faces.length) return false;
     const previous = previousPatch?.faces ?? [];
-    const touched = new Set(faces),
-      result = erasing
-        ? contiguousRemainder(
-            part.geometry,
-            previous.filter((face) => !touched.has(face)),
-            previousPatch?.seed?.face,
-          )
-        : [...new Set([...previous, ...faces])].sort((a, b) => a - b);
+    const painted = paintFaces(previous, faces, erasing);
+    const result = erasing
+      ? contiguousRemainder(part.geometry, painted, previousPatch?.seed?.face)
+      : painted;
     const same =
-      previous.length === result.length && previous.every((face, i) => face === result[i]);
+      result === previous ||
+      (previous.length === result.length && previous.every((face, i) => face === result[i]));
     set({
       ...(begin
         ? { painting: true, paintHistory: [...state.paintHistory.slice(-29), op.surfacePairs] }
@@ -3121,16 +3119,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     if (!faces.length) return false;
     const previous = warp.faces;
-    const touched = new Set(faces),
-      result = erasing
-        ? contiguousRemainder(
-            part.geometry,
-            previous.filter((face) => !touched.has(face)),
-            warp.seed?.face,
-          )
-        : [...new Set([...previous, ...faces])].sort((a, b) => a - b);
+    const painted = paintFaces(previous, faces, erasing);
+    const result = erasing ? contiguousRemainder(part.geometry, painted, warp.seed?.face) : painted;
     const same =
-      previous.length === result.length && previous.every((face, i) => face === result[i]);
+      result === previous ||
+      (previous.length === result.length && previous.every((face, i) => face === result[i]));
     set({
       ...(begin
         ? {
