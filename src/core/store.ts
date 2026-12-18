@@ -40,7 +40,7 @@ import {
   transformAssembly,
   validateJoint,
 } from './constraints';
-import { solveAlignment } from './alignment';
+import { editorAlignment } from './alignment';
 import { paintSnapMask, replaceEditedPart, replaceGuides } from './snap-guides';
 import { alignmentPartDisplay, partDisplay } from './alignment-visibility';
 import { fitAnchors } from './anchor-fit';
@@ -5321,7 +5321,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       return;
     }
     try {
-      const { parts, rms, constrained, anchored, addedConstraints, clip } = solveAlignment(
+      const { parts, rms, constrained, anchored, addedConstraints, clip } = editorAlignment(
         state.scene,
         op,
         state.view.clip,

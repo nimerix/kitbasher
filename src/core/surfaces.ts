@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Matrix3, Sphere, Triangle, Vector3 } from 'three';
+import { packedVectors, setMeshBounds } from './mesh-arrays';
 import { partMatrix, triangleCount, vec, worldNormal, worldPoint } from './geometry';
 import type { BrushPlaneSettings, Part, SurfacePair, SurfacePatch, SurfacePoint } from './types';
 
@@ -303,15 +304,31 @@ export function paintFaces(previous: number[], touched: number[], erase: boolean
 }
 
 export function patchGeometry(geometry: BufferGeometry, faces: number[]) {
-  const positions = new Float32Array(faces.length * 9),
-    triangle = new Triangle();
-  faces.forEach((face, i) => {
-    readFace(geometry, face, triangle);
-    triangle.a.toArray(positions, i * 9);
-    triangle.b.toArray(positions, i * 9 + 3);
-    triangle.c.toArray(positions, i * 9 + 6);
-  });
-  return new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
+  const positions = new Float32Array(faces.length * 9);
+  const packed = packedVectors(geometry, 'position');
+  if (packed) {
+    const index = geometry.index?.array;
+    let target = 0;
+    for (const face of faces) {
+      for (let i = face * 3; i < face * 3 + 3; i++) {
+        const start = (index ? index[i] : i) * 3;
+        positions[target++] = packed[start];
+        positions[target++] = packed[start + 1];
+        positions[target++] = packed[start + 2];
+      }
+    }
+  } else {
+    const triangle = new Triangle();
+    faces.forEach((face, i) => {
+      readFace(geometry, face, triangle);
+      triangle.a.toArray(positions, i * 9);
+      triangle.b.toArray(positions, i * 9 + 3);
+      triangle.c.toArray(positions, i * 9 + 6);
+    });
+  }
+  const patch = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
+  setMeshBounds(patch, positions);
+  return patch;
 }
 
 export function patchCenter(part: Part, patch: SurfacePatch) {

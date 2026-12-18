@@ -33,7 +33,7 @@ import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
 import { isJointConnected, translationIsPinned } from '../core/constraints';
-import { solveAlignment } from '../core/alignment';
+import { editorAlignment } from '../core/alignment';
 import { clipNote } from '../core/clipping';
 import {
   degrees,
@@ -535,7 +535,7 @@ function AssemblyInspector() {
   const preview = useMemo(() => {
     if (isJoint || !enoughPairs || op.pending || painting) return null;
     try {
-      return { result: solveAlignment(scene, op, clip), error: null };
+      return { result: editorAlignment(scene, op, clip), error: null };
     } catch (error) {
       return { result: null, error: (error as Error).message };
     }

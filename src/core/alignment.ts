@@ -5,6 +5,7 @@ import {
   worldNormal,
   worldPoint,
 } from './geometry';
+import { geometryKey } from './geometry-transfer';
 import { isJointConnected, transformAssembly } from './constraints';
 import { surfaceAlignment, surfaceResidual } from './surface-fit';
 import { resolvePart } from './references';
@@ -132,4 +133,47 @@ export function solveAlignment(
     anchored: scene.joints.some((joint) => joint.childId === source.id && isJointConnected(joint)),
     clip: report,
   };
+}
+
+// The inspector, flush overlay and Apply share one immutable editor operation.
+// Keep this separate from solveAlignment: standalone callers can mutate their inputs.
+const previews = new WeakMap<
+  AssemblyOperation,
+  {
+    scene: SceneDocument;
+    clip: ClipSettings;
+    meshes: { revision: string; tree: Part['geometry']['boundsTree'] }[];
+    result: ReturnType<typeof solveAlignment>;
+  }
+>();
+
+export function editorAlignment(
+  scene: SceneDocument,
+  operation: AssemblyOperation,
+  clip: ClipSettings,
+) {
+  if (operation.mode !== 'surface') return solveAlignment(scene, operation, clip);
+  const preview = previews.get(operation);
+  if (
+    preview &&
+    preview.scene.parts === scene.parts &&
+    preview.scene.joints === scene.joints &&
+    preview.scene.constraints === scene.constraints &&
+    preview.clip === clip &&
+    scene.parts.every(
+      ({ geometry }, i) =>
+        preview.meshes[i].revision === geometryKey(geometry) &&
+        (!clip.enabled || preview.meshes[i].tree === geometry.boundsTree),
+    )
+  )
+    return preview.result;
+
+  const result = solveAlignment(scene, operation, clip);
+  // Dense indexes can finish in the background without changing scene identity.
+  const meshes = scene.parts.map(({ geometry }) => ({
+    revision: geometryKey(geometry),
+    tree: geometry.boundsTree,
+  }));
+  previews.set(operation, { scene, clip, meshes, result });
+  return result;
 }

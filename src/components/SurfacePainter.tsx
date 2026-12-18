@@ -11,7 +11,7 @@ import {
 import { useAssembly } from '../hooks/useAssembly';
 import { contactColors, patchGeometry } from '../core/surfaces';
 import { worldNormal, worldPoint } from '../core/geometry';
-import { solveAlignment } from '../core/alignment';
+import { editorAlignment } from '../core/alignment';
 import { partDisplay } from '../core/alignment-visibility';
 import type { Part, SurfacePatch, SurfacePoint } from '../core/types';
 import { pointAccent } from './WarpStroke';
@@ -105,15 +105,14 @@ function FlushPreview() {
   const parts = useMemo(() => {
     if (painting || operation.surfaceMethod !== 'flush') return [];
     try {
-      return solveAlignment(scene, operation, clip).parts.filter((part) => {
-        const original = scene.parts.find((entry) => entry.id === part.id)!;
+      const originalParts = new Map(scene.parts.map((part) => [part.id, part]));
+      return editorAlignment(scene, operation, clip).parts.filter((part) => {
+        const original = originalParts.get(part.id)!;
         return (
           part.visible &&
           partDisplay({ tool, operation, isolated, nearbyParts }, part.id) === 'solid' &&
-          [...part.position, ...part.quaternion].some(
-            (value, index) =>
-              Math.abs(value - [...original.position, ...original.quaternion][index]) > 1e-6,
-          )
+          (part.position.some((value, i) => Math.abs(value - original.position[i]) > 1e-6) ||
+            part.quaternion.some((value, i) => Math.abs(value - original.quaternion[i]) > 1e-6))
         );
       });
     } catch {
