@@ -534,6 +534,8 @@ describe('snapping a moving part', () => {
     ['continue briskly', -0.822, [-0.294, 0.46, 0], 'parent'],
     ['cross beyond range', -0.65, [-0.294, 0.46, 0], 'parent'],
     ['overshoot slightly off axis', -0.65, [-0.296, 0.482, 0], 'parent'],
+    ['long shallow overshoot', -0.65, [4.03, 1.47, 0], 'parent'],
+    ['steer away after the first leg', -0.65, [4.03, 3.6, 0], undefined],
     ['cross both guides', -0.65, [0.058, 0.46, 0], 'parent'],
     ['continue forward', -0.65, [-0.55, 0.46, 0], 'parent'],
     ['continue in small steps', -1.262, [-1.174, 0.46, 0], 'parent'],
@@ -585,6 +587,22 @@ describe('snapping a moving part', () => {
     state().setView({ snapToSurface: false });
     state().select('child');
   }
+
+  it.each([
+    ['extend diagonally', -0.65, [2.18, 0.46, 2.83], [0.765, 0.44, 1.415], 'parent'],
+    ['turn after a short approach', -1.328, [-1.262, 0.46, 3.95], [-0.645, 0.44, 2], 'third'],
+  ] as const)('chooses between a pending face and a socket (%s)', (_, x, next, socket, owner) => {
+    pinAndSocket([...socket], true);
+    const before = scene();
+    expect(state().beginFreeTransform('translate')).toBe(true);
+    interruptPreview([x, 0.46, 0]);
+    expect(joint()).toBeUndefined();
+    interruptPreview([...next]);
+    state().finishFreeTransform(true);
+    expect(joint()?.parentId).toBe(owner);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+    expect(state().past).toEqual([before]);
+  });
 
   const approach: Vec3 = [-0.65, 0.46, 0];
   const turn: Vec3 = [-1.35, 4.46, 0];

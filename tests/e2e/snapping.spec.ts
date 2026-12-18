@@ -29,6 +29,10 @@ async function open(page: Page, marked = true) {
     source: 'test',
     snaps: marked ? [{ kind: 'point', id: i ? 'socket' : 'tip', point: [i ? -10 : 10, 0, 0] }] : [],
   }));
+  await openParts(page, parts);
+}
+
+async function openParts(page: Page, parts: object[]) {
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
@@ -405,6 +409,61 @@ test('No clip seats a reachable point on release, and a saved snap remains a piv
   expect(restored.joints).toEqual(snapped.joints);
   expect(restored.gap).toBeLessThan(1e-6);
   expect(restored.body).toEqual(snapped.body);
+});
+
+test('a long shallow drag keeps the first painted face with No clip on', async ({ page }) => {
+  await page.addInitScript(() => localStorage.removeItem('kitbasher.avoid-clipping'));
+  const cube = {
+    geometry: serializeGeometry(new BoxGeometry(2, 2, 2)),
+    color: '#82b3ac',
+    quaternion: [0, 0, 0, 1],
+    visible: true,
+    locked: true,
+    source: 'test',
+  };
+  await openParts(page, [
+    {
+      ...cube,
+      id: 'arm',
+      name: 'Arm',
+      locked: false,
+      scale: [0.01, 0.01, 0.01],
+      position: [-1.35, 0.46, 0],
+      snaps: [{ id: 'tip', kind: 'point', point: [0, -1, 0] }],
+    },
+    {
+      ...cube,
+      id: 'body',
+      name: 'Body',
+      scale: [1, 1, 1],
+      position: [0, -1.28, 0],
+      snaps: [{ id: 'top', kind: 'area', faces: [4, 5] }],
+    },
+    {
+      ...cube,
+      id: 'plate',
+      name: 'Plate',
+      scale: [1, 0.01, 1],
+      position: [0.2, -0.21, 0],
+      snaps: [{ id: 'raised', kind: 'area', faces: [4, 5] }],
+    },
+  ]);
+  await expect(page.locator('.clip-toggle')).toHaveAttribute('aria-pressed', 'true');
+  const {
+    center: { x, y },
+    px,
+  } = await snapshot(page);
+  await page.mouse.move(x, y);
+  await page.keyboard.press('Shift+g');
+  await expect(page.locator('.free-transform-prompt')).toBeVisible();
+  // Pass the left edge of Body first, then drift upward beyond the 1 mm range.
+  await page.mouse.move(x + 0.7 * px, y);
+  await page.mouse.move(x + 5.38 * px, y - 1.03 * px);
+  await page.keyboard.press('Enter');
+  const seated = await snapshot(page);
+  expect(seated.joints[0]).toMatchObject({ childId: 'arm', parentId: 'body' });
+  expect(seated.gap).toBeLessThan(1e-6);
+  expect(seated.past).toBe(1);
 });
 
 test('changing the free move axis projects the entire stroke from the selection', async ({

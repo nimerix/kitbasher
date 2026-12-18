@@ -126,16 +126,21 @@ function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 
 function continuesApproach(approach: Approach, position: Vec3, offset: Vector3, range: number) {
   const stroke = new Line3(vec(approach.from), vec(position));
   const initial = vec(approach.to).sub(stroke.start);
-  const progress = stroke.delta(new Vector3()).dot(initial);
-  if (progress <= 0) return false;
+  const travel = stroke.delta(new Vector3());
+  const forward = travel.dot(initial);
+  if (forward <= 0) return false;
   if (offset.lengthSq() <= range ** 2) return true;
-  // Fast input may pass the contact by more than the capture range. It still
-  // counts if the stroke passes within reach, even after easing back.
-  // A sideways turn can have a small forward component. Once outside the
-  // same capture radius of the old direction it starts a new segment.
-  const projected = initial.multiplyScalar(progress / initial.lengthSq()).add(stroke.start);
-  if (projected.distanceToSquared(stroke.end) > range ** 2) return false;
+
+  // Compare sideways drift through the original approach and the contact
+  // it reached. A short first sample can end before the contact itself.
   const seat = stroke.end.clone().add(offset);
+  const contact = seat.clone().sub(stroke.start).dot(initial);
+  const shared = Math.min(forward, Math.max(initial.lengthSq(), contact));
+  travel.multiplyScalar(shared / forward);
+  initial.multiplyScalar(shared / initial.lengthSq());
+  if (initial.distanceToSquared(travel) > range ** 2) return false;
+
+  // Only the previously reached contact may survive a forward overshoot.
   const t = stroke.closestPointToPointParameter(seat, true);
   return t > 0 && stroke.at(t, new Vector3()).distanceToSquared(seat) <= range ** 2;
 }
