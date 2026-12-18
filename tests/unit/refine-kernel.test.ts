@@ -231,6 +231,21 @@ describe('Reconstruction normal relaxation', () => {
 });
 
 describe('Reconstruction neighbourhoods', () => {
+  it('keeps a long row in order, even when repeated entries require the compact search', () => {
+    const { mesh, topology } = modelOf(new SphereGeometry(1, 96, 48));
+    const fan = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
+    for (const row of [fan, [1, 2, 1, ...fan.slice(2)]]) {
+      const neighbourStart = new Uint32Array(mesh.weldedCount + 1).fill(row.length + 1);
+      neighbourStart[0] = 0;
+      neighbourStart[1] = row.length;
+      const neighbours = new Uint32Array(10 * mesh.weldedCount);
+      neighbours.set([...row, 12]);
+      const get = kernels.connectedKernel(mesh, { ...topology, neighbourStart, neighbours }, 2048)!;
+      expect(Array.from(get(0, 3))).toEqual([0, ...fan, 12]);
+      expect(Array.from(get(1, 3))).toEqual([1, 12]);
+    }
+  });
+
   it('switches only after repeated overlap and preserves order at the radius and queue limits', () => {
     const { mesh, topology, step } = modelOf(new SphereGeometry(1, 4096, 2));
     const scan = scanOf(mesh, topology, step, () => {});

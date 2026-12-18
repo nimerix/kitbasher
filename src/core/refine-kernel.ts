@@ -18,19 +18,87 @@ function copyArrays(buffer: ArrayBuffer, offset: number, arrays: ArrayBufferView
   return addresses;
 }
 
-// On triangulated grids most rows have six neighbours and repeat the
-// same visit pattern. Avoid writing already visited vertices there. Scans
-// with irregular valence benefit from processing two candidates at a time.
-function regularRows(start: Uint32Array) {
-  const count = start.length - 1;
-  let six = 0;
-  for (let i = 0; i < count; i++) if (start[i + 1] - start[i] === 6) six++;
-  return Number(six >= count * 0.9);
+/** Eight contiguous neighbours per vertex and an overflow region for larger fans. */
+function paddedSize(start: Uint32Array) {
+  let size = 0;
+  for (let v = 0; v < start.length - 1; v++) size += Math.max(8, start[v + 1] - start[v]);
+  return size;
 }
 
-// The connected traversals reserve one extra queue entry for a duplicate candidate
-// at the very end of a walk that reaches every vertex.
-const traversalBytes = (count: number) => count * 8 + 4;
+// Diffusion pads with a zero sentinel and reads the tail sequentially.
+// Searches jump between rows, so index their tails and pad with the
+// current vertex, which the search has already marked as visited.
+function padNeighbours(
+  start: Uint32Array,
+  neighbours: Uint32Array,
+  ids: Uint32Array,
+  tail?: Uint32Array,
+) {
+  const count = start.length - 1;
+  let extra = 8 * count;
+  for (let v = 0; v < count; v++) {
+    let j = start[v];
+    const end = start[v + 1],
+      pad = tail ? v : count;
+    if (tail) tail[v] = extra;
+    for (let k = 0; k < 8; k++) {
+      // The search checks several stamps before writing any of them.
+      // Use the ordinary rows if those candidates are not distinct.
+      if (tail && k && j < end && neighbours[j] <= neighbours[j - 1]) return false;
+      ids[8 * v + k] = j < end ? neighbours[j++] : pad;
+    }
+    while (j < end) ids[extra++] = neighbours[j++];
+  }
+  if (tail) tail[count] = extra;
+  return true;
+}
+
+function traversal(
+  start: Uint32Array,
+  neighbours: Uint32Array,
+  fields: number,
+  reuse?: ReturnType<typeof filterKernel>,
+) {
+  const count = start.length - 1;
+  if (start[0] !== 0 || start[count] > neighbours.length) return null;
+  if (start[count] < neighbours.length) neighbours = neighbours.subarray(0, start[count]);
+  let six = 0;
+  for (let i = 0; i < count; i++) if (start[i + 1] - start[i] === 6) six++;
+  // Regular grids repeat the same visit pattern and do better skipping
+  // duplicate writes. Irregular rows can visit four candidates at a time.
+  const regular = six >= count * 0.9;
+  // Include an extra queue entry for a duplicate after the last vertex.
+  const fixed = fields + start.byteLength + count * 8 + 4;
+  // Sharpen can borrow the weights and normals between filtering
+  // passes, but the pair table starting at reuse.start must survive.
+  const available = reuse ? reuse.start.byteOffset - page : 0;
+  const allocate = (bytes: number) =>
+    reuse && bytes <= available ? reuse.scratch : createKernel(bytes);
+  const size = regular ? 0 : paddedSize(start);
+  const packedBytes = fixed + size * 4;
+  const compactBytes = fixed + neighbours.byteLength;
+  const fitsCompactOnly = compactBytes <= available && packedBytes > available;
+  const padded = regular || fitsCompactOnly ? null : allocate(packedBytes);
+  const kernel = padded ?? allocate(compactBytes);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  const rows = page + fields,
+    links = rows + start.byteLength;
+  const offsets = new Uint32Array(buffer, rows, count + 1);
+  const ids = new Uint32Array(buffer, links, padded ? size : neighbours.length);
+  // See expand in native/refine.c. Keep compact rows when padding
+  // alone would put the job over the memory limit.
+  let layout = regular ? 1 : 0;
+  if (padded && padNeighbours(start, neighbours, ids, offsets)) layout = 2;
+  else {
+    offsets.set(start);
+    ids.set(neighbours);
+  }
+  const queue = links + ids.byteLength;
+  const stamps = queue + (count + 1) * 4;
+  if (reuse) new Uint32Array(buffer, stamps, count).fill(0);
+  return { kernel, rows, links, queue, stamps, layout };
+}
 
 /** The normal and position snapshots stay fixed until every sharpen displacement is known. */
 export function sharpenKernel(
@@ -46,20 +114,13 @@ export function sharpenKernel(
 ) {
   const count = start.length - 1;
   if (count < 4096) return null;
-  const arrays = [position, normal, start, neighbours];
-  const bytes = arrays.reduce((size, a) => size + a.byteLength, traversalBytes(count));
-  // Between smoothing passes the weights and face geometry are disposable.
-  // Keep the adjacency starting at reuse.start intact.
-  const shared = reuse && bytes + page <= reuse.start.byteOffset ? reuse.scratch : null;
-  const kernel = shared ?? createKernel(bytes);
-  if (!kernel) return null;
-  const [p, n, offsets, links, queue] = copyArrays(kernel.buffer, page, arrays);
-  const stamps = queue + (count + 1) * 4;
-  if (shared) new Uint32Array(kernel.buffer, stamps, count).fill(0);
-  const regular = regularRows(start);
+  const graph = traversal(start, neighbours, position.byteLength + normal.byteLength, reuse);
+  if (!graph) return null;
+  const { kernel, rows: offsets, links, queue, stamps, layout } = graph;
+  const [p, n] = copyArrays(kernel.buffer, page, [position, normal]);
   const sharpen = kernel.exports.sharpen as (...params: number[]) => number;
   return (v: number) =>
-    sharpen(v, radius2, rings, strength, limit, p, n, offsets, links, queue, stamps, regular);
+    sharpen(v, radius2, rings, strength, limit, p, n, offsets, links, queue, stamps, layout);
 }
 
 /** Use the compiled inner loop only for meshes large enough to amortize copying. */
@@ -73,31 +134,16 @@ export function curvatureKernel(
   const { neighbourStart, neighbours } = topology;
   const position = mesh.position.subarray(0, count * 3);
   const n = normals.normals;
-  const bytes =
-    56 +
-    position.byteLength +
-    n.byteLength +
-    neighbourStart.byteLength +
-    neighbours.byteLength +
-    traversalBytes(count);
-  const kernel = createKernel(bytes);
-  if (!kernel) return null;
+  const graph = traversal(neighbourStart, neighbours, 56 + position.byteLength + n.byteLength);
+  if (!graph) return null;
+  const { kernel, rows: starts, links, queue, stamps, layout } = graph;
   const { buffer } = kernel;
-  const regular = regularRows(neighbourStart);
   const ring = kernel.exports.ring as (...params: number[]) => void;
   const out = new Float64Array(buffer, page, 7);
   for (let i = 0; i < count; i++) if (neighbourStart[i] !== neighbourStart[i + 1]) normals.of(i);
-  const [points, directions, starts, links, offset] = copyArrays(buffer, page + out.byteLength, [
-    position,
-    n,
-    neighbourStart,
-    neighbours,
-  ]);
-  // Each vertex can be enqueued at most once per ring. The stamp array
-  // starts at zero. Give repeated visits to the same vertex independent marks.
+  const [points, directions] = copyArrays(buffer, page + out.byteLength, [position, n]);
+  // Repeated visits to the same vertex still need independent marks.
   let mark = 0;
-  const queue = offset,
-    stamps = queue + (count + 1) * 4;
   return (
     v: number,
     limit: number,
@@ -125,7 +171,7 @@ export function curvatureKernel(
       queue,
       stamps,
       out.byteOffset,
-      regular,
+      layout,
     );
     return out;
   };
@@ -348,18 +394,17 @@ export function connectedKernel(mesh: RefineMesh, topology: RefineTopology, limi
     for (let v = 0; v < count; v++)
       if (neighbourStart[v + 1] - neighbourStart[v] > 4 * limit) return null;
   }
-  const inputs = [mesh.position.subarray(0, 3 * count), neighbourStart, neighbours];
-  const kernel = createKernel(inputs.reduce((n, a) => n + a.byteLength, traversalBytes(count)));
-  if (!kernel) return null;
+  const position = mesh.position.subarray(0, 3 * count);
+  const graph = traversal(neighbourStart, neighbours, position.byteLength);
+  if (!graph) return null;
+  const { kernel, rows: start, links: nb, queue, stamps, layout } = graph;
   const { buffer, exports } = kernel;
-  const [p, start, nb, queue] = copyArrays(buffer, page, inputs);
-  const stamps = queue + (count + 1) * 4;
+  const [p] = copyArrays(buffer, page, [position]);
   const ids = new Uint32Array(buffer, queue, Math.min(count, limit));
-  const regular = regularRows(neighbourStart);
   const ball = exports.ball as (...args: number[]) => number;
   let mark = 0;
   return (v: number, radius: number) => {
-    const end = ball(v, ++mark, radius * radius, ids.length, p, start, nb, queue, stamps, regular);
+    const end = ball(v, ++mark, radius * radius, ids.length, p, start, nb, queue, stamps, layout);
     return ids.subarray(0, end);
   };
 }
@@ -378,9 +423,7 @@ function diffusionGraph(
   if (count < 4096) return null;
   // Pad the common rows so the WebAssembly loop can always read eight
   // values. Keep every remaining neighbour in original order after them.
-  let size = 8 * count;
-  for (let v = 0; v < count; v++)
-    size += Math.max(0, neighbourStart[v + 1] - neighbourStart[v] - 8);
+  const size = paddedSize(neighbourStart);
   const required = neighbourStart.byteLength + size * 4 + bytes + 15;
   // Depth can overwrite old filter weights and normals. Leave the pair
   // table from reuse.start onwards intact for Polish.
@@ -390,13 +433,7 @@ function diffusionGraph(
   const { buffer } = kernel;
   const [start, nb] = copyArrays(buffer, page, [neighbourStart]);
   const ids = new Uint32Array(buffer, nb, size);
-  let extra = 8 * count;
-  for (let v = 0; v < count; v++) {
-    let j = neighbourStart[v];
-    const end = neighbourStart[v + 1];
-    for (let k = 0; k < 8; k++) ids[8 * v + k] = j < end ? neighbours[j++] : count;
-    while (j < end) ids[extra++] = neighbours[j++];
-  }
+  padNeighbours(neighbourStart, neighbours, ids);
   return { kernel, start, nb, offset: (nb + size * 4 + 15) & ~15 };
 }
 

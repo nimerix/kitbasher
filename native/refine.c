@@ -6,19 +6,60 @@ typedef unsigned int u32;
 // already visited vertices. Overwrite the same slot for those duplicates,
 // including the spare slot after a completely filled queue. Each caller
 // compacts the accepted candidates in place before expanding again.
-static inline u32 expand(u32 head, u32 end, u32 mark,
-                         const u32 *restrict start, const u32 *restrict neighbours,
-                         u32 *restrict queue, u32 *restrict stamp, u32 regular) {
+// Layout 0 uses compact rows, 1 skips writes on regular grids, and 2
+// checks packed rows. Inline the choice in the three repeated searches.
+static inline __attribute__((always_inline))
+u32 expand(u32 head, u32 end, u32 mark,
+           const u32 *restrict start, const u32 *restrict neighbours,
+           u32 *restrict queue, u32 *restrict stamp, u32 layout) {
     u32 candidates = end;
-    if (regular) {
+    if (layout == 1) {
         while (head < end) {
             const u32 u = queue[head++];
-            for (u32 t = start[u]; t < start[u+1]; t++) {
-                const u32 v = neighbours[t];
-                if (stamp[v] != mark) {
-                    queue[candidates++] = v;
-                    stamp[v] = mark;
+            // On a regular grid almost all rows have exactly six entries.
+            const u32 base = start[u], to = start[u + 1];
+            if (to == base + 6) {
+#pragma clang loop unroll(full)
+                for (u32 k = 0; k < 6; k++) {
+                    const u32 v = neighbours[base + k];
+                    if (stamp[v] != mark) {
+                        queue[candidates++] = v;
+                        stamp[v] = mark;
+                    }
                 }
+            } else
+                for (u32 t = base; t < to; t++) {
+                    const u32 v = neighbours[t];
+                    if (stamp[v] != mark) {
+                        queue[candidates++] = v;
+                        stamp[v] = mark;
+                    }
+                }
+        }
+        return candidates;
+    }
+    // First eight in two groups of four. A row has distinct neighbours
+    // and any padding points back to u, which is already marked.
+    if (layout == 2) {
+        while (head < end) {
+            const u32 u = queue[head++];
+            for (u32 j = 0; j < 8; j += 4) {
+                const u32 *row = neighbours + u * 8 + j;
+                const u32 a = row[0], b = row[1], c = row[2], d = row[3];
+                const u32 freshA = stamp[a] != mark, freshB = stamp[b] != mark;
+                const u32 freshC = stamp[c] != mark, freshD = stamp[d] != mark;
+                stamp[a] = stamp[b] = stamp[c] = stamp[d] = mark;
+                queue[candidates] = a;
+                queue[candidates + freshA] = b;
+                queue[candidates + freshA + freshB] = c;
+                queue[candidates + freshA + freshB + freshC] = d;
+                candidates += freshA + freshB + freshC + freshD;
+            }
+            for (u32 j = start[u]; j < start[u + 1]; j++) {
+                const u32 v = neighbours[j];
+                queue[candidates] = v;
+                candidates += stamp[v] != mark;
+                stamp[v] = mark;
             }
         }
         return candidates;
@@ -54,7 +95,7 @@ void ring(u32 v, u32 mark, double limit,
           double ex, double ey, double ez, double fx, double fy, double fz,
           const double *position, const float *normal,
           const u32 *start, const u32 *neighbours,
-          u32 *queue, u32 *stamp, double *out, u32 regular) {
+          u32 *queue, u32 *stamp, double *out, u32 layout) {
     const double px = position[3*v], py = position[3*v+1], pz = position[3*v+2];
     const double nx = normal[3*v], ny = normal[3*v+1], nz = normal[3*v+2];
     typedef double pair __attribute__((ext_vector_type(2)));
@@ -66,7 +107,7 @@ void ring(u32 v, u32 mark, double limit,
     stamp[v] = mark;
     for (u32 head = 0; head < tail;) {
         const u32 end = tail;
-        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, regular);
+        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, layout);
         head = end;
         for (u32 q = end; q < candidates; q++) {
             const u32 w = queue[q];
@@ -141,7 +182,7 @@ static inline double clamp01(double a) {
 
 double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
                const double *restrict p, const double *restrict normal, const u32 *restrict start,
-               const u32 *restrict neighbours, u32 *restrict queue, u32 *restrict stamp, u32 regular) {
+               const u32 *restrict neighbours, u32 *restrict queue, u32 *restrict stamp, u32 layout) {
     const u32 k = 3 * i, mark = i + 1;
     const double x = p[k], y = p[k + 1], z = p[k + 2];
     const double nx = normal[k], ny = normal[k + 1], nz = normal[k + 2];
@@ -152,7 +193,7 @@ double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
     u32 head = 0, tail = 1;
     for (u32 r = 0; r < rings && head < tail; r++) {
         const u32 end = tail;
-        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, regular);
+        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, layout);
         head = end;
         for (u32 q = end; q < candidates; q++) {
             const u32 v = queue[q], j = 3 * v;
@@ -401,14 +442,14 @@ void relax(u32 count, u32 corners, double sign, double *restrict p, const u32 *r
 // marked too, so each row is read at most once and thin sheets stay separate.
 u32 ball(u32 v, u32 mark, double r2, u32 limit,
          const double *p, const u32 *start, const u32 *neighbours,
-         u32 *queue, u32 *stamp, u32 regular) {
+         u32 *queue, u32 *stamp, u32 layout) {
     const double px = p[3*v], py = p[3*v+1], pz = p[3*v+2];
     u32 head = 0, tail = 1;
     queue[0] = v;
     stamp[v] = mark;
     while (head < tail && tail < limit) {
         const u32 end = tail;
-        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, regular);
+        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, layout);
         head = end;
         for (u32 q = end; q < candidates && tail < limit; q++) {
             const u32 w = queue[q];
