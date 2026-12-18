@@ -1210,3 +1210,115 @@ test('compares settings in the mesh dialog through the next ready frame', async 
   }
   report(samples);
 });
+
+test('loads a visible scan through picking and Auto display preparation', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(
+    async ({ editor, commit, draw, root, part, gl, useDisplayPerformance }) => {
+      const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+      const api: typeof import('../../src/core/files') = (window as any).__workflows;
+      const n = 256;
+      const fixture: Part = {
+        ...editor().scene.parts[0],
+        geometry: new BoxGeometry(60, 40, 30, n, n, n),
+        position: [0, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      };
+      const input = new File([api.exportStl([fixture])], 'scan.stl');
+      fixture.geometry.dispose();
+      const samples: Record<string, number[]> = {};
+      const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+      const pixel = new Uint8Array(4);
+      const flush = (mesh: ReturnType<typeof part>) => {
+        let drawn = false;
+        const previous = mesh.onAfterRender;
+        mesh.onAfterRender = function (...args) {
+          if (args[2] === root.camera) drawn = true;
+          previous.apply(this, args);
+        };
+        try {
+          draw();
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        } finally {
+          mesh.onAfterRender = previous;
+        }
+        if (!drawn) throw Error('Missing scan in the rendered frame');
+      };
+      const signature: string[] = [];
+      const digests = new Set<string>();
+      useDisplayPerformance.setState({ detail: 'auto' });
+      for (let run = 0; run <= 7; run++) {
+        editor().setScene({ name: 'Import', parts: [], joints: [] });
+        await commit();
+        const start = performance.now();
+        const record = (name: string) => {
+          (samples[name + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+        };
+        const [added] = await api.importModels([input], { units: 'mm', up: 'auto', center: false });
+        const source = added.geometry;
+        if (source.attributes.position.count !== n * n * 36) throw Error('STL input changed');
+        record('scanDecode');
+        editor().addParts([added]);
+        let first = false,
+          picked = false,
+          moving = false;
+        while (!picked || !moving) {
+          await frame();
+          if (performance.now() - start > 30000)
+            throw Error('Loading stalled ' + [first, picked, moving]);
+          if (!useDisplayPerformance.getState().moving)
+            useDisplayPerformance.setState({ moving: true });
+          const mesh = part(added.id);
+          if (!mesh) continue;
+          if (!first) {
+            flush(mesh);
+            record('scanVisible');
+            first = true;
+          }
+          if (!picked && source.boundsTree) {
+            flush(mesh);
+            const ray = root.raycaster;
+            ray.ray.origin.set(0.13, 0.46, 110).applyMatrix4(mesh.matrixWorld);
+            ray.ray.direction.set(0, 0, -1).transformDirection(mesh.matrixWorld);
+            const hit = ray.intersectObject(mesh, false)[0];
+            if (!hit || hit.faceIndex == null) throw Error('Picking failed');
+            record('scanPick');
+            picked = true;
+            signature.push(JSON.stringify([hit.faceIndex, ...hit.point.toArray()]));
+          }
+          if (!moving && mesh.geometry !== source) {
+            flush(mesh);
+            if (
+              !mesh.geometry.index?.count ||
+              mesh.geometry.index.count >= source.attributes.position.count
+            )
+              throw Error('Missing proxy');
+            record('scanMotion');
+            moving = true;
+          }
+        }
+        record('scanBoth');
+        const proxy = part(added.id).geometry;
+        const hashes = [];
+        for (const attribute of [proxy.index, proxy.attributes.position, proxy.attributes.normal]) {
+          if (!attribute) throw Error('Incomplete motion mesh');
+          const array = attribute.array;
+          const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength).slice();
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          hashes.push(
+            Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join(''),
+          );
+        }
+        digests.add(hashes.join(':'));
+      }
+      if (new Set(signature).size !== 1) throw Error('Different hits across imports');
+      if (digests.size !== 1) throw Error('Different motion meshes across imports');
+      return { samples, signature: signature[0], motion: [...digests][0], error: gl.getError() };
+    },
+  );
+  expect(result.error).toBe(0);
+  console.log(JSON.stringify({ scanHit: result.signature, motion: result.motion }));
+  report(result.samples);
+});
