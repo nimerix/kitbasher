@@ -20,6 +20,32 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-18',
+    title: 'Faster loading and editing',
+    changes: [
+      {
+        kind: 'improved',
+        text: 'The workbench opens sooner and imports batches of parts faster. On large scans, you can pick surfaces while the lightweight display mesh is still loading.',
+        guide: 'importing',
+      },
+      {
+        kind: 'improved',
+        text: 'Selecting, moving and duplicating hundreds of parts takes less time.',
+        guide: 'parts',
+      },
+      {
+        kind: 'improved',
+        text: 'Refine updates the preview faster when you adjust reconstruction strength.',
+        guide: 'refine',
+      },
+      {
+        kind: 'improved',
+        text: 'Local saves and recovery are faster. Before switching back to an older build, download a .kitbash file. Older builds may be unable to read the new local save.',
+        guide: 'saving',
+      },
+    ],
+  },
+  {
     date: '2026-12-17',
     title: 'Snap parts together',
     changes: [
