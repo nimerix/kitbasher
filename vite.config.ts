@@ -24,7 +24,13 @@ export default defineConfig({
   appType: 'mpa',
   plugins: [react(), sitePlugin()],
   // The workers first import these during edits. Late optimization reloads the editor.
-  optimizeDeps: { include: ['three-bvh-csg', 'manifold-3d'] },
+  optimizeDeps: {
+    include: [
+      'three-bvh-csg',
+      'three-bvh-csg/src/core/operations/GeometryBuilder.js',
+      'manifold-3d',
+    ],
+  },
   define: {
     'import.meta.env.VITE_BUILD_COMMIT': JSON.stringify(buildCommit()),
     'import.meta.env.VITE_RELEASE_COMMITS': JSON.stringify(JSON.stringify(releaseCommits())),

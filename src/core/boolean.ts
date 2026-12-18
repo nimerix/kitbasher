@@ -2,6 +2,7 @@ import type { BufferGeometry } from 'three';
 import { ADDITION, Evaluator, INTERSECTION, SUBTRACTION } from 'three-bvh-csg';
 import { MeshBVH } from 'three-mesh-bvh';
 import { binaryGeometry, deserializeGeometry } from './geometry';
+import { prepareBuilder } from './boolean-builder';
 import { PreparedBrush } from './boolean-topology';
 import type { BinaryGeometry } from './types';
 
@@ -78,6 +79,10 @@ export class BooleanProcessor {
       const evaluator = new Evaluator();
       evaluator.attributes = ['position', 'normal', 'color'];
       evaluator.useGroups = false;
+      prepareBuilder(
+        evaluator,
+        brushes.map((brush) => brush.geometry),
+      );
       result = brushes[0];
       for (let i = 1; i < brushes.length; i++) {
         onProgress?.(i - 1, brushes.length - 1);

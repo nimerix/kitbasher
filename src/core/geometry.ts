@@ -390,14 +390,25 @@ function bakePacked(parts: Part[]) {
       normals.length !== points.length ||
       (geometry.hasAttribute('color') && colors?.length !== points.length) ||
       Object.keys(geometry.morphAttributes).length ||
-      (index && (index.normalized || !canKeepIndex(geometry)))
+      (index && (index.normalized || index.itemSize !== 1))
     )
       return;
-    const count = points.length / 3;
+    // Unreferenced vertices must stay out of the merged bounds. Expand the
+    // referenced corners directly, without materializing all source attributes.
+    const expand = index && !canKeepIndex(geometry) ? index.array : null;
+    const count = expand?.length ?? points.length / 3;
     vertices += count;
     corners += index?.count ?? count;
-    indexed ||= !!index;
-    inputs.push({ part, points, normals, colors, index: index?.array, count });
+    indexed ||= !!index && !expand;
+    inputs.push({
+      part,
+      points,
+      normals,
+      colors,
+      index: expand ? undefined : index?.array,
+      expand,
+      count,
+    });
   }
   if (!inputs.length) return;
   const positions = new Float32Array(vertices * 3);
@@ -421,7 +432,7 @@ function bakePacked(parts: Part[]) {
     for (let i = 0; i < count; i++) {
       // Reflect either the order of the expanded corners or the indices, once.
       const vertex = reverse ? i + (i % 3 === 1 ? 1 : i % 3 === 2 ? -1 : 0) : i;
-      const from = vertex * 3,
+      const from = (input.expand ? input.expand[vertex] : vertex) * 3,
         to = (base + i) * 3;
       // Part matrices are affine. Match Vector3's operation order, including
       // normalization after applying the inverse transpose.
