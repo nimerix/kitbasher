@@ -90,6 +90,35 @@ it('orders out-of-order worker replies and writes the uncompressed CRC and size 
   }
 });
 
+it('releases the entire pool when one worker cannot be created', async () => {
+  const lifecycle = new EventTarget();
+  vi.stubGlobal('window', lifecycle);
+  vi.stubGlobal('navigator', { hardwareConcurrency: 4 });
+  let started = 0;
+  let sent = 0;
+  let stopped = 0;
+  vi.stubGlobal(
+    'Worker',
+    class {
+      constructor() {
+        if (++started === 2) throw new Error('Worker limit exceeded');
+      }
+      postMessage() {
+        sent++;
+      }
+      terminate() {
+        stopped++;
+      }
+    },
+  );
+  const { parallelZip } = await import('../../src/core/parallel-zip');
+  const files = { 'large.stl': new Uint8Array(7 * 1024 * 1024) };
+  await expect(parallelZip(files, 2)).rejects.toThrow('Worker limit exceeded');
+  expect(started).toBe(2);
+  expect(stopped).toBe(1);
+  expect(sent).toBe(0);
+});
+
 it('can retry a failed worker after transferring a GLB chunk', async () => {
   let sent = 0;
   vi.stubGlobal(

@@ -46,12 +46,18 @@ export async function parallelZip(files: Record<string, Uint8Array>, level: 1 | 
     }
   }
   let next = 0;
-  await Promise.all(
-    slots.slice(0, jobs.length).map(async (slot) => {
+  const pool: Worker[] = [];
+  try {
+    // A browser can reject a worker partway through creating the pool. Finish
+    // acquisition before dispatching any blocks or advancing the entry CRCs.
+    for (const slot of slots.slice(0, jobs.length)) {
       const worker =
         slot.take() ??
         new Worker(new URL('./deflate.worker.ts', import.meta.url), { type: 'module' });
-      try {
+      pool.push(worker);
+    }
+    await Promise.all(
+      pool.map(async (worker) => {
         while (next < jobs.length) {
           const job = jobs[next++];
           const bytes = job.bytes.slice();
@@ -64,14 +70,17 @@ export async function parallelZip(files: Record<string, Uint8Array>, level: 1 | 
             },
           );
         }
-        slot.keep(worker);
-      } catch (error) {
-        next = jobs.length;
-        worker.terminate();
-        throw error;
-      }
-    }),
-  );
+      }),
+    );
+    pool.forEach((worker, i) => slots[i].keep(worker));
+  } catch (error) {
+    next = jobs.length;
+    for (const worker of pool) {
+      worker.onmessage = worker.onerror = worker.onmessageerror = null;
+      worker.terminate();
+    }
+    throw error;
+  }
   for (const entry of entries) entry.finish();
   zip.end();
   const output = new Uint8Array(chunks.reduce((n, chunk) => n + chunk.length, 0));
