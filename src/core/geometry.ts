@@ -11,7 +11,13 @@ import {
 } from 'three';
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { computedNormals, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
+import {
+  computedNormals,
+  finiteVectors,
+  packedVectors,
+  positionBounds,
+  setMeshBounds,
+} from './mesh-arrays';
 import type {
   AssemblyOperation,
   BinaryGeometry,
@@ -179,17 +185,6 @@ export function binaryGeometry(geometry: BufferGeometry): BinaryGeometry {
 const isNumberList = (value: unknown): value is ArrayLike<number> =>
   Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView));
 
-function allFinite(values: ArrayLike<number>) {
-  if (values instanceof Float32Array) {
-    // Three finite float32s cannot overflow a JS number when added.
-    for (let i = 0; i < values.length; i += 3)
-      if (!Number.isFinite(values[i] + values[i + 1] + values[i + 2])) return false;
-    return true;
-  }
-  for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return false;
-  return true;
-}
-
 const floatAttribute = (values: ArrayLike<number>) =>
   new BufferAttribute(values instanceof Float32Array ? values : new Float32Array(values), 3);
 
@@ -203,7 +198,7 @@ export function deserializeGeometry(
   // A non-finite coordinate propagates to an extremum. On the normal
   // binary path this validates the input while finding its bounds.
   const box = prepare && positions instanceof Float32Array ? positionBounds(positions) : undefined;
-  if (box ? !Number.isFinite(box.min.lengthSq() + box.max.lengthSq()) : !allFinite(positions)) {
+  if (box ? !Number.isFinite(box.min.lengthSq() + box.max.lengthSq()) : !finiteVectors(positions)) {
     throw new Error('The mesh has invalid vertex positions.');
   }
   const geometry = new BufferGeometry();
@@ -232,7 +227,7 @@ export function deserializeGeometry(
     ['normal', data.normals],
   ] as const) {
     if (!values) continue;
-    if (!isNumberList(values) || values.length !== positions.length || !allFinite(values))
+    if (!isNumberList(values) || values.length !== positions.length || !finiteVectors(values))
       throw new Error(`The mesh has invalid vertex ${name}s.`);
     geometry.setAttribute(name, floatAttribute(values));
   }

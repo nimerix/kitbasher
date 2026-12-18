@@ -1,7 +1,8 @@
 import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
-import { computedNormals, flatNormals, setMeshBounds } from './mesh-arrays';
+import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
+import { matchesFlatNormals, positionTable } from './packing-kernel';
 import { binaryGeometry, maxBufferBytes } from './geometry';
 import type { BinaryGeometry, PackedAttribute, PackedBlock, PackedLayout } from './types';
 
@@ -84,13 +85,14 @@ function search(values: Uint32Array, count: number, limit: number) {
 }
 
 /** The distinct positions and which one each vertex uses, when that at least halves them. */
-function weld(values: Uint32Array, indexed: boolean) {
+async function weld(values: Uint32Array, indexed: boolean, pause: Pause) {
   const count = values.length / 3;
   // A mesh with an index has usually shared its vertices already. Its first vertices show
   // whether it has, before a search of all of them is paid for.
   const sample = 2 ** 16;
   if (indexed && count > sample && !search(values, sample, sample * 0.75)) return undefined;
-  return search(values, count, Math.floor(count / 2));
+  const table = await positionTable(values, pause);
+  return table === null ? search(values, count, Math.floor(count / 2)) : table;
 }
 
 /** One value per triangle, when the three corners of every triangle agree. */
@@ -145,6 +147,8 @@ function normalsFollowTriangles({ positions, indices, normals }: BinaryGeometry)
   // A scan can have millions of independent faces. Compare a page at a
   // time and stop at the first mismatch, without allocating a second scan.
   if (!indices) {
+    const same = matchesFlatNormals(positions, stored, normalDrift);
+    if (same !== null) return same;
     const scratch = new Float32Array(Math.min(stored.length, normalSample));
     for (let i = 0; i < stored.length; i += normalSample) {
       const page = positions.subarray(i, i + normalSample);
@@ -238,9 +242,9 @@ async function pack(geometry: BufferGeometry, pause: Pause): Promise<PackedMesh>
   const vertices = mesh.positions.length / 3;
   const faces = !mesh.indices && vertices % 3 === 0;
   const data: Uint8Array[] = [];
-  let welded: ReturnType<typeof weld>;
+  let welded: Awaited<ReturnType<typeof weld>>;
   try {
-    welded = weld(bits(mesh.positions), !!mesh.indices);
+    welded = await weld(bits(mesh.positions), !!mesh.indices, pause);
   } catch {
     // Too large to search for repeats, so every position is written.
   }
@@ -359,13 +363,6 @@ export function validatePacked(value: unknown, start: number, end: number) {
   return layout.offset + layout.length;
 }
 
-function assertFinite(values: Float32Array, name: string) {
-  // Zero times a finite value is zero, so a single value that is not leaves the sum as NaN.
-  let sum = 0;
-  for (let i = 0; i < values.length; i++) sum += values[i] * 0;
-  if (sum !== 0) throw new Error(`The mesh has invalid vertex ${name}s.`);
-}
-
 /**
  * Rebuilds the mesh a validated layout describes. `read` returns bytes of that mesh, which are
  * asked for in order and once each. Needs `meshCodecs`.
@@ -417,7 +414,7 @@ export async function unpackMesh(
       ? await decode(blocks, new Float32Array(total(blocks) * 3), 12, 'decodeVertexBuffer')
       : new Float32Array(await take(blocks));
     // Checked before they are repeated, so each value is checked once.
-    assertFinite(result, name);
+    if (!finiteVectors(result)) throw new Error(`The mesh has invalid vertex ${name}s.`);
     return result;
   };
   const attribute = async (packedAttribute: PackedAttribute, name: string) => {

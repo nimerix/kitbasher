@@ -12,6 +12,17 @@ export function packedVectors(geometry: BufferGeometry, name: string) {
     return attribute.array;
 }
 
+export function finiteVectors(values: ArrayLike<number>) {
+  if (values instanceof Float32Array) {
+    // Three finite float32s cannot overflow a JS number when added.
+    for (let i = 0; i < values.length; i += 3)
+      if (!Number.isFinite(values[i] + values[i + 1] + values[i + 2])) return false;
+    return true;
+  }
+  for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return false;
+  return true;
+}
+
 /** The same extrema and farthest-point radius as Three, without fetching
  * each vertex through attribute accessors or finding the box twice. */
 export function positionBounds(values: Float32Array) {

@@ -11,6 +11,7 @@ import {
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { strFromU8, unzipSync } from 'fflate';
 import { export3mf, exportStl } from '../../src/core/files';
+import { matchesFlatNormals, positionTable } from '../../src/core/packing-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
   parseScene,
@@ -372,6 +373,46 @@ describe('binary scene files', () => {
 });
 
 describe('packed meshes', () => {
+  it('keeps packed bytes identical with the compiled path and the portable fallback', async () => {
+    const dense = scan(192);
+    const points = values(dense, 'position');
+    const normals = values(dense, 'normal');
+    // A collapsed triangle, followed by corners differing in the sign of zero.
+    points.set([1, 2, 3, 1, 2, 3, 1, 2, 3, 0, 1, 2, -0, 1, 2, 0, 2, 1]);
+    dense.computeVertexNormals();
+    normals[0] = 1;
+    normals[normals.length - 2] += 0.00095;
+    const bits = new Uint32Array(points.buffer);
+    const pause = vi.fn(async () => {});
+    const table = await positionTable(bits, pause);
+    expect(table?.map.length).toBe(points.length / 3);
+    expect(table!.map[3]).not.toBe(table!.map[4]);
+    expect(pause).toHaveBeenCalled();
+    expect(matchesFlatNormals(points, normals, 1e-3)).toBe(true);
+    const smooth = dense.clone();
+    const altered = values(smooth, 'normal');
+    altered[altered.length - 2] += 0.0001;
+    expect(matchesFlatNormals(points, altered, 1e-3)).toBe(false);
+    const unique = dense.clone();
+    const mesh = values(unique, 'position');
+    for (let i = 0; i < mesh.length; i += 3) mesh[i] = i;
+    expect(await positionTable(new Uint32Array(mesh.buffer), pause)).toBeUndefined();
+    const file = () =>
+      sceneFileBlob(scene([dense, smooth, unique].map((g, i) => part(String(i), g.clone()))));
+    const fast = await file();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(await positionTable(bits, pause)).toBeNull();
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBeNull();
+      const portable = await file();
+      expect(
+        Buffer.from(await fast.arrayBuffer()).equals(Buffer.from(await portable.arrayBuffer())),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('bounds only the expanded positions when a file has unused distinct values', async () => {
     const box = new BoxGeometry(10, 4, 7).toNonIndexed();
     const { bytes, header, bodyStart } = await open(sceneFileBlob(scene([part('a', box)])));
