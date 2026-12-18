@@ -21,7 +21,10 @@ import {
 import { indicesInRange } from '../../src/core/topology-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
+  appendGeometry,
   parseScene,
+  rawGeometryLength,
+  readMeshGroup,
   readSceneFile,
   sceneFileBlob,
   sceneSubset,
@@ -294,6 +297,29 @@ describe('binary scene files', () => {
       0, 0, 0, 1, 0, 0, 0, 1, 0,
     ]);
     expect(Array.from(restored.index!.array)).toEqual([0, 1, 2]);
+  });
+
+  it('budgets raw attributes after conversion and reads grouped bodies in one window', async () => {
+    const first = triangle().setIndex(new BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+    const buffer = new InterleavedBuffer(new Float32Array([0, 0, 0, 9, 1, 0, 0, 9, 0, 1, 0, 9]), 4);
+    const second = new BufferGeometry()
+      .setAttribute('position', new InterleavedBufferAttribute(buffer, 3, 0))
+      .setAttribute('color', new BufferAttribute(new Uint8Array(9).fill(255), 3, true))
+      .setIndex(new BufferAttribute(new Uint8Array([0, 1, 2]), 1));
+    const body: BlobPart[] = [];
+    const layouts = [first, second, new BoxGeometry()].map((geometry) => {
+      const { layout, end } = appendGeometry(geometry, body, 0);
+      expect(rawGeometryLength(geometry)).toBe(end);
+      return layout;
+    });
+    const blob = new Blob(body);
+    const reads = vi.spyOn(blob, 'slice');
+    const [a, b, c] = await readMeshGroup(blob, layouts);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(a.index?.array).toEqual(new Uint16Array([0, 1, 2]));
+    expect(b.index?.array).toEqual(new Uint32Array([0, 1, 2]));
+    expect(b.getAttribute('color').array).toEqual(new Float32Array(9).fill(1));
+    expect(c.getAttribute('normal').count).toBe(24);
   });
 
   it('computes normals for meshes saved without them', async () => {

@@ -65,6 +65,19 @@ export function blobParts(values: ArrayBufferView) {
   return parts;
 }
 
+/** Bytes for the upload budget before converting attributes to the wire format. */
+export function rawGeometryLength(geometry: BufferGeometry) {
+  let bytes = 0;
+  for (const name of ['position', 'normal', 'color'])
+    bytes += (geometry.getAttribute(name)?.count ?? 0) * 12;
+  const index = geometry.index?.array;
+  if (index) {
+    const width = index instanceof Uint16Array ? 2 : 4;
+    bytes += Math.ceil((index.length * width) / sectionAlignment) * sectionAlignment;
+  }
+  return bytes;
+}
+
 /** Queues a mesh's buffers as Blob parts, so no single allocation holds the whole scene. */
 export function appendGeometry(geometry: BufferGeometry, body: BlobPart[], start: number) {
   const data = binaryGeometry(geometry);
@@ -252,6 +265,27 @@ export function readGeometry(
   onBytes?: (length: number) => void,
 ) {
   return decodeGeometry(layout, sectionReader(source, base, onBytes));
+}
+
+/** One raw mesh or a concatenation of separately aligned mesh bodies.
+ * Validate every section first and share one bounded read window. */
+export async function readMeshGroup(source: Blob, layouts: GeometryLayout[]) {
+  if (layouts.length === 1) {
+    validateLayout(layouts[0], 0, source.size);
+    return [await readGeometry(source, layouts[0])];
+  }
+  let length = 0;
+  const offsets = layouts.map((layout) => {
+    const offset = length;
+    length += geometryLength(layout);
+    return offset;
+  });
+  if (!length || length !== source.size) throw new Error(incomplete);
+  const read = sectionReader(source, 0);
+  const geometries: BufferGeometry[] = [];
+  for (const [i, layout] of layouts.entries())
+    geometries.push(await decodeGeometry(layout, (at, bytes) => read(offsets[i] + at, bytes)));
+  return geometries;
 }
 
 async function decodeGeometry(layout: GeometryLayout, read: ReturnType<typeof sectionReader>) {

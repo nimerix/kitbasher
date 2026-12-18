@@ -246,6 +246,10 @@ export class SharedDocument {
     this.uploads.set(key, Date.now());
   }
 
+  hasMesh(key: string) {
+    return this.meshes.has(key);
+  }
+
   mesh(key: string) {
     const geometry = this.meshes.get(key);
     return geometry && restoreGeometry(geometry);

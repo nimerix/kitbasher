@@ -329,6 +329,27 @@ describe('meshes from a tab', () => {
     expect((await fetch(`${base}live/geometry/tab-mesh-1`)).status).toBe(200);
   });
 
+  it('accepts complete mesh groups atomically and keeps known meshes on retry', async () => {
+    const { layout, body } = mesh();
+    const pair = [layout, layout];
+    const combined = new Blob([body, body]);
+    const malformed = new Blob([body, new Float32Array(body.size / 4).fill(NaN)]);
+    expect(await upload('aa,bb', pair, malformed)).toBe(400);
+    expect(await upload('aa,bb', pair, combined.slice(0, -1))).toBe(400);
+    expect(await upload('aa,bb', pair, new Blob([combined, 'a']))).toBe(400);
+    expect(await upload('aa,bb', [layout], combined)).toBe(400);
+    expect(await upload('aa,aa', pair, combined)).toBe(400);
+    expect(await upload('aa,bb', pair, new Blob([Buffer.alloc(gzipMeshLimit + 1)]))).toBe(413);
+    expect(sharedDocument.hasMesh('aa')).toBe(false);
+    expect(sharedDocument.hasMesh('bb')).toBe(false);
+    const original = new BoxGeometry(10, 10, 10);
+    sharedDocument.addMesh('aa', original);
+    expect(await upload('aa,bb', pair, combined)).toBe(204);
+    expect(await upload('aa,bb', pair, combined)).toBe(204);
+    expect(sharedDocument.mesh('aa')).toBe(original);
+    expect(sharedDocument.mesh('bb')?.uuid).toBe('bb');
+  });
+
   it('preserves request order and section padding in a group, with or without gzip', async () => {
     const box = new BoxGeometry(2, 3, 4);
     box.setIndex([0, 2, 1]);

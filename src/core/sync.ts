@@ -22,7 +22,7 @@ import type {
 export const gzipMeshLimit = 2 ** 20;
 // Cap the synchronous encoding time for assembly changes.
 export const gzipEditLimit = 256 * 1024;
-// Limit grouped downloads to the same size and bound their request URL.
+// Limit grouped transfers to the same size and bound their URL and layout header.
 export const meshGroupLimit = 32;
 
 // Leave connections for the event stream and edits. A scan larger than the
@@ -48,10 +48,8 @@ export function* meshBatches<T>(
   if (batch.length) yield batch;
 }
 
-/** Only group downloads when the host advertises support. Each group
- * is one request and counts against the original in-flight byte limit. */
-export function meshDownloads(pending: [string, GeometryLayout][], grouped?: boolean) {
-  const entries = pending.map(([key, layout]) => ({ key, layout, bytes: geometryLength(layout) }));
+/** Each group is one request and counts against the original in-flight byte limit. */
+export function meshRequests<T extends { bytes: number }>(entries: T[], grouped?: boolean) {
   const groups = meshBatches(
     entries,
     (mesh) => mesh.bytes,
@@ -59,6 +57,11 @@ export function meshDownloads(pending: [string, GeometryLayout][], grouped?: boo
     gzipMeshLimit,
   );
   return meshBatches(groups, (group) => group.reduce((sum, mesh) => sum + mesh.bytes, 0));
+}
+
+export function meshDownloads(pending: [string, GeometryLayout][], grouped?: boolean) {
+  const entries = pending.map(([key, layout]) => ({ key, layout, bytes: geometryLength(layout) }));
+  return meshRequests(entries, grouped);
 }
 
 /** A scene as it travels between the agent's server and its tabs, with meshes named by key. */

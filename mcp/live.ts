@@ -16,6 +16,7 @@ import {
   appendGeometry,
   parseSceneDocument,
   readGeometry,
+  readMeshGroup,
   validateLayout,
 } from '../src/core/scene-file';
 import { gzipEditLimit, gzipMeshLimit, meshGroupLimit, sharedScene } from '../src/core/sync';
@@ -92,6 +93,17 @@ class RequestError extends Error {
   ) {
     super(message);
   }
+}
+
+function meshList(key: string) {
+  const keys = key.split(',');
+  if (
+    keys.length > meshGroupLimit ||
+    keys.some((k) => !meshKey.test(k)) ||
+    new Set(keys).size !== keys.length
+  )
+    throw new RequestError(400, 'Invalid mesh list.');
+  return keys;
 }
 
 async function readBody(request: IncomingMessage, limit = Infinity) {
@@ -356,6 +368,7 @@ export class LiveView {
       gzipUploads: true,
       gzipEdits: true,
       meshGroups: true,
+      groupUploads: true,
       replacementId,
       scene: sharedScene(scene),
       geometries,
@@ -512,32 +525,40 @@ export class LiveView {
   }
 
   private async upload(key: string, request: IncomingMessage, response: ServerResponse) {
-    if (!meshKey.test(key)) throw new RequestError(400, 'That is not a mesh key.');
-    let layout: GeometryLayout;
+    const keys = meshList(key);
+    let layouts: GeometryLayout[];
     try {
-      layout = JSON.parse(String(request.headers['x-kitbasher-layout']));
+      const layout = JSON.parse(String(request.headers['x-kitbasher-layout']));
+      layouts = keys.length === 1 ? [layout] : layout;
     } catch {
       throw new RequestError(400, 'The mesh was sent without its layout.');
     }
+    if (!Array.isArray(layouts) || layouts.length !== keys.length)
+      throw new RequestError(400, 'Each uploaded mesh needs its own layout.');
     const gzip = request.headers['content-encoding'] === 'gzip';
-    const chunks = await readBody(request, gzip ? gzipMeshLimit : Infinity);
-    if (this.document.mesh(key)) {
+    const chunks = await readBody(request, gzip || keys.length > 1 ? gzipMeshLimit : Infinity);
+    if (keys.every((id) => this.document.hasMesh(id))) {
       response.writeHead(204).end();
       return;
     }
-    let geometry: BufferGeometry;
+    let meshes: BufferGeometry[];
     try {
       // Only small meshes can arrive compressed. Large raw meshes keep their chunks separate.
       const data = gzip
         ? new Blob([await decompress(Buffer.concat(chunks), { maxOutputLength: gzipMeshLimit })])
         : new Blob(chunks as BlobPart[]);
-      validateLayout(layout, 0, data.size);
-      geometry = await readGeometry(data, layout);
+      meshes = await readMeshGroup(data, layouts);
     } catch (error) {
       throw new RequestError(400, (error as Error).message);
     }
-    geometry.uuid = key;
-    this.document.addMesh(key, geometry);
+    // Publish a whole valid group at once. A retry can include an already
+    // received key, or another request may have delivered it while decoding.
+    for (const [i, geometry] of meshes.entries()) {
+      const key = keys[i];
+      if (this.document.hasMesh(key)) continue;
+      geometry.uuid = key;
+      this.document.addMesh(key, geometry);
+    }
     response.writeHead(204).end();
   }
 
@@ -625,14 +646,7 @@ export class LiveView {
   ) {
     // Preserve the raw single-mesh response. A grouped request receives
     // exactly those same padded bytes in the requested order.
-    const keys = key.split(',');
-    if (
-      keys.length > 1 &&
-      (keys.length > meshGroupLimit ||
-        keys.some((k) => !meshKey.test(k)) ||
-        new Set(keys).size !== keys.length)
-    )
-      throw new RequestError(400, 'Invalid mesh list.');
+    const keys = meshList(key);
     const parts: BlobPart[] = [];
     let bytes = 0;
     for (const id of keys) {

@@ -694,7 +694,7 @@ test('compresses large edits when the live host supports them', async ({ page })
   expect(await rename('Compressed')).toBe('gzip');
 });
 
-test('retries only unconfirmed meshes after a partial batch upload', async ({ page }) => {
+test('retries only unconfirmed groups after a partial batch upload', async ({ page }) => {
   await call('new_scene', { name: 'Shared batch' });
   const { url } = await call('open_live_view', { open_browser: false });
   const attempts = new Map<string, number>();
@@ -718,19 +718,23 @@ test('retries only unconfirmed meshes after a partial batch upload', async ({ pa
   const buffer = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
   await page.getByRole('button', { name: 'Import parts', exact: true }).click();
   await page.getByLabel('Choose model files').setInputFiles(
-    Array.from({ length: 5 }, (_, i) => ({
+    Array.from({ length: 40 }, (_, i) => ({
       name: `box-${i}.stl`,
       mimeType: 'model/stl',
       buffer,
     })),
   );
   await page.getByRole('dialog').getByRole('button', { name: 'Import parts', exact: true }).click();
-  await expect.poll(async () => (await call('get_scene')).part_count).toBe(5);
-  expect(attempts.size).toBe(5);
+  await expect.poll(async () => (await call('get_scene')).part_count).toBe(40);
+  expect(attempts.size).toBeGreaterThan(1);
+  expect(attempts.size).toBeLessThan(40);
+  const keys = [...attempts.keys()].flatMap((url) => url.split('/').at(-1)!.split(','));
+  expect(keys).toHaveLength(40);
+  expect(new Set(keys).size).toBe(40);
   expect([...encodings]).toEqual(['gzip']);
   expect(failed).toBeDefined();
   for (const [key, count] of attempts) expect(count).toBe(key === failed ? 2 : 1);
-  await expect(page.locator('.part-row')).toHaveCount(5);
+  await expect(page.locator('.part-row')).toHaveCount(40);
 });
 
 test('recovers a shared scene after a grouped mesh download fails during initial sync', async ({
