@@ -669,6 +669,44 @@ async function captureStaleSharedStream(page: Page) {
   });
 }
 
+test('retries only unconfirmed meshes after a partial batch upload', async ({ page }) => {
+  await call('new_scene', { name: 'Shared batch' });
+  const { url } = await call('open_live_view', { open_browser: false });
+  const attempts = new Map<string, number>();
+  let failed: string | undefined;
+  await page.route(/\/live\/geometry\//, async (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.continue();
+    const key = request.url();
+    attempts.set(key, (attempts.get(key) ?? 0) + 1);
+    if (!failed && attempts.size === 2) {
+      failed = key;
+      return route.fulfill({ status: 502, body: 'Temporarily unavailable' });
+    }
+    return route.continue();
+  });
+  await page.goto(url);
+  await expect(page.getByText('Shared with agent')).toBeVisible();
+  const box = new Mesh(new BoxGeometry(6, 6, 6, 8, 8, 8));
+  const buffer = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
+  await page.getByRole('button', { name: 'Import parts', exact: true }).click();
+  await page
+    .getByLabel('Choose model files')
+    .setInputFiles(
+      Array.from({ length: 5 }, (_, i) => ({
+        name: `box-${i}.stl`,
+        mimeType: 'model/stl',
+        buffer,
+      })),
+    );
+  await page.getByRole('dialog').getByRole('button', { name: 'Import parts', exact: true }).click();
+  await expect.poll(async () => (await call('get_scene')).part_count).toBe(5);
+  expect(attempts.size).toBe(5);
+  expect(failed).toBeDefined();
+  for (const [key, count] of attempts) expect(count).toBe(key === failed ? 2 : 1);
+  await expect(page.locator('.part-row')).toHaveCount(5);
+});
+
 test('recovers a shared scene after a mesh download fails during initial sync', async ({
   page,
 }) => {

@@ -17,6 +17,24 @@ import type {
 // tabs that share it. Changes combine field by field, so edits to different parts, or to different
 // properties of one part, never overwrite each other.
 
+// Leave connections for the event stream and edits. A scan larger than the
+// in-flight budget travels alone, in the same order as the smaller meshes.
+export function* meshBatches<T>(items: Iterable<T>, sizeOf: (item: T) => number) {
+  let batch: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = sizeOf(item);
+    if (batch.length === 4 || (batch.length && bytes + size > 8 * 2 ** 20)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += size;
+  }
+  if (batch.length) yield batch;
+}
+
 /** A scene as it travels between the agent's server and its tabs, with meshes named by key. */
 export const sharedScene = (scene: SceneDocument) => ({
   ...sceneMetadata(scene),

@@ -14,7 +14,7 @@ import {
 } from './store';
 import { useXR } from './xr-session';
 import { matchesSculptTarget, sculptHistoryBytes, type SculptTarget } from './sculpt-session';
-import { keepUnchanged, mergeScenes, sharedScene } from './sync';
+import { keepUnchanged, mergeScenes, meshBatches, sharedScene } from './sync';
 import type { GeometryLayout, SceneDocument } from './types';
 
 interface OrdinaryEdit {
@@ -235,8 +235,8 @@ export function joinLiveSession() {
   });
 
   const load = async (message: Message, signal: AbortSignal) => {
-    for (const [key, layout] of Object.entries(message.geometries)) {
-      if (meshes.has(key)) continue;
+    const pending = Object.entries(message.geometries).filter(([key]) => !meshes.has(key));
+    const download = async ([key, layout]: [string, GeometryLayout]) => {
       const response = await fetch(`live/geometry/${encodeURIComponent(key)}`, { signal }).catch(
         () => null,
       );
@@ -244,11 +244,19 @@ export function joinLiveSession() {
       if (!response || response.status === 404 || response.status >= 500) return false;
       if (!response.ok) throw new Error(`${host} did not send a mesh.`);
       const body = await response.blob().catch(() => null);
-      if (!body) return false;
+      if (!body || signal.aborted) return false;
       validateLayout(layout, 0, body.size);
       const geometry = await readGeometry(body, layout);
+      if (signal.aborted) return false;
       geometry.uuid = key;
       meshes.set(key, geometry);
+      return true;
+    };
+    for (const batch of meshBatches(pending, ([, layout]) =>
+      validateLayout(layout, 0, Number.MAX_SAFE_INTEGER),
+    )) {
+      const results = await Promise.all(batch.map(download));
+      if (results.includes(false)) return false;
     }
     return true;
   };
@@ -384,6 +392,7 @@ export function joinLiveSession() {
           if (loaded) apply(message);
           else if (!latest) refreshStream();
         } catch (error) {
+          controller.abort();
           if (!closed && generation === streamGeneration)
             notify(`The shared scene stopped updating. ${(error as Error).message}`);
         } finally {
@@ -503,14 +512,23 @@ export function joinLiveSession() {
           );
       }
       const scene = applyQueuedEdit(base.scene, edit);
-      for (const { geometry } of scene.parts) {
-        const key = geometry.uuid;
-        if (known.has(key)) continue;
+      const pending = new Map<string, BufferGeometry>();
+      for (const { geometry } of scene.parts)
+        if (!known.has(geometry.uuid)) pending.set(geometry.uuid, geometry);
+      for (const batch of meshBatches(pending, ([, geometry]) => geometryBytes([geometry]))) {
+        if (!stillApplies()) return;
         uploadingMesh = true;
-        await upload(key, geometry);
+        // Wait for every upload in the batch before a retry can start. Only
+        // acknowledged meshes can be skipped on the next attempt.
+        const results = await Promise.allSettled(
+          batch.map(async ([key, geometry]) => {
+            await upload(key, geometry);
+            known.add(key);
+            meshes.set(key, geometry);
+          }),
+        );
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
         uploadingMesh = false;
-        known.add(key);
-        meshes.set(key, geometry);
       }
       if (!stillApplies()) return;
       if (replacementId) submittedReplacement = { id: replacementId, epoch };

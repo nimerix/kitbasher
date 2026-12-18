@@ -6,6 +6,7 @@ import {
   diffScenes,
   keepUnchanged,
   mergeScenes,
+  meshBatches,
   reconcile,
   same,
   sharedScene,
@@ -21,6 +22,19 @@ import type {
   SceneDocument,
   SceneLighting,
 } from '../../src/core/types';
+
+it('limits parallel mesh requests by both count and bytes, keeping large scans separate', () => {
+  const batches = (sizes: number[]) => [...meshBatches(sizes, (size) => size * 2 ** 20)];
+  expect(batches([])).toEqual([]);
+  expect(batches([1, 1, 1, 1, 1, 7, 1, 8, 16, 2, 3])).toEqual([
+    [1, 1, 1, 1],
+    [1, 7],
+    [1],
+    [8],
+    [16],
+    [2, 3],
+  ]);
+});
 
 const geometry = new BoxGeometry(10, 10, 10);
 const part = (id: string, patch: Partial<Part> = {}): Part => ({
