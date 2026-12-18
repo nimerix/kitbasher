@@ -11,7 +11,7 @@ import {
   Sphere,
   Vector3,
 } from 'three';
-import { packedVectors } from './mesh-arrays';
+import { packedVectors, positionBounds } from './mesh-arrays';
 import { strToU8, zipSync } from 'fflate';
 import {
   drawLimit,
@@ -107,7 +107,7 @@ async function readGltf(file: File, onBytes: (length: number) => void) {
  * Moves a mesh's center to its origin, so large scanner coordinates baked into vertices do not
  * make its local transforms useless, and returns where the center was.
  */
-function rebaseGeometry(geometry: BufferGeometry, fileName: string) {
+function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBounds: Box3 | null) {
   const invalid = () => new Error(`${fileName} contains invalid vertices.`);
   const position = geometry.getAttribute('position');
   if (!(position instanceof BufferAttribute) || !(position.array instanceof Float32Array)) {
@@ -120,37 +120,38 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string) {
   }
   // Three's per-vertex accessors and bounds took 4 s here on 48 million triangles.
   const values = position.array;
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < values.length; i += 3) {
-    const x = values[i];
-    const y = values[i + 1];
-    const z = values[i + 2];
-    if (!Number.isFinite(x + y + z)) throw invalid();
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
-  }
-  const center = new Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+  const box = decodedBounds ?? positionBounds(values);
+  const { min, max } = box;
+  // A nonfinite coordinate propagates to an extremum. A Float32 can't
+  // overflow a double when squared.
+  if (!Number.isFinite(min.lengthSq() + max.lengthSq())) throw invalid();
+  // The original strict comparisons took the sign of the first zero
+  // on a flat axis. This matters when subtracting a center of -0.
+  if (min.x === 0 && max.x === 0) min.x = max.x = values[0];
+  if (min.y === 0 && max.y === 0) min.y = max.y = values[1];
+  if (min.z === 0 && max.z === 0) min.z = max.z = values[2];
+  const center = box.getCenter(new Vector3());
   let radiusSquared = 0;
-  for (let i = 0; i < values.length; i += 3) {
-    const x = (values[i] -= center.x);
-    const y = (values[i + 1] -= center.y);
-    const z = (values[i + 2] -= center.z);
-    const distance = x * x + y * y + z * z;
-    if (distance > radiusSquared) radiusSquared = distance;
+  // Subtracting positive zero preserves every bit, including -0.
+  if (Object.is(center.x, 0) && Object.is(center.y, 0) && Object.is(center.z, 0)) {
+    for (let i = 0; i < values.length; i += 3) {
+      const x = values[i],
+        y = values[i + 1],
+        z = values[i + 2];
+      radiusSquared = Math.max(radiusSquared, x * x + y * y + z * z);
+    }
+  } else {
+    for (let i = 0; i < values.length; i += 3) {
+      const x = (values[i] -= center.x);
+      const y = (values[i + 1] -= center.y);
+      const z = (values[i + 2] -= center.z);
+      const distance = x * x + y * y + z * z;
+      if (distance > radiusSquared) radiusSquared = distance;
+    }
   }
-  geometry.boundingBox = new Box3(
-    new Vector3(minX, minY, minZ).sub(center),
-    new Vector3(maxX, maxY, maxZ).sub(center),
-  );
+  min.sub(center);
+  max.sub(center);
+  geometry.boundingBox = box;
   geometry.boundingSphere = new Sphere(new Vector3(), Math.sqrt(radiusSquared));
   return center;
 }
@@ -236,7 +237,10 @@ export async function importModels(
           );
         const geometry: BufferGeometry = ownsBuffers ? object.geometry : object.geometry.clone();
         if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
-        prepared = { geometry, center: rebaseGeometry(geometry, file.name) };
+        // Only the binary STL reader computes bounds from the retained
+        // triangles. Ignore metadata from other file formats.
+        const bounds = ext === 'stl' ? geometry.boundingBox : null;
+        prepared = { geometry, center: rebaseGeometry(geometry, file.name, bounds) };
         rebased.set(object.geometry, prepared);
       }
       const { geometry, center } = prepared;

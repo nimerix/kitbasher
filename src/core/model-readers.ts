@@ -1,4 +1,5 @@
 import {
+  Box3,
   BufferAttribute,
   BufferGeometry,
   Color,
@@ -6,6 +7,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   SRGBColorSpace,
+  Vector3,
 } from 'three';
 import { drawLimit, maxBufferBytes } from './geometry';
 
@@ -208,6 +210,13 @@ async function readBinaryStl(file: Blob, head: DataView, onBytes?: OnBytes) {
       ];
     }
   }
+  let minX = Infinity,
+    minY = Infinity,
+    minZ = Infinity,
+    maxX = -Infinity,
+    maxY = -Infinity,
+    maxZ = -Infinity;
+  let end = 0;
   const color = new Color();
 
   const facesPerRead = Math.floor(readChunkBytes / stlFaceLength);
@@ -218,19 +227,47 @@ async function readBinaryStl(file: Blob, head: DataView, onBytes?: OnBytes) {
     const view = new DataView(await file.slice(start, start + count * stlFaceLength).arrayBuffer());
     for (let i = 0; i < count; i++) {
       const record = i * stlFaceLength;
-      const target = (face + i) * 9;
+      // Compact valid faces as they are decoded. Invalid coordinates must
+      // still reach the importer's error check, even on a collapsed face.
+      const ax = view.getFloat32(record + 12, true),
+        ay = view.getFloat32(record + 16, true),
+        az = view.getFloat32(record + 20, true);
+      const bx = view.getFloat32(record + 24, true),
+        by = view.getFloat32(record + 28, true),
+        bz = view.getFloat32(record + 32, true);
+      const cx = view.getFloat32(record + 36, true),
+        cy = view.getFloat32(record + 40, true),
+        cz = view.getFloat32(record + 44, true);
+      if (
+        ((ax === bx && ay === by && az === bz) ||
+          (bx === cx && by === cy && bz === cz) ||
+          (ax === cx && ay === cy && az === cz)) &&
+        Number.isFinite(ax + ay + az + bx + by + bz + cx + cy + cz)
+      )
+        continue;
+      minX = Math.min(minX, ax, bx, cx);
+      minY = Math.min(minY, ay, by, cy);
+      minZ = Math.min(minZ, az, bz, cz);
+      maxX = Math.max(maxX, ax, bx, cx);
+      maxY = Math.max(maxY, ay, by, cy);
+      maxZ = Math.max(maxZ, az, bz, cz);
+      const target = end;
+      end += 9;
+      positions[target] = ax;
+      positions[target + 1] = ay;
+      positions[target + 2] = az;
+      positions[target + 3] = bx;
+      positions[target + 4] = by;
+      positions[target + 5] = bz;
+      positions[target + 6] = cx;
+      positions[target + 7] = cy;
+      positions[target + 8] = cz;
       const nx = view.getFloat32(record, true);
       const ny = view.getFloat32(record + 4, true);
       const nz = view.getFloat32(record + 8, true);
-      for (let corner = 0; corner < 9; corner += 3) {
-        const source = record + 12 + corner * 4;
-        positions[target + corner] = view.getFloat32(source, true);
-        positions[target + corner + 1] = view.getFloat32(source + 4, true);
-        positions[target + corner + 2] = view.getFloat32(source + 8, true);
-        normals[target + corner] = nx;
-        normals[target + corner + 1] = ny;
-        normals[target + corner + 2] = nz;
-      }
+      normals[target] = normals[target + 3] = normals[target + 6] = nx;
+      normals[target + 1] = normals[target + 4] = normals[target + 7] = ny;
+      normals[target + 2] = normals[target + 5] = normals[target + 8] = nz;
       if (colors) {
         const packed = view.getUint16(record + 48, true);
         if (packed & 0x8000)
@@ -247,12 +284,14 @@ async function readBinaryStl(file: Blob, head: DataView, onBytes?: OnBytes) {
     }
     onBytes?.(count * stlFaceLength);
   }
-  return stlGeometry(positions, normals, colors);
+  const result = stlAttributes(positions, normals, end, colors);
+  result.boundingBox = new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
+  return result;
 }
 
 /** A scanner can leave facets collapsed to a point or a line, even far from the surface.
  * Drop only exact repeated corners. Compact in place so a large scan needs no second buffer. */
-function stlGeometry(p: Float32Array, normals: Float32Array, colors?: Float32Array) {
+function textStlGeometry(p: Float32Array, normals: Float32Array) {
   const same = (a: number, b: number) =>
     p[a] === p[b] && p[a + 1] === p[b + 1] && p[a + 2] === p[b + 2];
   // A single collapsed facet near the beginning otherwise forces a separate
@@ -263,7 +302,6 @@ function stlGeometry(p: Float32Array, normals: Float32Array, colors?: Float32Arr
     if (start !== end && start < limit) {
       p.copyWithin(end, start, limit);
       normals.copyWithin(end, start, limit);
-      colors?.copyWithin(end, start, limit);
     }
     end += limit - start;
   };
@@ -275,6 +313,10 @@ function stlGeometry(p: Float32Array, normals: Float32Array, colors?: Float32Arr
     start = i + 9;
   }
   keepUntil(p.length);
+  return stlAttributes(p, normals, end);
+}
+
+function stlAttributes(p: Float32Array, normals: Float32Array, end: number, colors?: Float32Array) {
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', attribute(p.subarray(0, end)));
   geometry.setAttribute('normal', attribute(normals.subarray(0, end)));
@@ -333,7 +375,7 @@ async function readTextStl(file: Blob, onBytes?: OnBytes) {
   );
   if (positions.count % 3) throw new Error('The last facet does not have three vertices.');
   assertDrawable(positions.count * 3);
-  return stlGeometry(positions.take(), normals.take());
+  return textStlGeometry(positions.take(), normals.take());
 }
 
 export async function readStl(file: Blob, onBytes?: OnBytes) {

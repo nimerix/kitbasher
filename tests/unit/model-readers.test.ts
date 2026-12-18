@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BufferGeometry, Mesh, Object3D } from 'three';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { importModels } from '../../src/core/files';
 import { readObj, readStl } from '../../src/core/model-readers';
 
 const meshes = (root: Object3D) => {
@@ -258,6 +259,60 @@ describe('STL reader matches three.js', () => {
     const data = binaryStl([[a, a, a], triangles[0], [a, b, a], tiny], header, [0, 31, 0, 992]);
     const kept = binaryStl([triangles[0], tiny], header, [31, 992]);
     expectSameGeometry(await readStl(new Blob([data])), new STLLoader().parse(kept));
+  });
+
+  it('uses only retained triangles for the imported center and bounds', async () => {
+    const outlier = [1e8, -5e6, 0];
+    const kept = [
+      [-2, 5, 0],
+      [6, 5, 0],
+      [6, 11, 0],
+    ];
+    const data = binaryStl([[outlier, outlier, [0, 0, 0]], kept]);
+    const [part] = await importModels([new File([data], 'scan.stl')], {
+      units: 'mm',
+      up: 'y',
+      center: false,
+    });
+    expect(part.position).toEqual([2, 8, 0]);
+    expect(part.geometry.boundingBox!.min.toArray()).toEqual([-4, -3, 0]);
+    expect(part.geometry.boundingBox!.max.toArray()).toEqual([4, 3, 0]);
+    expect(part.geometry.boundingSphere!.radius).toBe(5);
+  });
+
+  it('preserves signed zero when centering a flat binary scan', async () => {
+    for (const first of [0, -0]) {
+      const data = binaryStl([
+        [
+          [-2, -1, first],
+          [2, -1, -0],
+          [2, 1, 0],
+        ],
+      ]);
+      const [part] = await importModels([new File([data], 'scan.stl')], {
+        units: 'mm',
+        up: 'y',
+        center: false,
+      });
+      const position = part.geometry.getAttribute('position');
+      expect(position.getZ(0)).toBe(0);
+      expect(position.getZ(1)).toBe(-0 - first);
+      expect(position.getZ(2)).toBe(0);
+    }
+  });
+
+  it.each([NaN, Infinity, -Infinity])('rejects a repeated corner next to %s', async (invalid) => {
+    const data = binaryStl([
+      triangles[0],
+      [
+        [0, 0, 0],
+        [0, 0, 0],
+        [invalid, 2, 3],
+      ],
+    ]);
+    await expect(
+      importModels([new File([data], 'scan.stl')], { units: 'mm', up: 'y', center: false }),
+    ).rejects.toThrow('scan.stl contains invalid vertices');
   });
 
   it('skips text facets with coincident corners and keeps the next normal', async () => {
