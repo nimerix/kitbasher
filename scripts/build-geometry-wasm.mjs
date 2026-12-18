@@ -7,10 +7,11 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
-  packing: ['search', 'matches', 'faces', 'weld', 'sequence', 'vertices', 'fits'],
+  packing: ['search', 'matches', 'faces', 'sequence', 'vertices'],
   proximity: ['sweep'],
   refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit'],
   spatial: ['build'],
+  topology: ['weld', 'fits'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
 })) {
   const dir = mkdtempSync(join(tmpdir(), `kitbasher-${name}-`));

@@ -4,12 +4,12 @@ import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
 import {
   encodeValues,
-  indicesInRange,
   packedPositionReader,
   matchesFlatNormals,
   positionTable,
   type PositionTable,
 } from './packing-kernel';
+import { indicesInRange } from './topology-kernel';
 import { binaryGeometry, maxBufferBytes } from './geometry';
 import type { BinaryGeometry, PackedAttribute, PackedBlock, PackedLayout } from './types';
 

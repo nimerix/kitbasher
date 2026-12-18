@@ -25,7 +25,7 @@ import {
 import { geometryKey, restoreGeometry, snapshotGeometry } from '../../src/core/geometry-transfer';
 import { assertClosed, mergedPart } from '../../src/core/merge';
 import { MeshProcessor, processMesh } from '../../src/core/mesh-processing';
-import { weldPositions } from '../../src/core/packing-kernel';
+import { weldPositions } from '../../src/core/topology-kernel';
 import {
   hasClosedEdges,
   weldedPositionIndex,

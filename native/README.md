@@ -33,11 +33,11 @@ after editing any of the following sources.
   It writes meshoptimizer 1.3 index sequences and level 1 vertex blocks for
   12-byte triples (see [license](../src/vendor/meshoptimizer/LICENSE.md)).
   The encoder reuses the hash buckets after the last lookup. Separate
-  attributes use at most 25 MiB per block. On reopen, it checks unsigned
-  triangle indices in 256 KiB tiles, expands shared positions and computes
-  missing flat normals. Stored normals take precedence.
-  Its topology lookup walks corners in face order and shares the position table
-  implementation. Exact export, seam welding and Boolean operations use their
+  attributes use at most 25 MiB per block. On reopen, it expands shared
+  positions and computes missing flat normals. Stored normals take precedence.
+- `topology.c` checks unsigned triangle indices in 256 KiB tiles and walks
+  corners in face order. It shares `position-table.h` with the scene encoder
+  so editing workers can omit the codec. Exact export, seam welding and Boolean operations use their
   own comparison rules. More than 2.5 million distinct positions or a quantized
   value outside the signed 32-bit range falls back to JavaScript.
 - `proximity.c` sweeps distances through a preview grid.
@@ -49,10 +49,9 @@ The script needs Clang with a wasm32 target and `wasm-ld`. Set `CLANG` and
 `WASM_LD` to override their paths. Keep the default floating-point order
 and disable fused multiply-add.
 
-Each job has private memory capped at 128 MiB. Packing, Refine, Warp and
-spatial indexing use SIMD. Warp shares work vectors with JavaScript across
-drag frames. All five
-kernels fall back to JavaScript if the module cannot run. The separate
+Each job has private memory capped at 128 MiB. All kernels except proximity
+use SIMD. Warp shares work vectors with JavaScript across drag frames.
+All six fall back to JavaScript if the module cannot run. The separate
 meshoptimizer codec used by scene files still requires WebAssembly.
 
 Compare the compiled and fallback paths with

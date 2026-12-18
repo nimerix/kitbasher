@@ -14,11 +14,11 @@ import { export3mf, exportStl } from '../../src/core/files';
 import { computedNormals } from '../../src/core/mesh-arrays';
 import {
   encodeValues,
-  indicesInRange,
   packedPositionReader,
   matchesFlatNormals,
   positionTable,
 } from '../../src/core/packing-kernel';
+import { indicesInRange } from '../../src/core/topology-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
   parseScene,

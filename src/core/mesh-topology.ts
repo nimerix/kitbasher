@@ -1,5 +1,5 @@
 import { directAttribute, packedVectors } from './mesh-arrays';
-import { weldPositions } from './packing-kernel';
+import { weldPositions } from './topology-kernel';
 import type { BufferGeometry } from 'three';
 
 /** First-use vertex order without strings or copied attributes. Closed-edge

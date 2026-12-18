@@ -11,7 +11,7 @@ import {
 } from 'three';
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { indicesInRange } from './packing-kernel';
+import { indicesInRange } from './topology-kernel';
 import {
   computedNormals,
   finiteVectors,

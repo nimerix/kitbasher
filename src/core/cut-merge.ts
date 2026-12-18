@@ -1,4 +1,4 @@
-import { weldPositions } from './packing-kernel';
+import { weldPositions } from './topology-kernel';
 
 // Manifold 4.0.0 sorts open vertices by 10-bit Morton cells, with x
 // taking the high bit of each triplet. Only distinct seam points need it.
