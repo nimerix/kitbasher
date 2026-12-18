@@ -122,6 +122,19 @@ u32 matches(const float *positions, const float *normals, u32 count, double drif
 // Expand a tile in source order. Check every id before reading a vertex.
 // The caller uses the first missing id to decide which positions to include in bounds.
 int faces(const float *distinct, u32 limit, const u32 *map, u32 count, float *p, float *n, u32 next) {
+    if (!n) {
+        // Stored normals are part of the model. Only expand positions.
+        for (u32 i = 0; i < count; i++) {
+            u32 at = map[i];
+            if (at >= limit)
+                return -1;
+            next += at == next;
+            p[i * 3] = distinct[at * 3];
+            p[i * 3 + 1] = distinct[at * 3 + 1];
+            p[i * 3 + 2] = distinct[at * 3 + 2];
+        }
+        return (int)next;
+    }
     for (u32 i = 0; i < count; i += 3, p += 9, n += 9) {
         for (u32 j = 0; j < 3; j++) {
             u32 at = map[i + j];

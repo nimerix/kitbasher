@@ -14,7 +14,7 @@ import { export3mf, exportStl } from '../../src/core/files';
 import { computedNormals } from '../../src/core/mesh-arrays';
 import {
   encodeValues,
-  flatFaceReader,
+  packedPositionReader,
   matchesFlatNormals,
   positionTable,
 } from '../../src/core/packing-kernel';
@@ -410,7 +410,7 @@ describe('packed meshes', () => {
     try {
       expect(await positionTable(bits, pause)).toBeNull();
       expect(matchesFlatNormals(points, normals, 1e-3)).toBeNull();
-      expect(flatFaceReader(points.length / 3, table!.distinct.length / 3)).toBeNull();
+      expect(packedPositionReader(points.length / 3, table!.distinct.length / 3)).toBeNull();
       const portable = await file();
       expect(
         Buffer.from(await fast.arrayBuffer()).equals(Buffer.from(await portable.arrayBuffer())),
@@ -492,7 +492,7 @@ describe('packed meshes', () => {
     const table = (await positionTable(new Uint32Array(points.buffer), async () => {}))!;
     const count = table.map.length;
     const distinct = table.distinct.length / 3;
-    const reader = flatFaceReader(count, distinct)!;
+    const reader = packedPositionReader(count, distinct)!;
     new Uint32Array(reader.distinct.buffer, reader.distinct.byteOffset, table.distinct.length).set(
       table.distinct,
     );
@@ -502,7 +502,7 @@ describe('packed meshes', () => {
     const result = reader.expand(ids, restored)!;
     expect(result.next).toBe(distinct);
     expect(same(restored, points)).toBe(true);
-    expect(same(result.normals, computedNormals(points))).toBe(true);
+    expect(same(result.normals!, computedNormals(points))).toBe(true);
 
     // An unused id must prevent taking the bounds from the shared table.
     ids.set(table.map);
@@ -512,9 +512,25 @@ describe('packed meshes', () => {
     ids[count - 1] = distinct;
     expect(reader.expand(ids, restored)).toBeUndefined();
     expect(reader.expand(ids.subarray(1), restored)).toBeUndefined();
-    expect(flatFaceReader(count - 1, distinct)).toBeNull();
-    expect(flatFaceReader(count, count + 1)).toBeNull();
-    expect(flatFaceReader(12_000_000, 12_000_000)).toBeNull();
+    expect(packedPositionReader(count - 1, distinct)).toBeNull();
+    expect(packedPositionReader(count, count + 1)).toBeNull();
+    expect(packedPositionReader(12_000_000, 12_000_000)).toBeNull();
+  });
+
+  it('expands positions without synthesizing normals for stored and indexed attributes', async () => {
+    // Deliberately uneven vertex count. Indexed input groups indices into faces.
+    const count = 100_001;
+    const reader = packedPositionReader(count, 3, false)!;
+    const ids = Uint32Array.from({ length: count }, (_, i) => i % 3);
+    reader.distinct.set([1, 2, -0, -4, 5, 6, 0, 8, 9]);
+    const restored = new Float32Array(count * 3);
+    const result = reader.expand(ids, restored)!;
+    expect(result.normals).toBeUndefined();
+    expect(result.next).toBe(3);
+    expect(restored.slice(0, 9)).toEqual(reader.distinct);
+    expect(restored.slice(-6)).toEqual(reader.distinct.slice(0, 6));
+    ids[count - 1] = 3;
+    expect(reader.expand(ids, restored)).toBeUndefined();
   });
 
   it('bounds only the expanded positions when a file has unused distinct values', async () => {

@@ -4,7 +4,7 @@ import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
 import {
   encodeValues,
-  flatFaceReader,
+  packedPositionReader,
   matchesFlatNormals,
   positionTable,
   type PositionTable,
@@ -465,15 +465,18 @@ export async function unpackMesh(
     return result;
   };
 
-  const faces =
-    layout.positions.map && !layout.indices && !layout.normals
-      ? flatFaceReader(vertices, total(layout.positions.blocks))
-      : null;
+  const reader = layout.positions.map
+    ? packedPositionReader(
+        vertices,
+        total(layout.positions.blocks),
+        !layout.indices && !layout.normals,
+      )
+    : null;
   const distinct = await values(
     layout.positions.blocks,
     !!layout.positions.map,
     'position',
-    faces?.distinct,
+    reader?.distinct,
   );
   let positions = distinct;
   let bounds = distinct;
@@ -490,8 +493,8 @@ export async function unpackMesh(
     );
     const limit = distinct.length / 3;
     let next = 0;
-    if (faces) {
-      const output = faces.expand(map, positions);
+    if (reader) {
+      const output = reader.expand(map, positions);
       if (!output) throw invalid();
       flat = output.normals;
       next = output.next;

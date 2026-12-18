@@ -163,28 +163,31 @@ export function matchesFlatNormals(
 }
 
 // The mesh decoder writes the shared positions directly into private
-// kernel memory. Reuse one small tile for map entries and both outputs.
-export function flatFaceReader(vertices: number, distinctCount: number) {
+// kernel memory. A tile expands the positions regardless of how normals
+// are stored. Generate flat normals only on a non-indexed mesh without them.
+export function packedPositionReader(vertices: number, distinctCount: number, compute = true) {
   const block = 3 * 2048;
   if (
     !Number.isSafeInteger(vertices) ||
     vertices < 100_000 ||
-    vertices % 3 ||
+    (compute && vertices % 3) ||
     !Number.isSafeInteger(distinctCount) ||
     distinctCount < 1 ||
     distinctCount > vertices
   )
     return null;
-  const job = kernel(distinctCount * 12 + 28 * block);
+  const job = kernel(distinctCount * 12 + (compute ? 28 : 16) * block);
   if (!job) return null;
   const distinct = new Float32Array(job.buffer, page, distinctCount * 3);
   const ids = new Uint32Array(job.buffer, page + distinct.byteLength, block);
   const pos = new Float32Array(job.buffer, ids.byteOffset + ids.byteLength, block * 3);
-  const norm = new Float32Array(job.buffer, pos.byteOffset + pos.byteLength, block * 3);
+  const norm = compute
+    ? new Float32Array(job.buffer, pos.byteOffset + pos.byteLength, block * 3)
+    : undefined;
   const faces = job.exports.faces as (...args: number[]) => number;
   function expand(map: Uint32Array, positions: Float32Array) {
     if (map.length !== vertices || positions.length !== 3 * vertices) return;
-    const normals = new Float32Array(positions.length);
+    const normals = compute ? new Float32Array(positions.length) : undefined;
     let next = 0;
     for (let i = 0; i < map.length; i += block) {
       const n = Math.min(block, map.length - i);
@@ -195,12 +198,12 @@ export function flatFaceReader(vertices: number, distinctCount: number) {
         ids.byteOffset,
         n,
         pos.byteOffset,
-        norm.byteOffset,
+        norm?.byteOffset ?? 0,
         next,
       );
       if (next < 0) return;
       positions.set(n === block ? pos : pos.subarray(0, n * 3), i * 3);
-      normals.set(n === block ? norm : norm.subarray(0, n * 3), i * 3);
+      if (normals && norm) normals.set(n === block ? norm : norm.subarray(0, n * 3), i * 3);
     }
     return { normals, next };
   }
