@@ -102,6 +102,15 @@ directly in the current tree. The native diagnostic needs a matching build
 of the compute worker and writes `/tmp/kitbasher-integrated-acceleration.json`.
 Save a copy between builds.
 
+To check an existing STL locally, set `KITBASHER_SCAN_FILE` to its path and run
+`npx vitest run tests/unit/scan-file-benchmark.test.ts --reporter=verbose`.
+The test reads the file once and uses the same in-memory filename and part ID
+on both builds. `KITBASHER_SCAN_RUNS` sets the number of repeats after the
+first run. Set `KITBASHER_SCAN_DEEP` to a positive repeat count to include
+feature detection, Clean, Hard surface and reconstruction. Large scans can
+take minutes. Compare the saved scene, export, topology and edit digests
+before comparing times. The test never writes to the source file.
+
 Use a separate temporary output directory per build. The workflow
 test emits JSON with raw observations after one warmup. The mesh, movement,
 Warp and Refine diagnostics write JSON under `kitbasher-performance` in
@@ -161,7 +170,10 @@ history, invalidation and implementation limits independently of these timings.
   independent transferable arrays. Batch local recovery writes and publish
   the replacement only when its meshes are ready. Unused positions in a
   packed table must not expand the visible mesh bounds.
-- Stream packed position lookups and flat normal checks in tiles. Yield to
+- Reuse the position table for meshoptimizer vertex and index encoding.
+  On reopen, expand shared positions in tiles. Generate missing flat normals
+  only for unindexed faces and validate index ranges before using the mesh.
+  Separate the scene encoder from the topology used by editing workers. Yield to
   the page between stages when a slice exceeds 20 ms. A single codec call
   can still take longer than this.
 - Count edge incidences by endpoint. Closedness checks and Boolean preparation
