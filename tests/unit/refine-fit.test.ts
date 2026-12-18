@@ -358,6 +358,7 @@ describe('shapeDistance and projectToShape', () => {
     { kind: 'sphere', center: [1, 0, -1], radius: -2 },
     { kind: 'cylinder', point: [0, 1, 0], axis: [0, 0, 1], radius: 0.7 },
     { kind: 'cylinder', point: [0, 1, 0], axis: [0, 0, 1], radius: -0.7 },
+    { kind: 'cylinder', point: [2, -1.5, 0.1], axis: [0.6, 0.8, 0], radius: -2.5 },
     { kind: 'cone', apex: [0, 2, 0], axis: [0, -1, 0], angle: 0.4 },
     { kind: 'cone', apex: [0, 2, 0], axis: [0, 1, 0], angle: Math.PI - 0.4 },
   ];

@@ -1148,6 +1148,11 @@ export function fitAuto(points: Float32Array, normals: Float32Array, noise: numb
   return result;
 }
 
+function cylinderRadius(x: number, y: number, z: number, axis: Vec3) {
+  const along = x * axis[0] + y * axis[1] + z * axis[2];
+  return Math.sqrt(Math.max(0, x * x + y * y + z * z - along * along));
+}
+
 /** Signed distance, positive on the side the fitted points' normals face. */
 export function shapeDistance(shape: Shape, x: number, y: number, z: number): number {
   switch (shape.kind) {
@@ -1167,8 +1172,7 @@ export function shapeDistance(shape: Shape, x: number, y: number, z: number): nu
       const dx = x - p[0],
         dy = y - p[1],
         dz = z - p[2];
-      const h = dx * a[0] + dy * a[1] + dz * a[2];
-      const rho = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - h * h));
+      const rho = cylinderRadius(dx, dy, dz, a);
       return Math.sign(shape.radius) * (rho - Math.abs(shape.radius));
     }
     case 'cone': {
@@ -1448,9 +1452,37 @@ function normalAt(shape: Shape, x: number, y: number, z: number, out: Float64Arr
   const a = x + h,
     b = y + h,
     c = z + h;
-  out[0] = shapeDistance(shape, a, y, z) - shapeDistance(shape, a - 2 * h, y, z);
-  out[1] = shapeDistance(shape, x, b, z) - shapeDistance(shape, x, b - 2 * h, z);
-  out[2] = shapeDistance(shape, x, y, c) - shapeDistance(shape, x, y, c - 2 * h);
+  // A round surface needs six distances in the same frame. Share the
+  // unperturbed coordinates, but add each offset before subtracting the origin.
+  if (shape.kind === 'sphere') {
+    const p = shape.center;
+    const dx = x - p[0],
+      dy = y - p[1],
+      dz = z - p[2];
+    const sign = Math.sign(shape.radius),
+      radius = Math.abs(shape.radius);
+    const distance = (x: number, y: number, z: number) => sign * (Math.hypot(x, y, z) - radius);
+    out[0] = distance(a - p[0], dy, dz) - distance(a - 2 * h - p[0], dy, dz);
+    out[1] = distance(dx, b - p[1], dz) - distance(dx, b - 2 * h - p[1], dz);
+    out[2] = distance(dx, dy, c - p[2]) - distance(dx, dy, c - 2 * h - p[2]);
+  } else if (shape.kind === 'cylinder') {
+    const p = shape.point,
+      axis = shape.axis;
+    const dx = x - p[0],
+      dy = y - p[1],
+      dz = z - p[2];
+    const sign = Math.sign(shape.radius),
+      radius = Math.abs(shape.radius);
+    const distance = (x: number, y: number, z: number) =>
+      sign * (cylinderRadius(x, y, z, axis) - radius);
+    out[0] = distance(a - p[0], dy, dz) - distance(a - 2 * h - p[0], dy, dz);
+    out[1] = distance(dx, b - p[1], dz) - distance(dx, b - 2 * h - p[1], dz);
+    out[2] = distance(dx, dy, c - p[2]) - distance(dx, dy, c - 2 * h - p[2]);
+  } else {
+    out[0] = shapeDistance(shape, a, y, z) - shapeDistance(shape, a - 2 * h, y, z);
+    out[1] = shapeDistance(shape, x, b, z) - shapeDistance(shape, x, b - 2 * h, z);
+    out[2] = shapeDistance(shape, x, y, c) - shapeDistance(shape, x, y, c - 2 * h);
+  }
   const length = Math.hypot(out[0], out[1], out[2]);
   if (length > 0) for (let k = 0; k < 3; k++) out[k] /= length;
   return length;
