@@ -11,7 +11,8 @@ import {
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { strFromU8, unzipSync } from 'fflate';
 import { export3mf, exportStl } from '../../src/core/files';
-import { matchesFlatNormals, positionTable } from '../../src/core/packing-kernel';
+import { computedNormals } from '../../src/core/mesh-arrays';
+import { flatFaceReader, matchesFlatNormals, positionTable } from '../../src/core/packing-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
   parseScene,
@@ -404,6 +405,7 @@ describe('packed meshes', () => {
     try {
       expect(await positionTable(bits, pause)).toBeNull();
       expect(matchesFlatNormals(points, normals, 1e-3)).toBeNull();
+      expect(flatFaceReader(points.length / 3, table!.distinct.length / 3)).toBeNull();
       const portable = await file();
       expect(
         Buffer.from(await fast.arrayBuffer()).equals(Buffer.from(await portable.arrayBuffer())),
@@ -411,6 +413,37 @@ describe('packed meshes', () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it('expands tiles in place with exact flat normals and checks every corner id', async () => {
+    const points = values(scan(192), 'position');
+    points.set([0, 1, 0, -0, 1, 0, 1, 2, 3]);
+    const table = (await positionTable(new Uint32Array(points.buffer), async () => {}))!;
+    const count = table.map.length;
+    const distinct = table.distinct.length / 3;
+    const reader = flatFaceReader(count, distinct)!;
+    new Uint32Array(reader.distinct.buffer, reader.distinct.byteOffset, table.distinct.length).set(
+      table.distinct,
+    );
+    const restored = new Float32Array(points.length);
+    const ids = new Uint32Array(restored.buffer, count * 8, count);
+    ids.set(table.map);
+    const result = reader.expand(ids, restored)!;
+    expect(result.next).toBe(distinct);
+    expect(same(restored, points)).toBe(true);
+    expect(same(result.normals, computedNormals(points))).toBe(true);
+
+    // An unused id must prevent taking the bounds from the shared table.
+    ids.set(table.map);
+    for (let i = 0; i < count; i++) if (ids[i] === 1) ids[i] = 2;
+    expect(reader.expand(ids, restored)?.next).toBe(1);
+    ids.set(table.map);
+    ids[count - 1] = distinct;
+    expect(reader.expand(ids, restored)).toBeUndefined();
+    expect(reader.expand(ids.subarray(1), restored)).toBeUndefined();
+    expect(flatFaceReader(count - 1, distinct)).toBeNull();
+    expect(flatFaceReader(count, count + 1)).toBeNull();
+    expect(flatFaceReader(12_000_000, 12_000_000)).toBeNull();
   });
 
   it('bounds only the expanded positions when a file has unused distinct values', async () => {

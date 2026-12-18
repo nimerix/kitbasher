@@ -2,7 +2,7 @@ import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
-import { matchesFlatNormals, positionTable } from './packing-kernel';
+import { flatFaceReader, matchesFlatNormals, positionTable } from './packing-kernel';
 import { binaryGeometry, maxBufferBytes } from './geometry';
 import type { BinaryGeometry, PackedAttribute, PackedBlock, PackedLayout } from './types';
 
@@ -408,10 +408,20 @@ export async function unpackMesh(
     return target;
   };
   const total = (blocks: PackedBlock[]) => blocks.reduce((sum, [count]) => sum + count, 0);
-  const values = async (blocks: PackedBlock[], shared: boolean, name: string) => {
+  const values = async (
+    blocks: PackedBlock[],
+    shared: boolean,
+    name: string,
+    target?: Float32Array,
+  ) => {
     // Values written as they are in memory are read straight into place.
     const result = shared
-      ? await decode(blocks, new Float32Array(total(blocks) * 3), 12, 'decodeVertexBuffer')
+      ? await decode(
+          blocks,
+          target ?? new Float32Array(total(blocks) * 3),
+          12,
+          'decodeVertexBuffer',
+        )
       : new Float32Array(await take(blocks));
     // Checked before they are repeated, so each value is checked once.
     if (!finiteVectors(result)) throw new Error(`The mesh has invalid vertex ${name}s.`);
@@ -420,20 +430,36 @@ export async function unpackMesh(
   const attribute = async (packedAttribute: PackedAttribute, name: string) => {
     const stored = await values(packedAttribute.blocks, packedAttribute.per !== 'vertex', name);
     if (packedAttribute.per === 'vertex') return stored;
-    const repeat = packedAttribute.per === 'face' ? 3 : vertices;
     const result = new Float32Array(vertices * 3);
-    for (let i = 0, to = 0; i < stored.length; i += 3)
-      for (let n = 0; n < repeat; n++) {
-        result[to++] = stored[i];
-        result[to++] = stored[i + 1];
-        result[to++] = stored[i + 2];
+    if (packedAttribute.per === 'face') {
+      for (let i = 0, to = 0; i < stored.length; i += 3, to += 9) {
+        result[to] = result[to + 3] = result[to + 6] = stored[i];
+        result[to + 1] = result[to + 4] = result[to + 7] = stored[i + 1];
+        result[to + 2] = result[to + 5] = result[to + 8] = stored[i + 2];
       }
+    } else {
+      for (let i = 0; i < result.length; i += 3) {
+        result[i] = stored[0];
+        result[i + 1] = stored[1];
+        result[i + 2] = stored[2];
+      }
+    }
     return result;
   };
 
-  const distinct = await values(layout.positions.blocks, !!layout.positions.map, 'position');
+  const faces =
+    layout.positions.map && !layout.indices && !layout.normals
+      ? flatFaceReader(vertices, total(layout.positions.blocks))
+      : null;
+  const distinct = await values(
+    layout.positions.blocks,
+    !!layout.positions.map,
+    'position',
+    faces?.distinct,
+  );
   let positions = distinct;
   let bounds = distinct;
+  let flat: Float32Array | undefined;
   if (layout.positions.map) {
     // Expand each id into three floats in place. The ith write ends at 3i + 2,
     // before the next unread id at 2 * vertices + i + 1.
@@ -446,13 +472,20 @@ export async function unpackMesh(
     );
     const limit = distinct.length / 3;
     let next = 0;
-    for (let i = 0; i < vertices; i++) {
-      const from = map[i];
-      if (from >= limit) throw invalid();
-      if (from === next) next++;
-      positions[i * 3] = distinct[from * 3];
-      positions[i * 3 + 1] = distinct[from * 3 + 1];
-      positions[i * 3 + 2] = distinct[from * 3 + 2];
+    if (faces) {
+      const output = faces.expand(map, positions);
+      if (!output) throw invalid();
+      flat = output.normals;
+      next = output.next;
+    } else {
+      for (let i = 0; i < vertices; i++) {
+        const from = map[i];
+        if (from >= limit) throw invalid();
+        if (from === next) next++;
+        positions[i * 3] = distinct[from * 3];
+        positions[i * 3 + 1] = distinct[from * 3 + 1];
+        positions[i * 3 + 2] = distinct[from * 3 + 2];
+      }
     }
     // Our encoder numbers positions in order of first use. Only use that
     // smaller array for bounds when we have seen every id in the map.
@@ -473,7 +506,7 @@ export async function unpackMesh(
   }
   geometry.setAttribute(
     'normal',
-    new BufferAttribute(normals ?? computedNormals(positions, indices), 3),
+    new BufferAttribute(normals ?? flat ?? computedNormals(positions, indices), 3),
   );
   setMeshBounds(geometry, bounds);
   // Saving an opened scene writes these bytes again instead of packing the mesh a second time.

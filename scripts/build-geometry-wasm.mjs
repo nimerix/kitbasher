@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
-  packing: ['search', 'matches'],
+  packing: ['search', 'matches', 'faces'],
   proximity: ['sweep'],
   refine: ['ring', 'gather', 'sharpen'],
   spatial: ['build'],
