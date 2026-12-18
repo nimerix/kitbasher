@@ -1,6 +1,6 @@
 import { BufferAttribute, BufferGeometry, Matrix3, Sphere, Triangle, Vector3 } from 'three';
 import { packedVectors, setMeshBounds } from './mesh-arrays';
-import { partMatrix, triangleCount, vec, worldNormal, worldPoint } from './geometry';
+import { partMatrix, triangleCount, vec } from './geometry';
 import type { BrushPlaneSettings, Part, SurfacePair, SurfacePatch, SurfacePoint } from './types';
 
 export const contactColors = ['#eda763', '#80cbc4', '#bba3ed', '#e8bf67', '#88b4f1', '#e38faf'];
@@ -257,11 +257,12 @@ export function facesUnderBrush(
     return [];
   const matrix = partMatrix(part),
     normalMatrix = new Matrix3().getNormalMatrix(matrix);
-  const center = worldPoint(part, hit),
-    normal = worldNormal(part, hit);
+  const center = vec(hit.point).applyMatrix4(matrix),
+    normal = vec(hit.normal).applyMatrix3(normalMatrix).normalize();
   const reference = options.patch?.seed ?? hit;
-  const planePoint = worldPoint(part, reference),
-    planeNormal = worldNormal(part, reference);
+  const planePoint = reference === hit ? center : vec(reference.point).applyMatrix4(matrix),
+    planeNormal =
+      reference === hit ? normal : vec(reference.normal).applyMatrix3(normalMatrix).normalize();
   const plane = options.plane,
     cosine = Math.cos(((plane?.angle ?? 20) * Math.PI) / 180);
   const localSphere = new Sphere(vec(hit.point), radius / Math.min(...part.scale.map(Math.abs)));
@@ -286,6 +287,12 @@ export function facesUnderBrush(
       .normalize();
     if (candidateNormal.dot(normal) < 0.2) return false;
     world.a.copy(triangle.a).applyMatrix4(matrix);
+    // Any vertex inside proves intersection. A constrained brush still
+    // needs all three vertices to stay within the seed plane's tolerance.
+    if (!plane?.enabled && world.a.distanceToSquared(center) < radius * radius) {
+      graph.mark(face, stroke);
+      return false;
+    }
     world.b.copy(triangle.b).applyMatrix4(matrix);
     world.c.copy(triangle.c).applyMatrix4(matrix);
     if (
