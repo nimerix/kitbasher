@@ -6,7 +6,10 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { createGzip } from 'node:zlib';
 import type { BufferGeometry } from 'three';
 import {
   appendGeometry,
@@ -45,6 +48,13 @@ const defaultAppDirectory = () => fileURLToPath(new URL('../dist/', import.meta.
 const meshKey = /^[\w-]{1,64}$/;
 // A JSON string past this length cannot be parsed. Meshes travel separately, so a scene never nears it.
 const maxEditBytes = 256 * 2 ** 20;
+
+function acceptsGzip(request: IncomingMessage) {
+  return request.headers['accept-encoding']?.split(',').some((entry) => {
+    const gzip = /^\s*gzip\s*(?:;\s*q\s*=\s*([\d.]+))?\s*$/i.exec(entry);
+    return gzip && (gzip[1] === undefined || Number(gzip[1]) > 0);
+  });
+}
 
 function bodyOf(geometry: BufferGeometry) {
   const parts: BlobPart[] = [];
@@ -379,8 +389,8 @@ export class LiveView {
     if (path === 'live/events') return this.events(response, network);
     if (path === 'live/compute') return this.reply(response, 200, nativeMeshPolicy());
     if (path.startsWith('live/geometry/'))
-      return this.geometry(path.slice('live/geometry/'.length), response);
-    this.file(path.endsWith('/') || !path ? path + 'index.html' : path, response);
+      return this.geometry(path.slice('live/geometry/'.length), request, response, network);
+    return this.file(path.endsWith('/') || !path ? path + 'index.html' : path, request, response);
   }
 
   /** Trades the code a person typed for the address of the scene. */
@@ -564,29 +574,31 @@ export class LiveView {
     if (!network && this.shared) response.write(this.shareMessage());
   }
 
-  private geometry(key: string, response: ServerResponse) {
+  private geometry(
+    key: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+    network: boolean,
+  ) {
     const geometry = this.document.mesh(key);
     if (!geometry) {
       response.writeHead(404).end();
       return;
     }
     const data = new Blob(bodyOf(geometry).parts);
+    // Bound compression work on loopback, where large scans can be read at memory speed.
+    const gzip = data.size >= 1024 && (network || data.size <= 2 ** 20) && acceptsGzip(request);
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
-      'Content-Length': data.size,
+      'Cache-Control': 'no-store',
+      Vary: 'Accept-Encoding',
+      ...(gzip ? { 'Content-Encoding': 'gzip' } : { 'Content-Length': data.size }),
     });
-    void (async () => {
-      const reader = data.stream().getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done || response.destroyed) break;
-        if (!response.write(value)) await new Promise((resume) => response.once('drain', resume));
-      }
-      response.end();
-    })().catch(() => response.destroy());
+    const stream = Readable.fromWeb(data.stream());
+    return gzip ? pipeline(stream, createGzip({ level: 1 }), response) : pipeline(stream, response);
   }
 
-  private file(path: string, response: ServerResponse) {
+  private file(path: string, request: IncomingMessage, response: ServerResponse) {
     const root = resolve(this.appDirectory);
     const file = resolve(root, path);
     if (
@@ -597,8 +609,15 @@ export class LiveView {
       response.writeHead(404).end();
       return;
     }
+    const extension = extname(file).toLowerCase();
+    const versioned = /^assets\/[^/]+-[\w-]{8}\.\w+$/.test(path);
+    const compressible = versioned && ['.js', '.css', '.wasm'].includes(extension);
+    const gzip = compressible && acceptsGzip(request);
     response.writeHead(200, {
-      'Content-Type': contentTypes[extname(file).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Type': contentTypes[extension] ?? 'application/octet-stream',
+      ...(versioned ? { 'Cache-Control': 'private, max-age=31536000, immutable' } : {}),
+      ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+      ...(gzip ? { 'Content-Encoding': 'gzip' } : {}),
       ...(process.env.KITBASHER_CROSS_ORIGIN_ISOLATED === '1'
         ? {
             'Cross-Origin-Opener-Policy': 'same-origin',
@@ -606,7 +625,8 @@ export class LiveView {
           }
         : {}),
     });
-    createReadStream(file).pipe(response);
+    const stream = createReadStream(file);
+    return gzip ? pipeline(stream, createGzip({ level: 4 }), response) : pipeline(stream, response);
   }
 }
 

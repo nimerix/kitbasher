@@ -17,6 +17,7 @@ beforeAll(async () => {
   await mkdir(join(folder, 'app', 'assets'), { recursive: true });
   await writeFile(join(folder, 'app', 'index.html'), '<title>Kitbasher</title>');
   await writeFile(join(folder, 'app', 'assets', 'main.js'), 'export {}');
+  await writeFile(join(folder, 'app', 'assets', 'main-a3fBE_-8.js'), 'export {}');
   await writeFile(join(folder, 'secret.txt'), 'private');
 });
 afterAll(() => rm(folder, { recursive: true, force: true }));
@@ -341,6 +342,47 @@ describe('live view', () => {
     expect((await fetchRaw(url.origin)).status).toBe(404);
     expect((await fetchRaw(`${url.origin}/assets/main.js`)).status).toBe(404);
     expect((await fetchRaw(`${url.origin}/${'0'.repeat(32)}/`)).status).toBe(404);
+  });
+
+  it('compresses versioned assets only when accepted and caches them privately', async () => {
+    const { base } = await start();
+    const url = base + 'assets/main-a3fBE_-8.js';
+    const get = (encoding: string) => fetch(url, { headers: { 'Accept-Encoding': encoding } });
+    const compressed = await get('deflate, gzip;q=0.8');
+    expect(compressed.headers.get('Vary')).toBe('Accept-Encoding');
+    expect(compressed.headers.get('Content-Encoding')).toBe('gzip');
+    expect(compressed.headers.get('Cache-Control')).toBe('private, max-age=31536000, immutable');
+    expect(await compressed.text()).toBe('export {}');
+    for (const encoding of ['gzip; q=0.000, br', 'identity']) {
+      const raw = await get(encoding);
+      expect(raw.headers.has('Content-Encoding')).toBe(false);
+      expect(await raw.text()).toBe('export {}');
+    }
+    for (const path of ['', 'assets/main.js']) {
+      const response = await fetch(base + path);
+      expect(response.headers.get('Cache-Control') ?? '').not.toContain('immutable');
+      await response.text();
+    }
+  });
+
+  it('streams the same geometry bytes with and without compression', async () => {
+    const { base } = await start();
+    await client.callTool({ name: 'new_scene', arguments: { sample: true } });
+    const first = await nextScene(
+      base + 'live/events',
+      (message) => message.scene.parts.length > 0,
+    );
+    first.close();
+    const key = first.message.scene.parts[0].geometry;
+    const url = base + 'live/geometry/' + key;
+    const raw = await fetch(url, { headers: { 'Accept-Encoding': 'identity' } });
+    const compressed = await fetch(url, { headers: { 'Accept-Encoding': 'gzip' } });
+    expect(raw.headers.has('Content-Encoding')).toBe(false);
+    expect(compressed.headers.get('Content-Encoding')).toBe('gzip');
+    expect(compressed.headers.get('Cache-Control')).toBe('no-store');
+    const bytes = Buffer.from(await compressed.arrayBuffer());
+    expect(bytes.equals(Buffer.from(await raw.arrayBuffer()))).toBe(true);
+    validateLayout(first.message.geometries[key], 0, bytes.length);
   });
 
   it('never serves files outside the app', async () => {
