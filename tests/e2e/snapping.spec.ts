@@ -223,7 +223,14 @@ test('the Part chooser leads back to the mover after placing a target line', asy
   const guides = page.getByRole('button', { name: 'Snap guides', exact: true });
   await guides.click();
   await chooser.selectOption('body');
-  await expect(page.getByText(/Arm.*Move part.*Release snap/)).toBeVisible();
+  const hint = page.locator('.anchor-help[role="status"]');
+  await expect(hint).toContainText(/Arm is snapped here.*Move part/);
+  await expect(hint).not.toContainText('to move it here');
+  await page.getByRole('button', { name: /^Line 1/ }).click();
+  await page.keyboard.press('ControlOrMeta+d');
+  await expect(chooser).not.toHaveValue('body');
+  await expect(hint).toContainText(/Arm.*Move part.*Release snap to move it here/);
+  expect((await snapshot(page)).joints).toEqual(snapped.joints);
   await chooser.selectOption('arm');
   await page.getByRole('button', { name: 'Move part', exact: true }).click();
   await page.getByRole('button', { name: 'Release snap', exact: true }).click();
