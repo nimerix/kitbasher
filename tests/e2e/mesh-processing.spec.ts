@@ -109,6 +109,23 @@ test('decimates in a worker, keeps the original, saves both, and restores with u
   await page.getByRole('button', { name: 'Decimate or remesh…' }).click();
   await page.getByRole('button', { name: 'Prepare mesh' }).click();
   await expect(page.getByRole('button', { name: 'Add processed copy' })).toBeEnabled();
+  const ready = page.getByRole('dialog').getByText(/^Ready:/);
+  const first = await ready.innerText();
+  const percentage = page.getByLabel('Triangles to keep (%)');
+  await percentage.fill('80');
+  await page.getByRole('button', { name: 'Prepare mesh' }).click();
+  await expect(ready).toBeVisible();
+  await expect(ready).not.toHaveText(first);
+  await percentage.fill('25');
+  const jobCount = () =>
+    page.evaluate(async () => {
+      const url = '/src/core/activity.ts';
+      return (await import(url)).useActivity.getState().tasks.length;
+    });
+  const count = await jobCount();
+  await page.getByRole('button', { name: 'Prepare mesh' }).click();
+  await expect(ready).toHaveText(first);
+  expect(await jobCount()).toBe(count);
   await page.getByRole('button', { name: 'Add processed copy' }).click();
   const result = await parts(page);
   expect(result).toHaveLength(2);

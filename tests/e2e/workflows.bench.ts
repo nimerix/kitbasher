@@ -1154,3 +1154,59 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
   console.log(JSON.stringify({ digests: result.digests }));
   report(result.samples);
 });
+
+test('compares settings in the mesh dialog through the next ready frame', async ({ page }) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  await scene.evaluate(async ({ editor, commit }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new BoxGeometry(10, 10, 10, 128, 128, 128);
+    const source = { ...editor().scene.parts[0], id: 'box', geometry, locked: false };
+    editor().setScene({ name: 'Comparison', parts: [source], joints: [] });
+    editor().select(source.id);
+    await commit();
+  });
+  const samples: Record<string, number[]> = {};
+  for (let run = 0; run <= 7; run++) {
+    await scene.evaluate(({ editor }) => editor().setModal('mesh'));
+    const dialog = page.getByRole('dialog');
+    const prepare = async (label: string) => {
+      const result = await dialog
+        .getByRole('button', { name: 'Prepare mesh' })
+        .evaluate(async (button) => {
+          if (!(button instanceof HTMLButtonElement)) throw Error('Expected a prepare button');
+          const root = button.closest('[role=dialog]')!;
+          const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+          await frame();
+          const start = performance.now();
+          button.click();
+          do {
+            await frame();
+            const error = root.querySelector('[role=alert]');
+            if (error) throw Error(error.textContent ?? 'Preparation failed');
+            const ready = root.querySelector('[role=status].export-note');
+            if (ready) return { ms: performance.now() - start, text: ready.textContent };
+          } while (performance.now() - start < 10000);
+          throw Error('No prepared result');
+        });
+      (samples[label + (run ? '' : 'First')] ??= []).push(result.ms);
+      expect(result.text).toMatch(/^Ready:/);
+      return result.text;
+    };
+    const first = await prepare('dialogReduceFrame');
+    const ratio = dialog.getByLabel('Triangles to keep (%)');
+    await ratio.fill('45');
+    expect(await prepare('dialogChangeFrame')).not.toBe(first);
+    await ratio.fill('25');
+    expect(await prepare('dialogReturnFrame')).toBe(first);
+    await dialog.getByRole('radio', { name: 'Voxel remesh' }).click();
+    const remeshed = await prepare('dialogRemeshFrame');
+    await dialog.getByRole('radio', { name: 'Decimate' }).click();
+    expect(await prepare('dialogBackToReduceFrame')).toBe(first);
+    await dialog.getByRole('radio', { name: 'Voxel remesh' }).click();
+    expect(await prepare('dialogBackToRemeshFrame')).toBe(remeshed);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  report(samples);
+});

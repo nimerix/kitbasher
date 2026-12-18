@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
-import type { BufferGeometry } from 'three';
 import { hasAssemblyLinks } from '../core/cut';
 import { triangleCount } from '../core/geometry';
 import { prepareMeshWorker, processMeshInWorker } from '../core/mesh-job';
+import { MeshPreviews, previewKey, type MeshPreview } from '../core/mesh-previews';
+import type { MeshProcessOptions } from '../core/mesh-processing';
 import {
   DEFAULT_REMESH_RESOLUTION,
   isRemeshResolution,
@@ -31,17 +32,17 @@ export function MeshProcessingDialog() {
   const [taskId, setTaskId] = useState<string | null>(null);
   const task = useActivity((state) => state.tasks.find((item) => item.id === taskId));
   const [error, setError] = useState('');
-  const [result, setResult] = useState<{ geometry: BufferGeometry; error: number | null } | null>(
-    null,
-  );
+  const [result, setResult] = useState<MeshPreview | null>(null);
+  const [previews] = useState(() => new MeshPreviews());
   const pending = useRef<AbortController | null>(null);
-  const owned = useRef<BufferGeometry | null>(null);
+  const owned = useRef<MeshPreview | null>(null);
   useEffect(
     () => () => {
       pending.current?.abort();
-      owned.current?.dispose();
+      owned.current?.geometry.dispose();
+      previews.dispose();
     },
-    [],
+    [previews],
   );
   const { part } = input;
   useEffect(() => {
@@ -51,7 +52,7 @@ export function MeshProcessingDialog() {
   const linked = part && hasAssemblyLinks(scene, part);
   const close = () => useEditor.getState().setModal(null);
   const clearResult = () => {
-    owned.current?.dispose();
+    if (owned.current) previews.keep(owned.current);
     owned.current = null;
     setResult(null);
     setError('');
@@ -59,27 +60,31 @@ export function MeshProcessingDialog() {
   const prepare = async () => {
     if (!part) return;
     clearResult();
+    const options: MeshProcessOptions =
+      mode === 'decimate'
+        ? { mode, ratio: percent / 100, error: errorLimit / 100, lockBorder }
+        : { mode, resolution };
+    const key = previewKey(part.geometry, options);
+    const previous = previews.take(key);
+    if (previous) {
+      owned.current = previous;
+      setResult(previous);
+      return;
+    }
     const controller = new AbortController();
     pending.current = controller;
     setBusy(true);
     try {
-      const processed = await processMeshInWorker(
-        part.geometry,
-        mode === 'decimate'
-          ? { mode, ratio: percent / 100, error: errorLimit / 100, lockBorder }
-          : { mode, resolution },
-        controller.signal,
-        {
-          title: `${mode === 'decimate' ? 'Reduce mesh' : 'Remesh surface'} · ${part.name}`,
-          onTask: setTaskId,
-        },
-      );
+      const processed = await processMeshInWorker(part.geometry, options, controller.signal, {
+        title: `${mode === 'decimate' ? 'Reduce mesh' : 'Remesh surface'} · ${part.name}`,
+        onTask: setTaskId,
+      });
       if (controller.signal.aborted) {
         processed.geometry.dispose();
         return;
       }
-      owned.current = processed.geometry;
-      setResult(processed);
+      owned.current = { key, ...processed };
+      setResult(owned.current);
     } catch (error) {
       if (!controller.signal.aborted && (error as Error).name !== 'AbortError')
         setError((error as Error).message);
