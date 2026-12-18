@@ -6327,8 +6327,7 @@ const samePainted = (a: WarpLaid['painted'], b: WarpLaid['painted']) =>
   same(a.seed ?? null, b.seed ?? null) &&
   same(a.featherEdge, b.featherEdge);
 
-const sameLaid = (a: WarpLaid, b: WarpLaid) =>
-  a.density === b.density &&
+const sameWarpRegion = (a: WarpLaid, b: WarpLaid) =>
   a.feather === b.feather &&
   (a.faces === b.faces ||
     (!!a.faces &&
@@ -6470,7 +6469,13 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
   };
   // The same region at the same density keeps its grid, so nothing moves. A region painted or set
   // differently since is a step of its own, which undo paints again without a rebuild.
-  if (!restore && warp.model && warp.laid && sameLaid(warp.laid, laid)) {
+  if (
+    !restore &&
+    warp.model &&
+    warp.laid &&
+    warp.laid.density === density &&
+    sameWarpRegion(warp.laid, laid)
+  ) {
     if (warp.settling) scheduleWarpSettle();
     const repainted = !samePainted(warp.laid.painted, laid.painted);
     useEditor.setState({
@@ -6510,25 +6515,38 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
     painting: false,
     warp: { ...warp, stage: 'building', feather, density },
   });
-  let model: WarpModel, editable: Pick<WarpOutput, 'positions' | 'normals'>;
+  let model: WarpModel, editable: Pick<WarpOutput, 'positions' | 'normals'> | undefined;
   try {
-    const source = binaryGeometry(part.geometry);
-    // The worker returns the private copies we transferred. Use them for the
-    // preview and read rest coordinates directly from the immutable scene.
-    const built = await buildWarpModelJob(
-      {
-        positions: source.positions.slice(),
-        index: source.indices ? new Uint32Array(source.indices) : null,
-        normals: source.normals?.slice() ?? null,
-        matrix: partMatrix(part).elements,
-        faces,
-        density,
-        feather,
-      },
-      controller.signal,
-    );
-    model = { ...built, positions: source.positions, normals: source.normals ?? null };
-    editable = built;
+    const matrix = partMatrix(part).elements;
+    // A feather band can lose its anchors when simplified at another
+    // density. Only an unfeathered region is independent of the grid.
+    if (
+      !feather &&
+      warp.model &&
+      warp.laid &&
+      sameWarpRegion(warp.laid, laid) &&
+      matrix.every((value, i) => Object.is(value, warp.model!.matrix[i]))
+    ) {
+      model = await buildWarpModelJob({ previous: warp.model, density }, controller.signal);
+    } else {
+      const source = binaryGeometry(part.geometry);
+      // The worker returns the private copies we transferred. Use them for the
+      // preview and read rest coordinates directly from the immutable scene.
+      const built = await buildWarpModelJob(
+        {
+          positions: source.positions.slice(),
+          index: source.indices ? new Uint32Array(source.indices) : null,
+          normals: source.normals?.slice() ?? null,
+          matrix,
+          faces,
+          density,
+          feather,
+        },
+        controller.signal,
+      );
+      model = { ...built, positions: source.positions, normals: source.normals ?? null };
+      editable = built;
+    }
   } catch (error) {
     // A newer build or a cancelled session has already taken over.
     if (warpBuild !== build) return;

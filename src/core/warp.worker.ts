@@ -1,9 +1,14 @@
 /// <reference lib="webworker" />
-import { buildWarpModel, type WarpModelInput } from './warp-model';
+import {
+  buildWarpModel,
+  resizeWarpGrid,
+  type WarpGridRequest,
+  type WarpModelInput,
+} from './warp-model';
 
-self.onmessage = async ({ data }: MessageEvent<WarpModelInput>) => {
+self.onmessage = async ({ data }: MessageEvent<WarpModelInput | WarpGridRequest>) => {
   try {
-    const model = await buildWarpModel(data);
+    const model = 'region' in data ? await resizeWarpGrid(data) : await buildWarpModel(data);
     const buffers = new Set<ArrayBufferLike>();
     const collect = (value: unknown) => {
       if (ArrayBuffer.isView(value)) buffers.add(value.buffer);

@@ -29,6 +29,12 @@ export interface WarpRegion {
   interiorVertices: Uint32Array;
 }
 
+/** The only region data needed to lay another grid at a different density. */
+export type WarpGridRegion = Pick<
+  WarpRegion,
+  'weldedCount' | 'role' | 'rest' | 'triangles' | 'adjacencyStart' | 'adjacency'
+>;
+
 /** `pinned` welded vertices are border wherever the region uses them, even with no outside face. */
 export function buildWarpRegion(
   geometry: BufferGeometry,

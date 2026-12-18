@@ -1,7 +1,7 @@
 import { nearestWarpNodes } from './warp-kernel';
 import type { Vec3 } from './types';
 import type { WarpGrid } from './warp-grid';
-import { WarpRole, regionTriangleOf, type WarpRegion } from './warp-region';
+import { WarpRole, regionTriangleOf, type WarpGridRegion, type WarpRegion } from './warp-region';
 
 export const warpBindingNodes = 4;
 
@@ -71,7 +71,11 @@ class MinHeap {
   }
 }
 
-function nearestNodes(region: WarpRegion, grid: WarpGrid, restWorld: Float32Array | Float64Array) {
+function nearestNodes(
+  region: WarpGridRegion,
+  grid: WarpGrid,
+  restWorld: Float32Array | Float64Array,
+) {
   const { weldedCount, adjacencyStart, adjacency } = region;
   const slots = K + 1;
   const foundNode = new Uint32Array(weldedCount * slots);
@@ -106,7 +110,7 @@ function nearestNodes(region: WarpRegion, grid: WarpGrid, restWorld: Float32Arra
 }
 
 export function bindRegion(
-  region: WarpRegion,
+  region: WarpGridRegion,
   grid: WarpGrid,
   restWorld: Float32Array | Float64Array,
 ): WarpBinding {
@@ -185,7 +189,7 @@ export function bindRegion(
 }
 
 /** Area-weighted rest normal of each welded vertex over the region's triangles, unnormalized. */
-function restNormals(region: WarpRegion, restWorld: Float32Array | Float64Array) {
+function restNormals(region: WarpGridRegion, restWorld: Float32Array | Float64Array) {
   const { triangles } = region;
   const normals = new Float64Array(region.weldedCount * 3);
   for (let i = 0; i < triangles.length; i += 3) {

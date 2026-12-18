@@ -1,4 +1,4 @@
-import { WarpRole, type WarpRegion } from './warp-region';
+import { WarpRole, type WarpGridRegion } from './warp-region';
 
 export const warpDensityNodes = [60, 120, 250, 500, 1000, 2000, 4000] as const;
 export const defaultWarpDensity = 3;
@@ -17,7 +17,7 @@ export interface WarpGrid {
   edges: Uint32Array;
 }
 
-export async function buildWarpGrid(region: WarpRegion, density: number): Promise<WarpGrid> {
+export async function buildWarpGrid(region: WarpGridRegion, density: number): Promise<WarpGrid> {
   // Loaded on first use, which keeps the WASM simplifier out of the app's startup bundle.
   const { MeshoptSimplifier } = await import('../vendor/meshoptimizer/simplifier');
   await MeshoptSimplifier.ready;

@@ -655,6 +655,7 @@ describe('warp session', () => {
     expect(session().feather).toBe(3);
     editor().setWarpFeather({ width: 6 });
     await editor().setWarpDensity(2);
+    expect(session().model!.region).not.toBe(model.region);
     expect(session().model!.feather).toMatchObject({ width: 3 });
     useEditor.setState({ warpFeather: { enabled: false, width: null } });
   });
@@ -2503,6 +2504,8 @@ describe('warp handles', () => {
     const normals = Array.from(session().preview!.getAttribute('normal').array);
 
     await editor().setWarpDensity(4);
+    expect(session().model!.region).toBe(model!.region);
+    expect(session().model!.restWorld).toBe(model!.restWorld);
     expect(session().model).not.toBe(model);
     expect(session().undo).toHaveLength(steps + 1);
     // The steps recorded on the old grid no longer hold it, and the step undoing to it names it.
@@ -2516,6 +2519,7 @@ describe('warp handles', () => {
     await editor().undoWarpEdit();
     expect(session()).toMatchObject({ stage: 'warp', density: defaultWarpDensity });
     expect(session().model).not.toBe(model);
+    expect(session().model!.region).toBe(model!.region);
     expect(session().model!.grid.nodes).toEqual(model!.grid.nodes);
     expect(session().undo).toHaveLength(steps);
     expect(

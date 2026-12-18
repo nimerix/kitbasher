@@ -444,6 +444,24 @@ describe('buildWarpModelJob', () => {
     expect(model.indexed).toBe(true);
   });
 
+  it('rebinds exactly like a fresh build for the same whole part or painted region', async () => {
+    const sphere = new SphereGeometry(10, 48, 32);
+    const matrix = new Matrix4().makeScale(1.2, -0.5, 2).setPosition(4, 0, -2);
+    const signal = new AbortController().signal;
+    for (const [geometry, faces] of [
+      [sphere, null],
+      [sphere.toNonIndexed(), cap],
+    ] as const) {
+      const previous = await buildWarpModel(inputOf(geometry, faces, matrix));
+      const next = await buildWarpModelJob({ previous, density: 3 }, signal);
+      const fresh = await buildWarpModel(inputOf(geometry, faces, matrix, 3));
+      expect(next.region).toBe(previous.region);
+      expect(next.restWorld).toBe(previous.restWorld);
+      expect(next.grid).not.toBe(previous.grid);
+      expect(next).toEqual(fresh);
+    }
+  });
+
   it('rejects with AbortError when aborted', async () => {
     vi.stubGlobal('Worker', undefined);
     const controller = new AbortController();
