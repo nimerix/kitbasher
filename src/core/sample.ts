@@ -1,4 +1,5 @@
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
   Color,
@@ -10,7 +11,7 @@ import {
   Vector3,
 } from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { setMeshBounds } from './mesh-arrays';
 import type { Joint, Part, SceneDocument, Vec3 } from './types';
 
 const ivory = '#dedbd2',
@@ -43,6 +44,40 @@ function piece(
   return nonIndexed;
 }
 
+// All of Scout's rounded boxes share a five-segment unit cube. Compute its
+// corner directions once. Only their signs, the dimensions and the radius
+// affect the positions. No piece of the sample uses texture coordinates.
+function boxTemplate() {
+  const segments = 5;
+  const cube = new BoxGeometry(1, 1, 1, segments, segments, segments).toNonIndexed();
+  const unit = cube.getAttribute('position').array;
+  const direction = new Float64Array(unit.length);
+  const signs = new Int8Array(unit.length);
+  const vector = new Vector3();
+  for (let i = 0; i < unit.length; i++) {
+    signs[i] = Math.sign(unit[i]);
+    direction[i] = unit[i] - signs[i] * (0.5 / segments);
+  }
+  for (let i = 0; i < unit.length; i += 3)
+    vector.fromArray(direction, i).normalize().toArray(direction, i);
+  return { signs, direction, normals: new Float32Array(direction) };
+}
+
+let template: ReturnType<typeof boxTemplate> | undefined;
+
+function roundedBox(x: number, y: number, z: number) {
+  const { signs, direction, normals } = (template ??= boxTemplate());
+  const radius = Math.min(x, y, z) * 0.12;
+  const half = [x / 2 - radius, y / 2 - radius, z / 2 - radius];
+  const positions = new Float32Array(direction.length);
+  for (let i = 0; i < positions.length; i++)
+    positions[i] = half[i % 3] * signs[i] + radius * direction[i];
+  const geometry = new BufferGeometry();
+  geometry.setAttribute('position', new BufferAttribute(positions, 3));
+  geometry.setAttribute('normal', new BufferAttribute(normals.slice(), 3));
+  return geometry;
+}
+
 const box = (
   x: number,
   y: number,
@@ -50,7 +85,7 @@ const box = (
   color: string,
   pos: Vec3 = [0, 0, 0],
   rotation: Vec3 = [0, 0, 0],
-) => piece(new RoundedBoxGeometry(x, y, z, 2, Math.min(x, y, z) * 0.12), color, pos, rotation);
+) => piece(roundedBox(x, y, z), color, pos, rotation);
 const cylinder = (
   top: number,
   bottom: number,
@@ -70,7 +105,7 @@ function part(
   locked = false,
 ): Part {
   const geometry = mergeGeometries(pieces)!;
-  geometry.computeBoundingSphere();
+  setMeshBounds(geometry, geometry.getAttribute('position').array as Float32Array);
   pieces.forEach((p) => p.dispose());
   return {
     id,
