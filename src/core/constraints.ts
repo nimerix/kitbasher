@@ -80,6 +80,23 @@ export function translationIsPinned(parts: Part[], joints: Joint[], id: string) 
   return parts.some((part) => part.locked && connected.has(part.id));
 }
 
+/** Translating a regular joint's child can carry the entire unlocked assembly. */
+export function carriedPartIds(
+  parts: Part[],
+  joints: Joint[],
+  joint: Joint,
+  stationaryIds?: string[],
+) {
+  if (joint.snap || !isJointConnected(joint)) return null;
+  const connected = connectedPartIds(joints, joint.childId);
+  if (
+    parts.some((p) => p.locked && connected.has(p.id)) ||
+    stationaryIds?.some((id) => connected.has(id))
+  )
+    return null;
+  return connected;
+}
+
 function sameTransform(a: Part, b: Part) {
   const bMatrix = partMatrix(b);
   return partMatrix(a).elements.every((value, i) => Math.abs(value - bMatrix.elements[i]) < 1e-9);
@@ -117,13 +134,10 @@ export function transformAssembly(
   const active = joints.filter(isJointConnected);
   const parentJoint = active.find((j) => j.childId === id);
   let baseline = parts;
-  if (parentJoint && !parentJoint.snap && options.moveConnected) {
-    const connected = connectedPartIds(active, id);
-    const pinned =
-      parts.some((p) => connected.has(p.id) && p.locked) ||
-      options.stationaryIds?.some((stationary) => connected.has(stationary));
+  if (parentJoint && options.moveConnected) {
+    const connected = carriedPartIds(parts, active, parentJoint, options.stationaryIds);
     const parent = parts.find((p) => p.id === parentJoint.parentId);
-    if (!pinned && parent) {
+    if (connected && parent) {
       const offset = vec(parentJoint.childAnchor)
         .applyMatrix4(partMatrix(requested))
         .sub(vec(parentJoint.parentAnchor).applyMatrix4(partMatrix(parent)));
