@@ -230,16 +230,25 @@ export function nearestSnap(
         if (priority > rank) return;
         const nearby = projectSnap(part, guide, position, reach);
         if (short && !nearby) return;
-        const end = nearby && nearby.distanceToSquared(position) <= range ** 2 ? nearby : null;
-        const pass = motion && crossedGuide(part, guide, motion, range);
-        const crossed =
-          pass && (!end || pass.gap <= end.distanceToSquared(position) + 1e-16) ? pass : null;
+        const endGap = nearby?.distanceToSquared(position) ?? Infinity;
+        const end = endGap <= range ** 2 ? nearby : null;
+        // A crossing must improve on the start and at least tie the end. A wide capture
+        // range should not make a short withdrawal scan the entire surrounding mesh.
+        let last: Vector3 | null | undefined;
+        let limit = range;
+        if (short && (!guide || guide.kind === 'area')) {
+          last = projectSnap(part, guide, motion.start, range);
+          if (last) limit = Math.min(limit, last.distanceTo(motion.start));
+          if (end) limit = Math.min(limit, Math.sqrt(endGap + 1e-16));
+        }
+        const pass = motion && crossedGuide(part, guide, motion, limit);
+        const crossed = pass && (!end || pass.gap <= endGap + 1e-16) ? pass : null;
         const point = crossed?.point ?? end;
         if (!point) return;
         const squared = crossed?.gap ?? point.distanceToSquared(position);
         if (start) {
           // Ignore a released guide while pulling away, without masking a nearby new target.
-          const last = projectSnap(part, guide, start, range);
+          if (last === undefined) last = projectSnap(part, guide, start, range);
           if (last && last.distanceToSquared(start) <= squared + 1e-16) return;
         }
         const along = crossed?.travel ?? Infinity;

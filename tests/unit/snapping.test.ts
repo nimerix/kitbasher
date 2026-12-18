@@ -1,5 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, PlaneGeometry, Quaternion, Vector3 } from 'three';
+import { ExtendedTriangle } from 'three-mesh-bvh';
 import { partMatrix, vec } from '../../src/core/geometry';
 import { nearestSnap, projectSnap, snapPath } from '../../src/core/snapping';
 import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
@@ -77,6 +78,32 @@ describe('model snap geometry', () => {
     const hit = pass(0.95, true);
     expect(hit?.guide).toBe(guide);
     expect(hit?.point.distanceTo(vec(corner))).toBeLessThan(1e-8);
+  });
+
+  it('rules out a full mesh sweep when moving directly away from or towards a plane', () => {
+    const target = { ...part('target'), geometry: new PlaneGeometry(10, 10, 40, 40) };
+    const source = part('source', [point('tip', [0, 0, 0])]);
+    const at = (z: number): Part => ({ ...source, position: [0, 0, z] });
+    const pass = (from: number, to: number) =>
+      nearestSnap(at(to), [target], 20, true, undefined, { from: at(from), continuous: true });
+    const triangles = vi.spyOn(ExtendedTriangle.prototype, 'closestPointToSegment');
+    try {
+      expect(pass(0.02, 0.27)).toBeNull();
+      expect(pass(0.27, 0.02)?.point.toArray()).toEqual([0, 0, 0]);
+      expect(triangles).not.toHaveBeenCalled();
+    } finally {
+      triangles.mockRestore();
+    }
+  });
+
+  it('keeps the entry face when a short pass ends exactly on the opposite face', () => {
+    const target = part('target');
+    const source = part('source', [point('tip', [0, 0, 0])]);
+    const hit = nearestSnap({ ...source, position: [0, 0, -1] }, [target], 5, true, undefined, {
+      from: { ...source, position: [0, 0, 1.02] },
+      continuous: true,
+    });
+    expect(hit?.point.toArray()).toEqual([0, 0, 1]);
   });
 
   it('chooses the closest pair of points in world millimeters and skips hidden or excluded parts', () => {
