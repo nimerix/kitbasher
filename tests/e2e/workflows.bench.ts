@@ -528,8 +528,37 @@ test('changes the cut plane and previews keyed pieces in the solid worker', asyn
         record('changePlane', setting);
         if (!('face' in changed) || JSON.stringify(layout.face) === JSON.stringify(changed.face))
           throw Error('Stale face');
-        for (const y of [0, 3]) {
-          const name = y ? 'moveKey' : 'twoKeys';
+        // Exercise both a single adjustment and several sockets across a wide face.
+        const placements: [string, [number, number][]][] = [
+          [
+            'twoKeys',
+            [
+              [-6, 0],
+              [6, 0],
+            ],
+          ],
+          [
+            'moveKey',
+            [
+              [-6, 0],
+              [6, 3],
+            ],
+          ],
+          [
+            'eightKeys',
+            [
+              [-10, -7],
+              [-3, 0],
+              [4, 0],
+              [11, 0],
+              [-10, 5],
+              [-3, 6],
+              [4, 7],
+              [10, 7],
+            ],
+          ],
+        ];
+        for (const [name, centers] of placements) {
           const since = performance.now();
           const result = await job.run(() => {}, {
             diameter: 4,
@@ -537,10 +566,7 @@ test('changes the cut plane and previews keyed pieces in the solid worker', asyn
             clearance: 0.2,
             profile: 'D',
             reverse: false,
-            centers: [
-              [-6, 0],
-              [6, y],
-            ],
+            centers,
           });
           record(name, since);
           if (!('pieces' in result)) throw Error('Missing pieces');

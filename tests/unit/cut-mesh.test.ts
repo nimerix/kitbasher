@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { strFromU8, unzipSync } from 'fflate';
 import {
   BoxGeometry,
@@ -222,6 +222,32 @@ describe('model cutting', () => {
     const curved = prepare(part(new SphereGeometry(10, 64, 48)));
     expect(() => curved.preview({ ...keys, depth: 6, centers: [[6, 0]] })).toThrow(/break through/);
     expect(() => curved.preview({ ...keys, depth: 6, centers: [[4, 0]] })).not.toThrow();
+  });
+
+  it('reuses a dense surface but checks a void off the socket axis and the curved outer wall', () => {
+    const outer = new SphereGeometry(20, 100, 50);
+    const voidShell = new SphereGeometry(0.3, 12, 8).translate(1.5, 2, 0);
+    voidShell.index!.array.reverse();
+    const cut = prepare(part(mergeGeometries([outer, voidShell])!));
+    // Transforms return the underlying WASM class, one level below the JS wrapper.
+    const prototype = Object.getPrototypeOf(api.Manifold.prototype);
+    const read = vi.spyOn(prototype, 'getMesh64');
+    const winding = vi.spyOn(prototype, 'windingNumber');
+    try {
+      for (const x of [-7, 7]) {
+        const pieces = cut.preview({ ...keys, centers: [[x, 0]] });
+        for (const geometry of pieces) assertClosed(part(geometry));
+      }
+      expect(winding).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(() => cut.preview(keys)).toThrow(/break through/);
+      expect(() => cut.preview({ ...keys, centers: [[18, 0]] })).toThrow(/break through/);
+      expect(() => cut.preview({ ...keys, centers: [[30, 0]] })).toThrow(/break through/);
+      expect(() => cut.preview({ ...keys, reverse: true })).not.toThrow();
+    } finally {
+      read.mockRestore();
+      winding.mockRestore();
+    }
   });
 
   it('keeps both cut faces on a connected loop and checks the fit through insertion', () => {
