@@ -1,7 +1,7 @@
 import { vertexNormal } from '../refine-mesh';
 import type { Profiles } from './profiles';
 import { height, solveFit } from './quadratic';
-import { along, at, dist, dist2, dot, ease, neighbourhood, type Field, type Scan } from './scan';
+import { along, at, dist, dot, ease, neighbourhood, project, type Field, type Scan } from './scan';
 
 type Patch = ReturnType<typeof neighbourhood>;
 
@@ -195,13 +195,19 @@ export function bridgeSteps(
         let sum = 0,
           length = 0;
         const i = v * 3;
+        const x = q[i],
+          y = q[i + 1],
+          z = q[i + 2];
         for (let j = start[v]; j < start[v + 1]; j++) {
           const k = nb[j] * 3;
-          sum += along(q, k, q, i, normals, i);
-          length += Math.min(dist2(q, i, q, k), 4 * h * h);
+          const dx = q[k] - x,
+            dy = q[k + 1] - y,
+            dz = q[k + 2] - z;
+          sum += project(dx, dy, dz, normals, i);
+          length += Math.min(dx * dx + dy * dy + dz * dz, 4 * h * h);
         }
         const change = (sum - bend[v] * length) / Math.max(1, start[v + 1] - start[v]);
-        const offset = along(base, i, q, i, normals, i);
+        const offset = project(base[i] - x, base[i + 1] - y, base[i + 2] - z, normals, i);
         const w = ease((radius - depth[v]) / (radius - 3));
         const delta = 0.88 * (w * change + (1 - w) ** 2 * 0.055 * offset);
         for (let j = i; j < i + 3; j++) q[j] += delta * normals[j];

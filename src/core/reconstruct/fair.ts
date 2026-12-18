@@ -2,7 +2,17 @@ import { VertexNormals } from '../refine-curvature';
 import { relaxKernel } from '../refine-kernel';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
-import { along, dot, ease, fieldBlur, rings, withPositions, type Field, type Scan } from './scan';
+import {
+  along,
+  dot,
+  ease,
+  fieldBlur,
+  project,
+  rings,
+  withPositions,
+  type Field,
+  type Scan,
+} from './scan';
 
 /** First extend the displacement of the fitted curves. Smoothing positions
  * before this step would pull the scan back over the edges we just recovered.
@@ -163,7 +173,7 @@ function smoothBends(
         length += (p[i] - p[b]) ** 2 + (p[i + 1] - p[b + 1]) ** 2 + (p[i + 2] - p[b + 2]) ** 2;
       }
       // Damp tangential drift, which otherwise bunches samples up at a crease.
-      const normal = along(base, i, p, i, ns, i),
+      const normal = project(base[i] - p[i], base[i + 1] - p[i + 1], base[i + 2] - p[i + 2], ns, i),
         damp = 0.08 * degree;
       const correction = bend[v] * Math.min(length, h * h * degree * 1.6) + damp * normal;
       const free = (1 - pin[v]) ** 2,

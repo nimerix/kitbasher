@@ -11,10 +11,10 @@ import {
   along,
   at,
   dist,
-  dist2,
   dot,
   ease,
   neighbourhood,
+  project,
   unit,
   type Field,
   type Scan,
@@ -48,23 +48,31 @@ function intersectFlanks(scan: Scan, field: Field, paths: number[][]): Measureme
       const i = 3 * v,
         sign = Math.sign(k1[v]);
       sums.fill(0);
-      for (const u of query(v, reach)) {
-        const j = u * 3;
-        const x = along(p, j, p, i, across, i),
-          t = along(p, j, p, i, tangent, i);
+      const nearby = query(v, reach);
+      for (let k = 0; k < nearby.length; k++) {
+        const j = nearby[k] * 3;
+        // Resolve this offset in the three axes of a single ridge sample.
+        const dx = p[j] - p[i],
+          dy = p[j + 1] - p[i + 1],
+          dz = p[j + 2] - p[i + 2];
+        const x = project(dx, dy, dz, across, i),
+          t = project(dx, dy, dz, tangent, i);
         if (Math.abs(x) < h || Math.abs(t) > width * 0.76) continue;
-        const radius = Math.sqrt(Math.max(0, dist2(p, i, p, j) - t * t)),
+        const radius = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - t * t)),
           offset = (radius - width) / (0.58 * width);
         if (Math.abs(offset) > 1) continue;
-        const c = dot(ns, i, ns, j);
+        const nx = ns[j],
+          ny = ns[j + 1],
+          nz = ns[j + 2];
+        const c = project(ns[i], ns[i + 1], ns[i + 2], ns, j);
         if (c < -0.15) continue;
-        const z = along(p, j, p, i, ns, i),
-          s = dot(ns, j, across, i);
+        const z = project(dx, dy, dz, ns, i),
+          s = project(nx, ny, nz, across, i);
         const w = ((1 - offset * offset) * (1 - (t / (width * 0.76)) ** 2)) ** 2;
         const side = x > 0 ? 0 : 4;
         // The local equation is s*x + c*z = intercept. Compensate for curvature
         // along the ridge with a second-order (half the tangent slope) correction.
-        const intercept = x * s + z * c + t * dot(ns, j, tangent, i) * 0.5;
+        const intercept = x * s + z * c + t * project(nx, ny, nz, tangent, i) * 0.5;
         sums[side] += w;
         sums[side + 1] += s * w;
         sums[side + 2] += c * w;

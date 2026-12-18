@@ -10,6 +10,7 @@ import {
   dot,
   ease,
   neighbourhood,
+  project,
   norm,
   rings,
   withPositions,
@@ -148,7 +149,7 @@ function findForms(scan: Scan, { ns, k1 }: Field, report: (f: number) => void) {
       const d = shapeDistance(shape, p[i], p[i + 1], p[i + 2]);
       if (Math.abs(d) > 1.65 * h * reach) continue;
       shapeNormal(shape, p[i], p[i + 1], p[i + 2], normal);
-      const alignment = dot(normal, 0, ns, i);
+      const alignment = project(normal[0], normal[1], normal[2], ns, i);
       if (alignment < cosine) continue;
       count++;
       // Keep all inliers for connectivity. For the next fit keep only

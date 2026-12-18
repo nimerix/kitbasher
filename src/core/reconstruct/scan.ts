@@ -21,6 +21,10 @@ export function withPositions(scan: Scan, position: Float64Array): Scan {
 type Values = ArrayLike<number>;
 export const dot = (a: Values, i: number, b: Values, j: number) =>
   a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
+/** Project a displacement onto a measured normal, tangent or cross direction.
+ * Keep these reads on the Float32 fields that measure() produces. */
+export const project = (x: number, y: number, z: number, field: Float32Array, i: number) =>
+  x * field[i] + y * field[i + 1] + z * field[i + 2];
 export const norm = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z);
 export const at = (p: Values, i: number): Vec3 => [p[i], p[i + 1], p[i + 2]];
 export function unit(a: Vec3): Vec3 {
@@ -153,7 +157,7 @@ export function measure({ mesh, topology, step, check }: Scan) {
     const i = v * 3;
     for (let k = start[v]; k < start[v + 1]; k++) {
       const u = nb[k] * 3,
-        weight = Math.max(0, dot(ns, i, ns, u));
+        weight = Math.max(0, project(ns[i], ns[i + 1], ns[i + 2], ns, u));
       x += ns[u] * weight;
       y += ns[u + 1] * weight;
       z += ns[u + 2] * weight;
