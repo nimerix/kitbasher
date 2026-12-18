@@ -1,6 +1,7 @@
 import { CircleDot, ScanLine, Trash2 } from 'lucide-react';
 import { useEditor } from '../core/store';
-import { planeConstraintResidual, planeKindLabels } from '../core/plane-constraints';
+import { partIds, partLookup } from '../core/part-tree';
+import { planeResidual, planeKindLabels } from '../core/plane-constraints';
 import type { PlaneConstraintKind } from '../core/types';
 import { IconButton, NumericInput } from './ui';
 
@@ -9,6 +10,8 @@ export function ConstraintList({ query }: { query: string }) {
     selected = useEditor((s) => s.selected);
   const constraints = scene.constraints ?? [],
     update = useEditor((s) => s.updateConstraint);
+  const part = partLookup(scene.parts, constraints.length * 2);
+  const active = partIds(selected);
   return (
     <div className="constraint-list">
       <p className="field-help">
@@ -18,12 +21,12 @@ export function ConstraintList({ query }: { query: string }) {
       {constraints
         .filter((c) => c.name.toLowerCase().includes(query.toLowerCase()))
         .map((constraint) => {
-          const residual = planeConstraintResidual(scene.parts, constraint);
-          const source = scene.parts.find((p) => p.id === constraint.sourceId),
-            target = scene.parts.find((p) => p.id === constraint.targetId);
+          const source = part(constraint.sourceId),
+            target = part(constraint.targetId);
+          const residual = planeResidual(source, target, constraint);
           return (
             <section
-              className={`constraint-card ${selected.includes(constraint.sourceId) ? 'active' : ''}`}
+              className={`constraint-card ${active.has(constraint.sourceId) ? 'active' : ''}`}
               key={constraint.id}
               aria-label={constraint.name}
             >

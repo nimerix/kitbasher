@@ -1,5 +1,10 @@
 import { Quaternion, Vector3 } from 'three';
-import { constrainPart, isJointConnected, transformAssembly } from './constraints';
+import {
+  constrainPart,
+  isJointConnected,
+  sameTransform as sameAssemblyTransform,
+  transformAssembly,
+} from './constraints';
 import { partMatrix, quat, triangleCount, vec } from './geometry';
 import { fitPatchPlane, worldPlane } from './planes';
 import { completedSurfacePairs } from './surfaces';
@@ -34,6 +39,14 @@ export function constraintAngle(constraint: PlaneConstraint) {
 export function planeConstraintResidual(parts: Part[], constraint: PlaneConstraint) {
   const source = parts.find((p) => p.id === constraint.sourceId),
     target = parts.find((p) => p.id === constraint.targetId);
+  return planeResidual(source, target, constraint);
+}
+
+export function planeResidual(
+  source: Part | undefined,
+  target: Part | undefined,
+  constraint: PlaneConstraint,
+) {
   if (!source || !target) return { angle: Infinity, distance: Infinity, satisfied: false };
   const a = worldPlane(source, constraint.sourcePlane),
     b = worldPlane(target, constraint.targetPlane);
@@ -180,35 +193,58 @@ export function solvePlaneConstraints(
   const order = validatePlaneConstraints(scene),
     byId = new Map(order.map((id, i) => [id, i]));
   const constraints = [...active].sort((a, b) => byId.get(a.sourceId)! - byId.get(b.sourceId)!);
+  const index = new Map(proposed.map((part, i) => [part.id, i]));
+  const fixed = new Set(fixedIds);
+  const joints = scene.joints.filter(isJointConnected);
+  const linked = new Set<string>();
+  for (const joint of joints) {
+    linked.add(joint.parentId);
+    linked.add(joint.childId);
+  }
+  // Assembly moves preserve part order. Each projection must see the result
+  // of the preceding one, including other parts moved by joints.
   let parts = proposed;
+  const at = (id: string) => parts[index.get(id)!];
   let failed = constraints[0];
   for (let iteration = 0; iteration < 80; iteration++) {
+    let changed = false;
     for (const constraint of constraints) {
-      if (planeConstraintResidual(parts, constraint).satisfied) continue;
-      const source = parts.find((p) => p.id === constraint.sourceId)!,
-        target = parts.find((p) => p.id === constraint.targetId)!;
-      if (source.locked || fixedIds.includes(source.id)) continue;
+      const source = at(constraint.sourceId),
+        target = at(constraint.targetId);
+      if (
+        source.locked ||
+        fixed.has(source.id) ||
+        planeResidual(source, target, constraint).satisfied
+      )
+        continue;
       const requested = projectPlane(source, target, constraint);
-      parts = transformAssembly(parts, scene.joints, source.id, requested, {
-        stationaryIds: [...fixedIds, target.id],
-        softPins: false,
-      });
+      if (!linked.has(source.id) && !source.pins?.some((pin) => pin.kind === 'hard')) {
+        // With soft pins disabled an independent part can only move itself.
+        if (sameAssemblyTransform(source, requested)) continue;
+        if (parts === proposed) parts = parts.slice();
+        parts[index.get(source.id)!] = requested;
+      } else {
+        const placed = transformAssembly(parts, scene.joints, source.id, requested, {
+          stationaryIds: [...fixedIds, target.id],
+          softPins: false,
+        });
+        if (placed === parts) continue;
+        parts = placed;
+      }
+      changed = true;
     }
-    const unsatisfied = constraints.find((c) => !planeConstraintResidual(parts, c).satisfied);
+    const unsatisfied = constraints.find(
+      (c) => !planeResidual(at(c.sourceId), at(c.targetId), c).satisfied,
+    );
     if (!unsatisfied) {
       // Existing joint constraints and every fixed transform remain authoritative.
-      const validJoints = scene.joints.filter(isJointConnected).every((joint) => {
-        const child = parts.find((p) => p.id === joint.childId)!,
-          parent = parts.find((p) => p.id === joint.parentId)!;
+      const validJoints = joints.every((joint) => {
+        const child = at(joint.childId),
+          parent = at(joint.parentId);
         return sameTransform(child, constrainPart(child, parent, joint));
       });
       const validFixed = scene.parts.every(
-        (part) =>
-          !(part.locked || fixedIds.includes(part.id)) ||
-          sameTransform(
-            part,
-            parts.find((p) => p.id === part.id)!,
-          ),
+        (part) => !(part.locked || fixed.has(part.id)) || sameTransform(part, at(part.id)),
       );
       if (
         validJoints &&
@@ -219,6 +255,7 @@ export function solvePlaneConstraints(
       break;
     }
     failed = unsatisfied;
+    if (!changed) break;
   }
   throw new Error(
     `Cannot satisfy “${failed.name}” with the current locks, pins, joints, or other plane constraints. Release a pin, suppress a conflicting constraint, or unlock the connected part.`,

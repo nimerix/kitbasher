@@ -354,6 +354,13 @@ describe('AC-6/7: persistent plane relationships', () => {
     const parts = solvePlaneConstraints(document, document.parts);
     expect(parts[0].position[2]).toBeCloseTo(4);
     expect(parts[1].position[2]).toBeCloseTo(2);
+    expect(parts[2]).toBe(root);
+    expect(document.parts.map((p) => p.position[2])).toEqual([0, 0, 0]);
+    expect(solvePlaneConstraints({ ...document, parts }, parts)).toBe(parts);
+    expect(() => solvePlaneConstraints(document, document.parts, ['source'])).toThrow(
+      'Cannot satisfy',
+    );
+    expect(document.parts.map((p) => p.position[2])).toEqual([0, 0, 0]);
     const twoPlanes = scene();
     twoPlanes.constraints!.push({
       ...constraint(),
@@ -439,6 +446,23 @@ describe('AC-6/7: persistent plane relationships', () => {
     expect(useEditor.getState().toast?.message).toContain('Cannot satisfy');
     useEditor.getState().updateConstraint('c', { angle: NaN });
     expect(useEditor.getState().scene).toBe(before);
+  });
+  it('respects a hard pin while projecting successive independent plane mates', () => {
+    const parts = [part('a'), part('b'), part('c')];
+    parts[2].pins = [{ id: 'pin', point: [0, 0, 0], target: [0, 0, 0], kind: 'hard', priority: 0 }];
+    const document = {
+      name: 'Pinned',
+      parts,
+      joints: [],
+      constraints: [
+        constraint('mate', 'b', 'a'),
+        { ...constraint('mate', 'c', 'b'), id: 'second' },
+      ],
+    };
+    expect(() => solvePlaneConstraints(document, parts)).toThrow('Cannot satisfy');
+    expect(parts.map((p) => p.position[2])).toEqual([0, 0, 0]);
+    parts[2].pins[0].kind = 'soft';
+    expect(solvePlaneConstraints(document, parts).map((p) => p.position[2])).toEqual([0, 2, 4]);
   });
   it('coexists with a free joint axis and refuses to break a fixed joint', () => {
     const document = scene();
