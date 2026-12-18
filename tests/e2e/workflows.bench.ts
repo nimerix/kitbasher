@@ -985,6 +985,10 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
       if (performance.now() > deadline) throw Error('Scan index is not ready');
       await commit();
     }
+    const hash = async (values: Uint32Array | Float32Array) => {
+      const digest = await crypto.subtle.digest('SHA-256', values.slice().buffer);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    };
     const { raycaster } = root;
     raycaster.ray.origin.set(0.12, 0.27, 50);
     raycaster.ray.direction.set(0, 0, -1);
@@ -992,6 +996,9 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
     const originalHit = raycaster.intersectObject(target, false)[0];
     if (originalHit?.faceIndex == null) throw Error('Expected a hit on the original scan');
     for (let run = 0; run <= 7; run++) {
+      const add = (label: string, elapsed: number) =>
+        (samples[label + (run ? '' : 'First')] ??= []).push(elapsed);
+      editor().select('scan');
       editor().setTool('warp');
       useEditor.setState({
         warp: { ...editor().warp!, region: 'painted', faces, density: 3, densityChosen: true },
@@ -1007,8 +1014,6 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
         const ready = performance.now();
         await commit();
         gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-        const add = (label: string, elapsed: number) =>
-          (samples[label + (run ? '' : 'First')] ??= []).push(elapsed);
         add(key + 'Frame', performance.now() - start);
         add(key + 'Worker', ready - start);
         const pick = performance.now();
@@ -1032,12 +1037,6 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
           model.positions.buffer === output.positions.buffer
         )
           throw Error('Warp source or output invalid');
-        const hash = async (values: Uint32Array | Float32Array) => {
-          const digest = await crypto.subtle.digest('SHA-256', values.slice().buffer);
-          return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join(
-            '',
-          );
-        };
         const signature = (
           await Promise.all(
             [
@@ -1052,9 +1051,46 @@ test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
         if (digests[key] && digests[key] !== signature) throw Error('Warp grid changed');
         digests[key] = signature;
       }
+      editor().setWarpPointSettings({ radius: 0 }, 'end');
+      const point = originalHit.point.toArray() as Vec3;
+      editor().addWarpPoint({ partId: 'scan', point, normal: [0, 0, 1] }, originalHit.faceIndex);
+      const id = editor().warp!.points[0].id;
+      const release = performance.now();
+      editor().moveWarpPoints([{ id, target: [point[0], point[1], point[2] + 1] }], 'end');
+      add('release', performance.now() - release);
+      do {
+        await commit();
+        if (performance.now() - release > 15000) throw Error('Warp did not settle');
+      } while (editor().warp?.settling);
+      const pick = performance.now();
+      const movedHit = raycaster.intersectObject(target, false)[0];
+      add('movedPick', performance.now() - pick);
+      if (!movedHit || movedHit.point.z <= point[2] + 0.5)
+        throw Error('Ray hit the original scan after the edit');
+      const apply = performance.now();
+      if (!editor().applyWarp()) throw Error('Failed to apply the surface');
+      add('apply', performance.now() - apply);
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      add('applyFrame', performance.now() - apply);
+      const applied = editor().scene.parts[0].geometry;
+      const appliedHit = raycaster.intersectObject(mesh('scan'), false)[0];
+      if (applied === geometry || !applied.boundsTree || !appliedHit?.point.equals(movedHit.point))
+        throw Error('Applied mesh mismatch');
+      const updated = (
+        await Promise.all(
+          ['position', 'normal'].map((key) => hash(applied.attributes[key].array as Float32Array)),
+        )
+      ).join(':');
+      if (digests.applied && digests.applied !== updated)
+        throw Error('Warp edits changed between trials');
+      digests.applied = updated;
       editor().cancelWarp();
       editor().setTool('select');
+      editor().undo();
       await commit();
+      if (editor().scene.parts[0].geometry !== geometry || mesh('scan') !== target)
+        throw Error('Warp undo failed');
     }
     return { samples, digests };
   });
