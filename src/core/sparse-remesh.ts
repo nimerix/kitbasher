@@ -92,30 +92,23 @@ class VoxelTable {
   keys: Uint32Array;
   values: Int32Array;
   mask: number;
+  shift: number;
   size = 0;
   constructor(capacity: number) {
     const size = 2 ** Math.ceil(Math.log2(Math.max(1024, capacity * 2)));
     this.keys = new Uint32Array(size).fill(EMPTY);
     this.values = new Int32Array(size);
     this.mask = size - 1;
-  }
-  get(key: number) {
-    const keys = this.keys,
-      mask = this.mask;
-    let slot = Math.imul(key, 0x9e3779b1) & mask;
-    for (;;) {
-      const k = keys[slot];
-      if (k === key) return this.values[slot];
-      if (k === EMPTY) return -1;
-      slot = (slot + 1) & mask;
-    }
+    this.shift = Math.clz32(this.mask);
   }
   /** Returns the existing index, or stores `value` and returns -1. */
   insert(key: number, value: number) {
     if ((this.size + 1) * 2 > this.keys.length) this.grow();
     const keys = this.keys,
       mask = this.mask;
-    let slot = Math.imul(key, 0x9e3779b1) & mask;
+    // Use the high product bits. At power-of-two resolutions the low
+    // bits discard Z and stack entire columns in one probe sequence.
+    let slot = Math.imul(key, 0x9e3779b1) >>> this.shift;
     for (;;) {
       const k = keys[slot];
       if (k === key) return this.values[slot];
@@ -133,6 +126,7 @@ class VoxelTable {
     this.keys = new Uint32Array(keys.length * 2).fill(EMPTY);
     this.values = new Int32Array(keys.length * 2);
     this.mask = this.keys.length - 1;
+    this.shift--;
     this.size = 0;
     for (let i = 0; i < keys.length; i++) if (keys[i] !== EMPTY) this.insert(keys[i], values[i]);
   }
@@ -149,8 +143,9 @@ class VoxelStore {
   constructor(
     readonly stride: number,
     private readonly limit: number,
+    initial: number,
   ) {
-    this.reserve(1024);
+    this.reserve(initial);
   }
   reserve(capacity: number) {
     if (capacity <= this.octants.length) return;
@@ -186,6 +181,28 @@ function measureGrid(positions: Float32Array, resolution: number) {
   const scale = extent === 0 ? 0 : f((resolution - 2) / extent);
   const offset = min.map((v, j) => f(v - f(f(extent - f(max[j] - min[j])) * 0.5)));
   return { scale, offset };
+}
+
+// The sum of projected triangle areas approximates the number of grid
+// cells touched by a surface. Cap the hint so folds and overlaps cannot
+// turn it into unbounded allocation. The store still grows on demand.
+function estimateSize(indices: Uint32Array, p: Float32Array, scale: number, limit: number) {
+  let area = 0;
+  const factor = scale * scale * 0.5;
+  for (let i = 0; i < indices.length; i += 3) {
+    const a = indices[i] * 3,
+      b = indices[i + 1] * 3,
+      c = indices[i + 2] * 3;
+    const x = p[b] - p[a],
+      y = p[b + 1] - p[a + 1],
+      z = p[b + 2] - p[a + 2];
+    const u = p[c] - p[a],
+      v = p[c + 1] - p[a + 1],
+      w = p[c + 2] - p[a + 2];
+    area += Math.abs(y * w - z * v) + Math.abs(z * u - x * w) + Math.abs(x * v - y * u);
+    if (area * factor >= limit) return limit;
+  }
+  return Math.min(limit, Math.max(1024, Math.ceil(area * factor) || 0));
 }
 
 function solveVoxel(d: Float32Array, o: number, lambda: number, out: Float64Array) {
@@ -228,28 +245,19 @@ function quadricError(q: Float64Array, x: number, y: number, z: number) {
   return Math.abs(q[9] + rx * x + ry * y + rz * z);
 }
 
-/**
- * Remesh a closed indexed mesh on a sparse voxel grid of `resolution` cells along its
- * longest axis. Returns an indexed triangle mesh.
- */
-export function sparseRemesh(
+function rasterize(
   indices: Uint32Array,
   positions: Float32Array,
-  resolution: number,
-  options: SparseRemeshOptions = {},
+  R: number,
+  scale: number,
+  offset: number[],
+  store: VoxelStore,
+  table: VoxelTable,
+  maxVoxels: number,
 ) {
-  const R = resolution;
-  // Packed voxel keys stay below 2^30.
-  if (!(Number.isInteger(R) && R >= 4 && R <= 1024))
-    throw new Error('Voxel resolution is out of range.');
-  const solve = !!options.solve;
-  const maxTriangles = options.maxTriangles ?? Infinity;
-  const maxVoxels = options.maxVoxels ?? Infinity;
-  const { scale, offset } = measureGrid(positions, R);
-  const stride = solve ? 14 : 4;
-  const store = new VoxelStore(stride, Math.min(maxVoxels, 2 ** 31));
-  const table = new VoxelTable(1024);
-  const RR = R * R;
+  const RR = R * R,
+    stride = store.stride,
+    solve = stride === 14;
   const cutoff = R - 3;
   const scale2 = Math.fround(scale * 2);
 
@@ -385,11 +393,37 @@ export function sparseRemesh(
       }
     }
   }
-  const voxelCount = store.count;
-  const data = store.data;
+}
 
+/** Two stable 15-bit passes keep each sorted voxel paired with its
+ * original accumulator. The table is no longer needed after sampling. */
+function sortVoxels(store: VoxelStore, table: VoxelTable) {
+  const { count, keys } = store;
+  const order = table.keys.subarray(0, count);
+  const indices = table.values.subarray(0, count);
+  const lo = new Uint32Array(1 << 15),
+    hi = new Uint32Array(1 << 15);
+  for (let i = 0; i < count; i++) {
+    lo[keys[i] & 0x7fff]++;
+    hi[keys[i] >>> 15]++;
+  }
+  for (let i = 1; i < lo.length; i++) {
+    lo[i] += lo[i - 1];
+    hi[i] += hi[i - 1];
+  }
+  for (let i = count - 1; i >= 0; i--) order[--lo[keys[i] & 0x7fff]] = i;
+  for (let i = count - 1; i >= 0; i--) {
+    const id = order[i];
+    indices[--hi[keys[id] >>> 15]] = id;
+  }
+  for (let i = 0; i < count; i++) order[i] = keys[indices[i]];
+  return { order, indices };
+}
+
+function fillInterior(order: Uint32Array, R: number) {
   // Group occupied voxels into rows along X, sorted by X.
-  const order = store.keys.slice(0, voxelCount).sort();
+  const RR = R * R;
+  const voxelCount = order.length;
   const rowOf = new Int32Array(RR).fill(-1);
   const rowFirst: number[] = [],
     rowLast: number[] = [];
@@ -475,18 +509,15 @@ export function sparseRemesh(
     });
   }
 
-  /** 0: empty, 1: enclosed, 2 + index: occupied voxel. */
-  const state = (x: number, y: number, z: number) => {
-    const index = table.get(x + R * y + RR * z);
-    if (index >= 0) return 2 + index;
-    const r = rowOf[y + R * z];
-    if (r < 0 || x < rowFirst[r] || x > rowLast[r]) return 0;
-    const k = firstInterval(r, x);
-    return k < rowIntervals[r + 1] && intervalStart[k] <= x ? inside[k] : 0;
-  };
+  return { rowOf, rowIntervals, intervalStart, intervalEnd, inside };
+}
 
+function placeVertices(store: VoxelStore, scale: number, R: number) {
+  const solve = store.stride === 14;
   // Final vertex positions, relative to the grid offset.
-  const rscale = 1 / scale;
+  const { data, count: voxelCount, stride, keys } = store;
+  const RR = R * R,
+    rscale = 1 / scale;
   const solved = new Float64Array(3);
   const regularization = 3e-2;
   const solveCutoff = 3 / (scale * scale);
@@ -501,7 +532,7 @@ export function sparseRemesh(
       const d = (sx - px) ** 2 + (sy - py) ** 2 + (sz - pz) ** 2;
       if (d < solveCutoff) {
         // Clamp to the voxel to reduce intersections.
-        const key = store.keys[i],
+        const key = keys[i],
           gx = key % R,
           gy = ((key - gx) / R) % R,
           gz = Math.floor(key / RR);
@@ -517,7 +548,37 @@ export function sparseRemesh(
     data[o + 1] = py;
     data[o + 2] = pz;
   }
+}
 
+/**
+ * Remesh a closed indexed mesh on a sparse voxel grid of `resolution` cells along its
+ * longest axis. Returns an indexed triangle mesh.
+ */
+export function sparseRemesh(
+  indices: Uint32Array,
+  positions: Float32Array,
+  resolution: number,
+  options: SparseRemeshOptions = {},
+) {
+  const R = resolution;
+  // Packed voxel keys stay below 2^30.
+  if (!(Number.isInteger(R) && R >= 4 && R <= 1024))
+    throw new Error('Voxel resolution is out of range.');
+  const solve = !!options.solve;
+  const maxTriangles = options.maxTriangles ?? Infinity;
+  const maxVoxels = options.maxVoxels ?? Infinity;
+  const { scale, offset } = measureGrid(positions, R);
+  const stride = solve ? 14 : 4;
+  const RR = R * R;
+  const initial = estimateSize(indices, positions, scale, Math.min(maxVoxels, 4 * RR));
+  const store = new VoxelStore(stride, Math.min(maxVoxels, 2 ** 31), initial);
+  const table = new VoxelTable(initial);
+  rasterize(indices, positions, R, scale, offset, store, table, maxVoxels);
+  const { count: voxelCount, data } = store;
+  const { order, indices: ids } = sortVoxels(store, table);
+  const { rowOf, rowIntervals, intervalStart, intervalEnd, inside } = fillInterior(order, R);
+  placeVertices(store, scale, R);
+  const rscale = 1 / scale;
   // Polygonize every cell that has an occupied corner, visiting each cell once from
   // its lowest occupied corner.
   let triangles = new Uint32Array(Math.min(Math.max(1024, voxelCount * 6), maxTriangles * 3));
@@ -530,56 +591,104 @@ export function sparseRemesh(
         return 0;
     return 1;
   };
+  const mid = (p: number, r: number, k: number) => (data[p + k] + data[r + k]) * 0.5;
   const quadricDecider = (cube: number) => {
-    const [t0, t1] = triangleTable[cube][0];
-    const quad = (t0 << 4) | (t1 & 0xf);
-    const q = [0, 1, 2, 3].map((i) => corner[(quad >> (12 - i * 4)) & 0xf] - 2);
-    quadric.fill(0);
-    let w = 0;
-    for (const index of [q[0], q[3], q[1], q[2]]) {
-      const o = index * stride;
-      for (let k = 0; k < 10; k++) quadric[k] += data[o + 4 + k];
-      w += data[o + 3];
-    }
-    const mid = (p: number, r: number, k: number) =>
-      (data[p * stride + k] + data[r * stride + k]) * 0.5;
-    const error0 = quadricError(
-      quadric,
-      mid(q[1], q[2], 0),
-      mid(q[1], q[2], 1),
-      mid(q[1], q[2], 2),
-    );
-    const error1 = quadricError(
-      quadric,
-      mid(q[0], q[3], 0),
-      mid(q[0], q[3], 1),
-      mid(q[0], q[3], 2),
-    );
+    const triangles = triangleTable[cube][0];
+    const t = triangles[0];
+    const a = (corner[t >> 8] - 2) * stride;
+    const b = (corner[(t >> 4) & 0xf] - 2) * stride;
+    const c = (corner[t & 0xf] - 2) * stride;
+    const d = (corner[triangles[1] & 0xf] - 2) * stride;
+    // Keep the original diagonal-first sum order for nearly equal errors.
+    for (let k = 4; k < 14; k++)
+      quadric[k - 4] = data[a + k] + data[d + k] + data[b + k] + data[c + k];
+    const w = data[a + 3] + data[d + 3] + data[b + 3] + data[c + 3];
+    const error0 = quadricError(quadric, mid(b, c, 0), mid(b, c, 1), mid(b, c, 2));
+    const error1 = quadricError(quadric, mid(a, d, 0), mid(a, d, 1), mid(a, d, 2));
     return error0 > w * (0.1 * 0.1 * rscale * rscale) && error1 < error0 * (0.85 * 0.85) ? 1 : 0;
   };
+  // Sorted voxels need only the preceding, current and following Z
+  // slices. Decode each occupied voxel and enclosed interval once before
+  // testing the eight adjoining cells. At 1024 this uses at most 12 MiB.
+  // 0 is exterior, 1 is enclosed, and 2 + the voxel ID is a surface sample.
+  const slices = new Uint32Array(3 * RR);
+  let loaded = -1,
+    cursor = 0;
+  const first = [0, 0, 0],
+    last = [0, 0, 0];
+  const load = (z: number) => {
+    const slot = z % 3,
+      base = slot * RR;
+    // The empty Z margin and rows outside the former occupied span stay zero.
+    slices.fill(0, first[slot], last[slot]);
+    const start = cursor;
+    for (let y = 0; y < R; y++) {
+      const r = rowOf[z * R + y];
+      if (r < 0) continue;
+      const row = base + y * R;
+      for (let i = rowIntervals[r]; i < rowIntervals[r + 1]; i++)
+        if (inside[i]) slices.fill(1, row + intervalStart[i], row + intervalEnd[i] + 1);
+    }
+    const offset = z * RR,
+      end = offset + RR;
+    while (cursor < voxelCount && order[cursor] < end) {
+      const key = order[cursor];
+      slices[base + key - offset] = 2 + ids[cursor++];
+    }
+    first[slot] = start === cursor ? 0 : base + order[start] - offset;
+    last[slot] = start === cursor ? 0 : base + order[cursor - 1] - offset + 1;
+  };
+  const shifts = [0, 1, R, R + 1, 0, 1, R, R + 1];
   for (let s = 0; s < voxelCount; s++) {
     const key = order[s];
-    const vx = key % R,
-      rest = (key - vx) / R,
-      vy = rest % R,
-      vz = (rest - vy) / R;
+    const z = Math.floor(key / RR);
+    if (loaded < z + 1) {
+      for (let layer = Math.max(z - 1, loaded + 1); layer <= z + 1; layer++) load(layer);
+      loaded = z + 1;
+    }
+    const xy = key - z * RR;
+    const previous = ((z - 1) % 3) * RR,
+      current = (z % 3) * RR,
+      next = ((z + 1) % 3) * RR;
     for (let c = 0; c < 8; c++) {
-      const x = vx - (c & 1),
-        y = vy - ((c >> 1) & 1),
-        z = vz - ((c >> 2) & 1);
-      let cube = 0,
-        owned = true;
-      for (let k = 0; k < 8; k++) {
-        const value =
-          k === c ? 2 + table.get(key) : state(x + (k & 1), y + ((k >> 1) & 1), z + ((k >> 2) & 1));
-        if (k < c && value >= 2) {
-          owned = false;
-          break;
-        }
-        corner[k] = value;
-        if (value) cube |= 1 << k;
-      }
-      if (!owned || cube === 0xff) continue;
+      const low = (c < 4 ? current : previous) + xy - shifts[c];
+      const high = (c < 4 ? next : current) + xy - shifts[c];
+      // Reject cells already emitted by a lower corner. States 0 and 1
+      // are both unoccupied, so their bitwise OR is also below 2.
+      const v0 = slices[low],
+        v1 = slices[low + 1],
+        v2 = slices[low + R],
+        v3 = slices[low + R + 1];
+      if (c >= 4 && (v0 | v1 | v2 | v3) >= 2) continue;
+      const v4 = slices[high],
+        v5 = slices[high + 1],
+        v6 = slices[high + R],
+        v7 = slices[high + R + 1];
+      const inPlane = c & 3;
+      if (
+        (inPlane >= 1 && (c < 4 ? v0 : v4) >= 2) ||
+        (inPlane >= 2 && (c < 4 ? v1 : v5) >= 2) ||
+        (inPlane >= 3 && (c < 4 ? v2 : v6) >= 2)
+      )
+        continue;
+      const cube =
+        (v0 ? 1 : 0) |
+        (v1 ? 2 : 0) |
+        (v2 ? 4 : 0) |
+        (v3 ? 8 : 0) |
+        (v4 ? 16 : 0) |
+        (v5 ? 32 : 0) |
+        (v6 ? 64 : 0) |
+        (v7 ? 128 : 0);
+      if (cube === 0xff || !triangleTable[cube][0].length) continue;
+      corner[0] = v0;
+      corner[1] = v1;
+      corner[2] = v2;
+      corner[3] = v3;
+      corner[4] = v4;
+      corner[5] = v5;
+      corner[6] = v6;
+      corner[7] = v7;
       const altmode = triangleAlt[cube];
       const alt =
         altmode === 1 ? octantDecider(cube) : altmode === 2 && solve ? quadricDecider(cube) : 0;
@@ -598,7 +707,7 @@ export function sparseRemesh(
   }
 
   // Keep only voxels that became vertices.
-  const remap = new Int32Array(voxelCount).fill(-1);
+  const remap = ids.fill(-1);
   const outIndices = new Uint32Array(triangleLength);
   let vertices = 0;
   for (let i = 0; i < triangleLength; i++) {

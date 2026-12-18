@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   BoxGeometry,
@@ -187,6 +188,26 @@ describe('mesh processing', () => {
 });
 
 describe('sparse remeshing', () => {
+  it('preserves surface coordinates and winding across disconnected Z ranges', () => {
+    const geometry = mergeGeometries([
+      new BoxGeometry(3, 4, 2).translate(0, 0, 8),
+      new BoxGeometry(1, 3, 2).translate(0, 0, -8),
+    ]);
+    const data = binaryGeometry(geometry);
+    // Captured from the original sparse algorithm on the same grid.
+    for (const [solve, digest] of [
+      [false, '43fcf497fc63772776d8e378e5afb0b7f6276baf86433464d3ecea1c3e966724'],
+      [true, 'ddbdb50f63fd93bb17ac52d1c42f5f22e717c3d4962311fc050bb50645b276a5'],
+    ] as const) {
+      const result = sparseRemesh(Uint32Array.from(data.indices!), data.positions, 71, { solve });
+      expect(result.voxels).toBe(1100);
+      expect(
+        createHash('sha256').update(result.positions).update(result.indices).digest('hex'),
+      ).toBe(digest);
+    }
+    geometry.dispose();
+  });
+
   const welded = (geometry: BufferGeometry) => {
     const data = binaryGeometry(geometry);
     const remap = MeshoptSimplifier.generatePositionRemap(data.positions, 3);

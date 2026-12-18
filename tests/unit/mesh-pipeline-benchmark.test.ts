@@ -1,5 +1,7 @@
 import { it } from 'vitest';
-import { BoxGeometry, SphereGeometry } from 'three';
+import { BoxGeometry, CylinderGeometry, IcosahedronGeometry, SphereGeometry } from 'three';
+import { createHash } from 'node:crypto';
+import { sparseRemesh } from '../../src/core/sparse-remesh';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -140,4 +142,48 @@ it.skipIf(!process.env.KITBASHER_MESH_BENCH)(
     console.log(JSON.stringify({ boolean: samples }));
   },
   180_000,
+);
+
+it.skipIf(!process.env.KITBASHER_SPARSE_BENCH)(
+  'profiles sparse remeshing on wide and narrow grids',
+  () => {
+    for (const [name, geometry, resolution] of [
+      ['sphere', new IcosahedronGeometry(16, 40), 1024],
+      ['rod', new CylinderGeometry(0.4, 0.4, 30, 72, 1).rotateX(Math.PI / 2), 1024],
+      ['box', new BoxGeometry(16, 16, 16), 512],
+    ] as const) {
+      const { indices, positions } = binaryGeometry(geometry);
+      const corners = indices
+        ? Uint32Array.from(indices)
+        : Uint32Array.from({ length: positions.length / 3 }, (_, i) => i);
+      const samples = [];
+      for (let i = 0; i <= 5; i++) {
+        const start = performance.now();
+        const mesh = sparseRemesh(corners, positions, resolution, {
+          solve: true,
+          maxTriangles: 10_000_000,
+          maxVoxels: 6_000_000,
+        });
+        const elapsed = performance.now() - start;
+        if (i) samples.push(elapsed);
+        else
+          console.log(
+            JSON.stringify({
+              name,
+              resolution,
+              first: elapsed,
+              voxels: mesh.voxels,
+              triangles: mesh.indices.length / 3,
+              digest: createHash('sha256')
+                .update(mesh.positions)
+                .update(mesh.indices)
+                .digest('hex'),
+            }),
+          );
+      }
+      console.log(JSON.stringify({ name, samples }));
+      geometry.dispose();
+    }
+  },
+  240_000,
 );
