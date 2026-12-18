@@ -9,7 +9,7 @@ import {
 } from '../../src/core/refine-clean-settings';
 import { cutSphere } from '../helpers/cut-sphere';
 import { modelOf } from '../helpers/refine';
-import { rippledSphere, rivetedPlate, scannedTube } from '../helpers/soft-edges';
+import { rippledSphere, rivetedPlate, scannedTube, softStep } from '../helpers/soft-edges';
 
 const runs = Number(process.env.KITBASHER_RECONSTRUCTION_RUNS ?? 0);
 const largeRuns = Number(process.env.KITBASHER_LARGE_CLEAN_RUNS ?? 0);
@@ -31,7 +31,7 @@ it.skipIf(!runs)(
 );
 
 it.skipIf(!cleanRuns)(
-  'measures Clean, Hard surface and Depth on seeded scans',
+  'measures Clean, Hard surface, Depth and Square on seeded scans',
   () => {
     const options = { step: 0.035 };
     for (const [name, settings] of [
@@ -42,6 +42,12 @@ it.skipIf(!cleanRuns)(
       benchmark('plate-' + name, rivetedPlate(options).geometry, settings, cleanRuns);
       benchmark('sphere-' + name, rippledSphere(3, options), settings, cleanRuns);
     }
+    benchmark(
+      'step-square',
+      softStep(0.3, { ...options, ripple: 0, noise: 0.002 }),
+      { ...cleanDefaults, sharpen: 0, square: 1, size: 0.6 },
+      cleanRuns,
+    );
   },
   600000,
 );
@@ -72,6 +78,10 @@ function benchmark(
     });
     samples.push(performance.now() - start);
     const hash = createHash('sha256');
+    if (settings.square) {
+      expect(result.squared).toBeGreaterThan(0);
+      hash.update(result.mesh!.crease);
+    }
     for (const array of [
       result.moved,
       result.position,
