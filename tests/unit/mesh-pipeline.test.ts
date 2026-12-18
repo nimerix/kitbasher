@@ -73,10 +73,25 @@ describe('lossless mesh preparation', () => {
         3,
       ),
     );
-    const inputs = [solid, solid.toNonIndexed(), precise, normalized, flat].flatMap((geometry) => [
-      part(geometry),
-      part(geometry, true),
-    ]);
+    const offset = new BufferGeometry();
+    const positions = new Float32Array([999, 0, 2, 0, -1, 1, 5, 0, 0, 0, 777]);
+    offset.setAttribute('position', new BufferAttribute(positions.subarray(1, 10), 3));
+    offset.setIndex(new BufferAttribute(new Uint32Array([2, 0, 1]), 1));
+    const strided = new BufferGeometry();
+    const interleaved = new InterleavedBuffer(
+      new Float32Array([5, 1, 2, 0, 7, -1, 1, 5, 9, 0, 0, 0]),
+      4,
+    );
+    strided.setAttribute('position', new InterleavedBufferAttribute(interleaved, 3, 1));
+    const inputs = [
+      solid,
+      solid.toNonIndexed(),
+      precise,
+      normalized,
+      flat,
+      strided,
+      offset,
+    ].flatMap((geometry) => [part(geometry), part(geometry, true)]);
     const root = new Group();
     root.rotation.x = Math.PI / 2;
     for (const input of inputs) {

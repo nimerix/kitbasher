@@ -370,35 +370,69 @@ export function exportStl(parts: Part[]): ArrayBuffer {
     const corners = index?.count ?? position.count;
     const m = matrix.elements,
       t = transform.elements;
+
+    // Read packed triangles in place. Reflections and other attribute
+    // layouts still use a single scratch triangle in the original order.
+    const direct = points && !mirrored;
+    const p = direct ? points : triangle;
     for (let i = 0; i < corners; i += 3) {
-      for (let k = 0; k < 3; k++) {
-        const corner = i + (mirrored && k ? 3 - k : k);
-        const v = index ? index.getX(corner) : corner;
-        let x = points ? points[v * 3] : position.getX(v);
-        let y = points ? points[v * 3 + 1] : position.getY(v);
-        let z = points ? points[v * 3 + 2] : position.getZ(v);
-        if (mirrored && points) {
-          // A reflected mesh was baked to float32 before the print-axis
-          // rotation. Preserve that rounding without a mesh copy.
-          const ax = Math.fround(t[0] * x + t[4] * y + t[8] * z + t[12]);
-          const ay = Math.fround(t[1] * x + t[5] * y + t[9] * z + t[13]);
-          z = Math.fround(t[2] * x + t[6] * y + t[10] * z + t[14]);
-          x = ax;
-          y = ay;
+      let a = 0,
+        b = 3,
+        c = 6;
+      if (direct) {
+        a = index ? index.getX(i) * 3 : i * 3;
+        b = index ? index.getX(i + 1) * 3 : a + 3;
+        c = index ? index.getX(i + 2) * 3 : a + 6;
+      } else {
+        for (let k = 0; k < 3; k++) {
+          const corner = i + (mirrored && k ? 3 - k : k);
+          const v = index ? index.getX(corner) : corner;
+          let x = points ? points[v * 3] : position.getX(v);
+          let y = points ? points[v * 3 + 1] : position.getY(v);
+          let z = points ? points[v * 3 + 2] : position.getZ(v);
+          if (mirrored && points) {
+            // A reflected mesh was baked to float32 before the print-axis
+            // rotation. Preserve that rounding without a mesh copy.
+            const ax = Math.fround(t[0] * x + t[4] * y + t[8] * z + t[12]);
+            const ay = Math.fround(t[1] * x + t[5] * y + t[9] * z + t[13]);
+            z = Math.fround(t[2] * x + t[6] * y + t[10] * z + t[14]);
+            x = ax;
+            y = ay;
+          }
+          triangle[k * 3] = x;
+          triangle[k * 3 + 1] = y;
+          triangle[k * 3 + 2] = z;
         }
-        triangle[k * 3] = m[0] * x + m[4] * y + m[8] * z + m[12];
-        triangle[k * 3 + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
-        triangle[k * 3 + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
       }
-      const ax = triangle[0] - triangle[3],
-        ay = triangle[1] - triangle[4],
-        az = triangle[2] - triangle[5];
-      const cx = triangle[6] - triangle[3],
-        cy = triangle[7] - triangle[4],
-        cz = triangle[8] - triangle[5];
-      let x = cy * az - cz * ay,
-        y = cz * ax - cx * az,
-        z = cx * ay - cy * ax;
+      // Keep the transformed positions in double precision. Normals use
+      // the coordinates before rounding to the three float32s in the file.
+      const ax = p[a],
+        ay = p[a + 1],
+        az = p[a + 2];
+      const x0 = m[0] * ax + m[4] * ay + m[8] * az + m[12],
+        y0 = m[1] * ax + m[5] * ay + m[9] * az + m[13],
+        z0 = m[2] * ax + m[6] * ay + m[10] * az + m[14];
+      const bx = p[b],
+        by = p[b + 1],
+        bz = p[b + 2];
+      const x1 = m[0] * bx + m[4] * by + m[8] * bz + m[12],
+        y1 = m[1] * bx + m[5] * by + m[9] * bz + m[13],
+        z1 = m[2] * bx + m[6] * by + m[10] * bz + m[14];
+      const cx = p[c],
+        cy = p[c + 1],
+        cz = p[c + 2];
+      const x2 = m[0] * cx + m[4] * cy + m[8] * cz + m[12],
+        y2 = m[1] * cx + m[5] * cy + m[9] * cz + m[13],
+        z2 = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
+      const abx = x0 - x1,
+        aby = y0 - y1,
+        abz = z0 - z1;
+      const cbx = x2 - x1,
+        cby = y2 - y1,
+        cbz = z2 - z1;
+      let x = cby * abz - cbz * aby,
+        y = cbz * abx - cbx * abz,
+        z = cbx * aby - cby * abx;
       // Match STLExporter, including its second normalization for sliver faces.
       const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
       x *= inv;
@@ -408,7 +442,15 @@ export function exportStl(parts: Part[]): ArrayBuffer {
       view.setFloat32(offset, x * scale, true);
       view.setFloat32(offset + 4, y * scale, true);
       view.setFloat32(offset + 8, z * scale, true);
-      for (let k = 0; k < 9; k++) view.setFloat32(offset + 12 + k * 4, triangle[k], true);
+      view.setFloat32(offset + 12, x0, true);
+      view.setFloat32(offset + 16, y0, true);
+      view.setFloat32(offset + 20, z0, true);
+      view.setFloat32(offset + 24, x1, true);
+      view.setFloat32(offset + 28, y1, true);
+      view.setFloat32(offset + 32, z1, true);
+      view.setFloat32(offset + 36, x2, true);
+      view.setFloat32(offset + 40, y2, true);
+      view.setFloat32(offset + 44, z2, true);
       offset += 50; // Includes the zero attribute byte count.
     }
     if (source !== part.geometry) source.dispose();
