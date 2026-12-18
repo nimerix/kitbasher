@@ -680,13 +680,35 @@ test('repeated parts keep the same lighting, selection, depth and picking as sep
       editor().setView({ wireframe: true });
       await commit();
       const wire = compare();
-      return { plain, one, all, moved, duplicate, wire, shadows, picked, error: gl.getError() };
+      // Wireframe retired every run. Reuse the first material for the plain
+      // surface when a different assembly replaces the colored parts.
+      editor().setView({ wireframe: false });
+      editor().setScene({
+        name: 'Replacement',
+        joints: [],
+        lighting,
+        parts: parts.map((p) => ({ ...p, geometry: original.geometry, color: '#8c2432' })),
+      });
+      await commit();
+      const replaced = compare();
+      return {
+        plain,
+        one,
+        all,
+        moved,
+        duplicate,
+        wire,
+        replaced,
+        shadows,
+        picked,
+        error: gl.getError(),
+      };
     },
   );
   expect(result.error).toBe(0);
   expect(result.picked).toBe(true);
   expect(result.shadows).toBeGreaterThanOrEqual(10);
-  for (const state of [result.plain, result.one, result.all, result.moved]) {
+  for (const state of [result.plain, result.one, result.all, result.moved, result.replaced]) {
     expect(state.saved).toBeGreaterThan(90);
     expect(state.changed).toBe(0);
   }

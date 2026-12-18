@@ -64,6 +64,18 @@ function opaqueOrder(a: RenderItem, b: RenderItem) {
   );
 }
 
+// Share the outline across all runs and keep one surface shader ready
+// when the last run disappears. No source geometry or transforms survive.
+function copyMaterials(outline: ShaderMaterial) {
+  // The hull is a child with the same geometry, pose and culling as its
+  // surface. Share the per-copy view matrix and the live viewport size.
+  const ink = outline.clone();
+  ink.uniforms = outline.uniforms;
+  ink.vertexShader =
+    'attribute mat4 partView;\n' + outline.vertexShader.replaceAll('modelViewMatrix', 'partView');
+  return { surface: new MeshStandardMaterial(), ink };
+}
+
 class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
   first = 0;
   readonly transforms: InstancedInterleavedBuffer;
@@ -73,19 +85,15 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
   constructor(
     readonly capacity: number,
     readonly outline: ShaderMaterial,
+    private readonly materials: ReturnType<typeof copyMaterials>,
+    first: boolean,
   ) {
-    super(new InstancedBufferGeometry(), new MeshStandardMaterial());
+    super(new InstancedBufferGeometry(), first ? materials.surface : new MeshStandardMaterial());
     this.raycast = () => {};
     this.frustumCulled = false;
     this.receiveShadow = true;
     this.material.onBeforeCompile = partMatrices;
-    // The hull is a child with the same geometry, pose and culling as its
-    // surface. Share the per-copy view matrix and the live viewport size.
-    const ink = outline.clone();
-    ink.uniforms = outline.uniforms;
-    ink.vertexShader =
-      'attribute mat4 partView;\n' + outline.vertexShader.replaceAll('modelViewMatrix', 'partView');
-    this.hull = new Mesh(this.geometry, ink);
+    this.hull = new Mesh(this.geometry, materials.ink);
     this.hull.renderOrder = 1;
     this.hull.frustumCulled = false;
     this.hull.raycast = this.raycast;
@@ -151,8 +159,7 @@ class Copies extends Mesh<InstancedBufferGeometry, MeshStandardMaterial> {
     this.geometry.index = null;
     for (const key of ['position', 'normal', 'color']) this.geometry.deleteAttribute(key);
     this.geometry.dispose();
-    this.material.dispose();
-    this.hull.material.dispose();
+    if (this.material !== this.materials.surface) this.material.dispose();
   }
 }
 
@@ -208,12 +215,18 @@ export function preparePartRendering(
     run: Solid[] = [],
     hidden: Solid[] = [];
   let used = 0;
+  let materials: ReturnType<typeof copyMaterials> | undefined;
   function flush() {
     if (run.length >= minimumCopies) {
       let batch = batches[used];
       if (!batch || batch.capacity < run.length) {
         batch?.dispose();
-        batches[used] = batch = new Copies(2 ** Math.ceil(Math.log2(run.length)), outline);
+        batches[used] = batch = new Copies(
+          2 ** Math.ceil(Math.log2(run.length)),
+          outline,
+          (materials ??= copyMaterials(outline)),
+          used === 0,
+        );
         scene.add(batch);
       }
       used++;
@@ -268,5 +281,7 @@ export function preparePartRendering(
     scene.onBeforeRender = before;
     scene.onAfterRender = after;
     for (const batch of batches) batch.dispose();
+    materials?.ink.dispose();
+    materials?.surface.dispose();
   };
 }
