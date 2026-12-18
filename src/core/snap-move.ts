@@ -1,7 +1,7 @@
 import { Line3, Quaternion, Vector3 } from 'three';
 import {
   anchorError,
-  carriedPartIds,
+  connectedParts,
   isJointConnected,
   movingDescendants,
   pinnedTranslations,
@@ -111,11 +111,17 @@ export function snapMoveNotice(scene: SceneDocument, moving: ReadonlySet<string>
   const drivers = joints.filter(
     (j) => isJointConnected(j) && moving.has(j.childId) && !carriedByAncestor.has(j.childId),
   );
+  // Any regular driver carries its entire assembly unless a lock holds it.
   let held = drivers.filter((j) => j.snap);
-  for (const joint of drivers) {
-    if (!held.length) return null;
-    const carried = carriedPartIds(parts, joints, joint);
-    if (carried) held = held.filter((j) => !carried.has(j.childId));
+  if (!held.length) return null;
+  if (held.length !== drivers.length) {
+    const carried = connectedParts(
+      joints,
+      drivers.filter((j) => !j.snap).map((j) => j.childId),
+    );
+    const locked = parts.filter((p) => p.locked).map((p) => p.id);
+    const pinned = locked.length ? connectedParts(joints, locked) : null;
+    held = held.filter((j) => !carried.has(j.childId) || pinned?.has(j.childId));
   }
   if (!held.length) return null;
   const part = parts.find((p) => p.id === held[0].childId)!;

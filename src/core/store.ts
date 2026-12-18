@@ -36,6 +36,7 @@ import {
   constrainPart,
   isJointConnected,
   movingDescendants,
+  prepareJointMoves,
   sameTransform,
   transformAssembly,
   validateJoint,
@@ -5688,19 +5689,29 @@ export const useEditor = create<EditorState>((set, get) => ({
       const move = moving ? snapMove(state, target[0], snapDrag) : undefined;
       if (move) target[0] = move.pose;
       const scene = move?.scene ?? state.scene;
-      // Independent poses need just one copy of the parts array per trial,
-      // including the intermediate poses tried by No clip. Keep joint and pin
-      // corrections on their normal sequential path.
-      const independent =
+      // Reuse the scene indexes across the intermediate poses tried by No clip.
+      const ordinary =
         !move &&
-        !scene.joints.some(
-          (j) => isJointConnected(j) && (ids.has(j.parentId) || ids.has(j.childId)),
-        ) &&
         target.every(
           (p, i) =>
             p.id === driven[i].id && !p.locked && !p.pins?.length && !driven[i].part.pins?.length,
         );
+      const independent =
+        ordinary &&
+        !scene.joints.some(
+          (j) => isJointConnected(j) && (ids.has(j.parentId) || ids.has(j.childId)),
+        );
+      // Pin corrections also check other assemblies, so keep the full scene for them.
+      const jointMoves =
+        ordinary &&
+        !independent &&
+        driven.length > 1 &&
+        indexes &&
+        !scene.parts.some((p) => p.pins?.length)
+          ? prepareJointMoves(scene.parts, scene.joints, indexes, moveConnected)
+          : undefined;
       const place = (poses: Part[]) => {
+        if (jointMoves) return solvePlaneConstraints(scene, jointMoves(poses));
         let parts = scene.parts;
         driven.forEach(({ id, index }, i) => {
           if (!independent) {

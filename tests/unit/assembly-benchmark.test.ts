@@ -5,7 +5,7 @@ import { withGroups } from '../../src/core/part-tree';
 import { nearbySpec } from '../../src/core/isolation';
 import { editorCommands } from '../../src/core/commands';
 import { solvePlaneConstraints } from '../../src/core/plane-constraints';
-import { snapSources } from '../../src/core/snap-move';
+import { snapMoveNotice, snapSources } from '../../src/core/snap-move';
 import { transformSelection } from '../../src/core/transform-selection';
 import { xrToolButtons } from '../../src/xr/editor-tools';
 import type { Joint, Part, PlaneConstraint } from '../../src/core/types';
@@ -63,6 +63,13 @@ it.skipIf(!runs)(
     const chain = { name: 'Chain', parts: row, joints };
     const planes = { ...chain, joints: [], constraints };
     const snaps = { ...chain, joints: joints.filter((_, i) => i % 2 === 0) };
+    const mixed = {
+      ...snaps,
+      joints: snaps.joints.map((joint, i) =>
+        i % 2 ? { ...joint, snap: { pointId: 'point', guideId: null } } : joint,
+      ),
+    };
+    const tips = new Set(mixed.joints.map((j) => j.childId));
     const siblings = {
       ...chain,
       joints: joints.map((joint, i): Joint => ({
@@ -103,6 +110,8 @@ it.skipIf(!runs)(
           snapSources({ scene: snaps, isolated: selection, nearbyParts: null }, '499'),
         );
         expect(sources.free).toHaveLength(249);
+        const notice = measure('snapNotice', () => snapMoveNotice(mixed, tips));
+        expect(notice).toContain('124 more');
         const placed = measure('mate', () => solvePlaneConstraints(planes, row));
         expect(placed.at(-1)?.position).toEqual([499, 499, 0]);
         const seated = measure('checkMates', () =>

@@ -30,6 +30,7 @@ import {
   connectedPartIds,
   constrainPart,
   pinnedTranslations,
+  prepareJointMoves,
   transformAssembly,
   validateJoint,
 } from '../../src/core/constraints';
@@ -273,6 +274,40 @@ describe('anchored joint constraints', () => {
         return parts.some((p) => p.locked && moving.has(p.id));
       });
       expect(pinnedTranslations(parts, links)).toEqual(new Set(expected.map((part) => part.id)));
+    }
+  });
+  it('keeps sequential pose and lock behavior across repeated jointed selection trials', () => {
+    const nodes = Array.from('abcdefgh', (id, i) => ({
+      ...part(id),
+      position: [i * 10, 0, 0] as Part['position'],
+    }));
+    const indexes = new Map(nodes.map((p, i) => [p.id, i]));
+    const joints = [
+      joint('c', 'd'),
+      joint('a', 'b'),
+      joint('a', 'c'),
+      { ...joint('d', 'e'), keepConnected: false },
+      { ...joint('e', 'f'), snap: { pointId: 'tip', guideId: null } },
+      joint('g', 'h'),
+    ];
+    for (const locked of [null, 'a', 'd', 'g']) {
+      const parts = nodes.map((p) => ({ ...p, locked: p.id === locked }));
+      for (const moveConnected of [false, true]) {
+        const place = prepareJointMoves(parts, joints, indexes, moveConnected);
+        for (const offset of [5, 0, -2, 5]) {
+          const poses = [1, 2, 5, 7].map((i) => ({
+            ...parts[i],
+            position: [10, offset, 0] as Part['position'],
+          }));
+          const full = poses.reduce(
+            (all, pose) => transformAssembly(all, joints, pose.id, pose, { moveConnected }),
+            parts,
+          );
+          const actual = place(poses);
+          expect(actual).toEqual(full);
+          expect(actual.map((p, i) => p === parts[i])).toEqual(full.map((p, i) => p === parts[i]));
+        }
+      }
     }
   });
   it('does not move a directly locked part', () => {

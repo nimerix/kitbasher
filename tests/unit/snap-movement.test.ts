@@ -394,6 +394,31 @@ describe('snapping a moving part', () => {
     expect(state().past).toBe(before.past);
   });
 
+  it('keeps the warning for a locked assembly when a separate assembly can move', () => {
+    move([2.8, 0, 0]);
+    const head = { ...parent(), id: 'head', name: 'Head', locked: false };
+    const neck = { ...joint(), id: 'neck', childId: head.id, snap: undefined };
+    const parts = [
+      child(),
+      parent(),
+      head,
+      { ...child(), id: 'otherArm', name: 'Other arm' },
+      { ...parent(), id: 'otherBody', name: 'Other body', locked: false },
+      { ...head, id: 'otherHead' },
+    ];
+    const joints = [
+      joint(),
+      neck,
+      { ...joint(), id: 'otherShoulder', childId: 'otherArm', parentId: 'otherBody' },
+      { ...neck, id: 'otherNeck', childId: 'otherHead', parentId: 'otherBody' },
+    ];
+    const moving = new Set(['child', 'head', 'otherArm', 'otherHead']);
+    const notice = snapMoveNotice({ ...scene(), parts, joints }, moving);
+    expect(notice).toMatch(/^Arm stays snapped to Body/);
+    const unlocked = parts.map((part) => ({ ...part, locked: false }));
+    expect(snapMoveNotice({ ...scene(), parts: unlocked, joints }, moving)).toBeNull();
+  });
+
   it.each([true, false])(
     'only suppresses the warning when an ordinary joint carries the snapped part (connected %s)',
     (keepConnected) => {

@@ -162,6 +162,71 @@ export function constrainPart(part: Part, parent: Part, joint: Joint): Part {
   return { ...part, quaternion: rotation.toArray(), position: anchor.sub(childOffset).toArray() };
 }
 
+function anchorOffset(joint: Joint, parent: Part, requested: Part) {
+  const delta = vec(joint.childAnchor)
+    .applyMatrix4(partMatrix(requested))
+    .sub(vec(joint.parentAnchor).applyMatrix4(partMatrix(parent)));
+  return delta.lengthSq() > 1e-18 ? delta : null;
+}
+
+/** Index the moving branches of a selection without pins. Each trial starts
+ * from the same scene and still applies the requested poses in order. */
+export function prepareJointMoves(
+  parts: Part[],
+  joints: Joint[],
+  indexes: ReadonlyMap<string, number>,
+  moveConnected: boolean,
+) {
+  const children = childrenByParent(joints);
+  const parent = new Map<string, Joint>();
+  for (const joint of joints) {
+    if (isJointConnected(joint) && indexes.has(joint.parentId) && indexes.has(joint.childId))
+      parent.set(joint.childId, joint);
+  }
+  function scope(id: string, whole: boolean) {
+    const ids = new Set([id]);
+    const links: Joint[] = [];
+    for (const key of ids) {
+      const incoming = parent.get(key);
+      if (incoming) {
+        links.push(incoming);
+        if (whole) ids.add(incoming.parentId);
+      }
+      for (const child of children.get(key) ?? [])
+        if (indexes.has(child.childId)) ids.add(child.childId);
+    }
+    // A stationary parent supplies the anchor but never moves its siblings.
+    if (!whole && parent.has(id)) ids.add(parent.get(id)!.parentId);
+    const rows = Array.from(ids, (key) => indexes.get(key)!);
+    const group = { rows, links, carry: whole && !rows.some((i) => parts[i].locked) };
+    if (whole) for (const key of ids) assemblies.set(key, group);
+    else branches.set(id, group);
+    return group;
+  }
+  const assemblies = new Map<string, ReturnType<typeof scope>>();
+  const branches = new Map<string, ReturnType<typeof scope>>();
+  return (poses: Part[]) => {
+    let result = parts;
+    for (const pose of poses) {
+      const { id } = pose;
+      const incoming = parent.get(id);
+      let group;
+      if (moveConnected && incoming && !incoming.snap) {
+        const current = result[indexes.get(incoming.parentId)!];
+        // Another selected child may already have moved the entire assembly.
+        if (anchorOffset(incoming, current, pose)) group = assemblies.get(id) ?? scope(id, true);
+      }
+      if (!group?.carry) group = branches.get(id) ?? scope(id, false);
+      const local = group.rows.map((row) => result[row]);
+      const moved = transformAssembly(local, group.links, id, pose, { moveConnected: group.carry });
+      if (moved === local) continue;
+      if (result === parts) result = parts.slice();
+      for (let i = 0; i < moved.length; i++) result[group.rows[i]] = moved[i];
+    }
+    return result;
+  };
+}
+
 /** Move active descendants with their parent; placement can carry a connected assembly. */
 export function transformAssembly(
   parts: Part[],
@@ -179,10 +244,8 @@ export function transformAssembly(
     const connected = carriedPartIds(parts, active, parentJoint, options.stationaryIds);
     const parent = parts.find((p) => p.id === parentJoint.parentId);
     if (connected && parent) {
-      const offset = vec(parentJoint.childAnchor)
-        .applyMatrix4(partMatrix(requested))
-        .sub(vec(parentJoint.parentAnchor).applyMatrix4(partMatrix(parent)));
-      if (offset.lengthSq() > 1e-18) {
+      const offset = anchorOffset(parentJoint, parent, requested);
+      if (offset) {
         baseline = parts.map((p) =>
           connected.has(p.id) ? { ...p, position: vec(p.position).add(offset).toArray() } : p,
         );
