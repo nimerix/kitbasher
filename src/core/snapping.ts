@@ -121,12 +121,13 @@ function crossedGuide(
 ): Crossing | null {
   const matrix = partMatrix(part);
   const ray = new Ray(motion.start, motion.delta(new Vector3()).normalize());
+  const lengthSquared = motion.distanceSq();
   const onGuide = new Vector3(),
     onDrag = new Vector3();
   let first: Crossing | null = null;
   const consider = () => {
     const travel = motion.start.distanceToSquared(onDrag);
-    if (travel <= 1e-16 || travel >= motion.distanceSq()) return;
+    if (travel <= 1e-16 || travel >= lengthSquared) return;
     const gap = onDrag.distanceToSquared(onGuide);
     // Resolve a whole path or patch as one target. Prefer the closest pass, breaking ties
     // by distance along the drag so a thin mesh catches the entry face, not the exit.
@@ -155,13 +156,19 @@ function crossedGuide(
   } else {
     const bounds = new Box3(),
       entry = new Vector3();
+    // An interior closest approach is perpendicular to the drag. Its distance to the
+    // midpoint is bounded by the gap and half the length, even on a diagonal stroke.
+    const middle = motion.getCenter(new Vector3());
+    const radius = Math.sqrt(range ** 2 + lengthSquared / 4);
     const reaches = (box: Box3) => {
-      bounds.copy(box).applyMatrix4(matrix).expandByScalar(range);
+      bounds.copy(box).applyMatrix4(matrix);
+      if (bounds.distanceToPoint(middle) > radius + 1e-10) return false;
+      bounds.expandByScalar(range);
       if (bounds.containsPoint(motion.start)) return true;
       return (
         !!ray.intersectBox(bounds, entry) &&
         entry.distanceToSquared(motion.start) <=
-          (first && first.gap <= 1e-16 ? first.travel : motion.distanceSq())
+          (first && first.gap <= 1e-16 ? first.travel : lengthSquared)
       );
     };
     if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
@@ -211,15 +218,19 @@ export function nearestSnap(
     if (source.kind !== 'point') continue;
     const position = vec(source.point).applyMatrix4(matrix);
     const start = before && vec(source.point).applyMatrix4(before);
-    const motion =
-      start && move?.continuous && start.distanceToSquared(position) > range ** 2
-        ? new Line3(start, position)
-        : null;
+    const travelSquared = start && move?.continuous ? start.distanceToSquared(position) : 0;
+    const motion = start && travelSquared > 1e-16 ? new Line3(start, position) : null;
+    // For short moves the ordinary endpoint lookup can also rule out a crossing.
+    // The longest possible distance from the end to a passing target is the hypotenuse.
+    const short = motion && travelSquared <= range ** 2;
+    const reach = short ? Math.sqrt(range ** 2 + travelSquared) : range;
     for (const part of parts) {
       if (!part.visible || part.id === moving.id || excluded?.has(part.id)) continue;
       const consider = (guide: SnapGuide | null, priority: number) => {
         if (priority > rank) return;
-        const end = projectSnap(part, guide, position, range);
+        const nearby = projectSnap(part, guide, position, reach);
+        if (short && !nearby) return;
+        const end = nearby && nearby.distanceToSquared(position) <= range ** 2 ? nearby : null;
         const pass = motion && crossedGuide(part, guide, motion, range);
         const crossed =
           pass && (!end || pass.gap <= end.distanceToSquared(position) + 1e-16) ? pass : null;
