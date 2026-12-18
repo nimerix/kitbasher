@@ -426,6 +426,27 @@ describe('packed meshes', () => {
     expect(indicesInRange(new Float32Array([NaN]), 3)).toBe(false);
   });
 
+  it('keeps first-seen IDs across shared edges, repeated lookups and tile boundaries', async () => {
+    const strip = 3 * 8192 * 2;
+    const ids = new Uint32Array(2 * strip + 3 * 8192 + 13 * 3);
+    ids.set([0, 1, 2]);
+    let next = 3;
+    for (let i = 3; i < strip; i += 3) {
+      ids.set(i % 2 ? [ids[i - 2], next++, ids[i - 1]] : [ids[i - 1], ids[i - 2], next++], i);
+    }
+    // A lookup made ahead of time can see an empty slot even when an
+    // immediately preceding vertex will fill it with the same position.
+    for (let i = strip; i < ids.length; i += 2) {
+      ids[i] = next++;
+      if (i + 1 < ids.length) ids[i + 1] = ids[i];
+    }
+    const positions = new Uint32Array(ids.length * 3);
+    for (let i = 0; i < ids.length; i++) positions[i * 3 + 2] = ids[i];
+    const table = (await positionTable(positions, async () => {}))!;
+    expect(table.distinct.length).toBe(3 * next);
+    expect(table.map.every((id, i) => id === ids[i])).toBe(true);
+  });
+
   it('checks every stored normal component across the last partial tile', () => {
     const faces = 8193;
     const points = new Float32Array(9 * faces);

@@ -1,10 +1,75 @@
 #include <wasm_simd128.h>
 #include "position-table.h"
 
+static inline int same(XYZ a, XYZ b) {
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+
+// A triangle strip often reuses the trailing edge of the previous face
+// in reverse order. Return the other corner, or 3 for an unrelated face.
+static inline u32 newCorner(const XYZ *p) {
+    if (same(p[0], p[-2]) && same(p[2], p[-1]))
+        return 1;
+    if (same(p[0], p[-1]) && same(p[1], p[-2]))
+        return 2;
+    return 3;
+}
+
 // Scene packing compares bit patterns, so -0 and +0 remain separate coordinates.
 u32 search(u32 *table, u32 mask, XYZ *distinct, u32 limit, u32 count, const XYZ *in, u32 *map,
            u32 found) {
-    for (u32 i = 0; i < count; i++) {
+    // Sample this tile to choose a lookup order. Both paths verify every
+    // coordinate and insert new positions in the original vertex order.
+    u32 sample = count < 384 ? count / 3 : 128, edges = 0;
+    for (u32 face = 1; face < sample; face++)
+        edges += newCorner(in + 3 * face) != 3;
+
+    u32 i = 0;
+    if (edges * 6 > sample) {
+        for (; i + 3 <= count; i += 3) {
+            u32 next = i ? newCorner(in + i) : 3;
+            if (next != 3) {
+                if (next == 1) {
+                    map[i] = map[i - 2];
+                    map[i + 2] = map[i - 1];
+                } else {
+                    map[i] = map[i - 1];
+                    map[i + 1] = map[i - 2];
+                }
+                u32 id = insert(table, mask, distinct, limit, &found, in[i + next]);
+                if (!id)
+                    return 0;
+                map[i + next] = id - 1;
+            } else {
+                for (u32 j = i; j < i + 3; j++) {
+                    u32 id = insert(table, mask, distinct, limit, &found, in[j]);
+                    if (!id)
+                        return 0;
+                    map[j] = id - 1;
+                }
+            }
+        }
+    } else {
+        // Start each irregular table read eight positions ahead of use.
+        u32 slots[8], ids[8];
+        for (u32 j = 0; j < count && j < 8; j++) {
+            slots[j] = bucket(in[j], mask);
+            ids[j] = table[slots[j]];
+        }
+        for (; i < count; i++) {
+            u32 j = i & 7;
+            u32 slot = slots[j], id = ids[j];
+            if (i + 8 < count) {
+                slots[j] = bucket(in[i + 8], mask);
+                ids[j] = table[slots[j]];
+            }
+            id = insertAt(table, mask, distinct, limit, &found, in[i], slot, id);
+            if (!id)
+                return 0;
+            map[i] = id - 1;
+        }
+    }
+    for (; i < count; i++) {
         u32 id = insert(table, mask, distinct, limit, &found, in[i]);
         if (!id)
             return 0;

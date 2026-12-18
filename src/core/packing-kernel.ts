@@ -46,7 +46,8 @@ export async function positionTable(values: Uint32Array, pause: Pause) {
   const distinctAt = page + 4 * capacity;
   const mapAt = distinctAt + 12 * limit;
   const inputAt = mapAt + 4 * count;
-  const block = 32768;
+  // Keep consecutive triangles together for the shared-edge check.
+  const block = 3 * 8192;
   const job = kernel(inputAt - page + 12 * block);
   if (!job) return null;
 
