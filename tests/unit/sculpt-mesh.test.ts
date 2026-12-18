@@ -175,6 +175,23 @@ describe('sculpt mesh', () => {
     expect(positions.getZ(7)).toBe(0);
   });
 
+  it('preserves folded indices without bridging a collapsed seam', () => {
+    const corners = [0, 1, 2, 0, 1, 1, 4, 3, 4];
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0], corners);
+    const draft = new SculptMesh(source, identity);
+    draft.prepare();
+    expect(Array.from(draft.geometry.index!.array)).toEqual(corners);
+    expect(draft.dab(dab(new Vector3(), { brush: 'mask', minEdge: 100 }))).toBe(true);
+    expect(draft.getMask()).toEqual(new Float32Array([1, 0, 0, 0, 0]));
+  });
+
+  it('counts a repeated edge on one collapsed face only once', () => {
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2, 1, 0, 1]).toNonIndexed();
+    const draft = new SculptMesh(source, identity);
+    expect(draft.dab(dab(new Vector3(), { brush: 'mask', minEdge: 100 }))).toBe(true);
+    expect(draft.getMask()).toEqual(new Float32Array([1, 0, 0, 0, 0, 0]));
+  });
+
   it.each([false, true])(
     'keeps separate shells independent at a coincident corner (indexed: %s)',
     (indexed) => {

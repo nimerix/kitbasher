@@ -119,7 +119,6 @@ function buildFaceIncidence(weldOf: Uint32Array, weldCount: number, corners: Arr
 function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
   const position = geometry.getAttribute('position');
   const { indices: coordinateOf, vertices: count } = weldedVertexIndex(geometry);
-  const { faceStart, incidentFaces } = buildFaceIncidence(coordinateOf, count, corners);
   const parent = new Uint32Array(corners.length);
   for (let i = 0; i < parent.length; i++) parent[i] = i;
   function root(corner: number) {
@@ -131,105 +130,134 @@ function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
   }
   const adjacent = new Int32Array(corners.length).fill(-1);
   const valid = new Uint8Array(corners.length / 3);
+  const raw = packedVectors(geometry, 'position');
   const point = new Vector3(),
     left = new Vector3(),
     right = new Vector3();
   function validTriangle(face: number) {
     if (valid[face]) return valid[face] === 1;
     const corner = face * 3;
-    point.fromBufferAttribute(position, corners[corner]);
-    left.fromBufferAttribute(position, corners[corner + 1]).sub(point);
-    right.fromBufferAttribute(position, corners[corner + 2]).sub(point);
+    if (raw) {
+      point.fromArray(raw, 3 * corners[corner]);
+      left.fromArray(raw, 3 * corners[corner + 1]).sub(point);
+      right.fromArray(raw, 3 * corners[corner + 2]).sub(point);
+    } else {
+      point.fromBufferAttribute(position, corners[corner]);
+      left.fromBufferAttribute(position, corners[corner + 1]).sub(point);
+      right.fromBufferAttribute(position, corners[corner + 2]).sub(point);
+    }
     const area = left.cross(right).lengthSq();
     valid[face] = Number.isFinite(area) && area > 0 ? 1 : 2;
     return valid[face] === 1;
   }
 
-  for (let corner = 0; corner < corners.length; corner++) {
-    if (adjacent[corner] >= 0) continue;
-    const face = Math.floor(corner / 3);
-    const end = face * 3 + ((corner + 1) % 3);
-    const u = corners[corner];
-    const v = corners[end];
-    if (u === v) {
-      parent[root(end)] = root(corner);
-      continue;
-    }
-    const a = coordinateOf[u],
-      b = coordinateOf[v];
-    // Looking up the smaller fan avoids walking a high-valence center for every spoke.
-    const smaller = faceStart[a + 1] - faceStart[a] <= faceStart[b + 1] - faceStart[b] ? a : b;
-    const other = smaller === a ? b : a;
-    let reverse = -1;
-    let matchCount = 0;
-    let previous = -1;
-    for (let i = faceStart[smaller]; i < faceStart[smaller + 1]; i++) {
-      const neighbor = incidentFaces[i];
-      if (neighbor === face || neighbor === previous) continue;
-      previous = neighbor;
-      const start = neighbor * 3;
-      if (
-        coordinateOf[corners[start]] !== other &&
-        coordinateOf[corners[start + 1]] !== other &&
-        coordinateOf[corners[start + 2]] !== other
-      )
+  const nextCorner = (corner: number) => (corner % 3 === 2 ? corner - 2 : corner + 1);
+  // Two linear passes over linked lists group all corners sharing the same
+  // undirected edge. Each pass reverses the order so ties stay in face order.
+  const byLow = new Uint32Array(count);
+  const byHigh = new Uint32Array(count);
+  const next = new Uint32Array(corners.length);
+  const usedHigh: number[] = [];
+  for (let i = 0; i < corners.length; i++) {
+    const low = Math.min(coordinateOf[corners[i]], coordinateOf[corners[nextCorner(i)]]);
+    next[i] = byLow[low];
+    byLow[low] = i + 1;
+  }
+
+  // Collapsed triangles can repeat an edge. Count matching faces once, but
+  // keep every connection between shared render vertices on that edge.
+  function joinFan(first: number) {
+    for (let corner = first; corner >= 0; corner = next[corner] - 1) {
+      const end = nextCorner(corner),
+        face = Math.floor(corner / 3);
+      const u = corners[corner],
+        v = corners[end];
+      if (u === v) {
+        parent[root(end)] = root(corner);
         continue;
-      let shared = false;
-      for (let edge = 0; edge < 3; edge++) {
-        const p = start + edge;
-        const q = start + ((edge + 1) % 3);
-        if (coordinateOf[corners[p]] === b && coordinateOf[corners[q]] === a) {
-          shared = true;
-          reverse = p;
-          if (neighbor > face && corners[q] === u && corners[p] === v) {
-            parent[root(q)] = root(corner);
-            parent[root(p)] = root(end);
-          }
-        } else if (coordinateOf[corners[p]] === a && coordinateOf[corners[q]] === b) {
-          shared = true;
-          if (neighbor > face && corners[p] === u && corners[q] === v) {
-            parent[root(p)] = root(corner);
-            parent[root(q)] = root(end);
-          }
+      }
+      const a = coordinateOf[u],
+        b = coordinateOf[v];
+      let reverse = -1,
+        matchCount = 0,
+        previous = -1;
+      for (let p = first; p >= 0; p = next[p] - 1) {
+        const neighbor = Math.floor(p / 3);
+        if (neighbor === face) continue;
+        if (neighbor !== previous) matchCount++;
+        previous = neighbor;
+        const q = nextCorner(p);
+        const reversed = coordinateOf[corners[p]] === b;
+        if (reversed) reverse = p;
+        const from = reversed ? q : p,
+          to = reversed ? p : q;
+        if (neighbor > face && corners[from] === u && corners[to] === v) {
+          parent[root(from)] = root(corner);
+          parent[root(to)] = root(end);
         }
       }
-      if (shared) matchCount++;
-    }
-    const match = Math.floor(reverse / 3);
-    if (matchCount === 1 && a !== b && reverse !== -1) {
-      adjacent[corner] = reverse;
-      // On two ordinary triangles, the opposite lookup would visit the same
-      // pair. A collapsed triangle may have multiple copies of that edge.
-      const c = coordinateOf[corners[face * 3 + ((corner + 2) % 3)]];
-      const d = coordinateOf[corners[match * 3 + ((reverse + 2) % 3)]];
-      if (c !== a && c !== b && d !== a && d !== b) adjacent[reverse] = corner;
-    } else if (matchCount > 1) adjacent[corner] = -2;
-    if (
-      a !== b &&
-      matchCount === 1 &&
-      match > face &&
-      (corners[reverse] !== v || corners[match * 3 + ((reverse + 1) % 3)] !== u) &&
-      validTriangle(face) &&
-      validTriangle(match)
-    ) {
-      parent[root(match * 3 + ((reverse + 1) % 3))] = root(corner);
-      parent[root(reverse)] = root(end);
+      if (matchCount > 1) adjacent[corner] = -2;
+      else if (a !== b && reverse !== -1) adjacent[corner] = reverse;
     }
   }
 
-  const weldOf = new Uint32Array(position.count);
-  const weldByRoot = new Uint32Array(corners.length);
+  for (let low = 0; low < count; low++) {
+    let n = 0;
+    for (let i = byLow[low] - 1; i >= 0;) {
+      const high = Math.max(coordinateOf[corners[i]], coordinateOf[corners[nextCorner(i)]]);
+      const prev = next[i];
+      if (!byHigh[high]) usedHigh[n++] = high;
+      next[i] = byHigh[high];
+      byHigh[high] = i + 1;
+      i = prev - 1;
+    }
+    for (let j = 0; j < n; j++) {
+      const high = usedHigh[j],
+        first = byHigh[high] - 1;
+      byHigh[high] = 0;
+      const second = next[first] - 1;
+      if (low === high || (second >= 0 && next[second])) {
+        joinFan(first);
+        continue;
+      }
+      if (second < 0 || Math.floor(first / 3) === Math.floor(second / 3)) continue;
+      const end = nextCorner(first);
+      const reversed = coordinateOf[corners[first]] !== coordinateOf[corners[second]];
+      const from = reversed ? nextCorner(second) : second;
+      const to = reversed ? second : nextCorner(second);
+      if (reversed) {
+        adjacent[first] = second;
+        adjacent[second] = first;
+      }
+      if (
+        (corners[from] === corners[first] && corners[to] === corners[end]) ||
+        (reversed && validTriangle(Math.floor(first / 3)) && validTriangle(Math.floor(second / 3)))
+      ) {
+        parent[root(from)] = root(first);
+        parent[root(to)] = root(end);
+      }
+    }
+  }
+
+  const weldOf = coordinateOf;
+  const weldByRoot = next.fill(0);
   const used = new Uint8Array(position.count);
-  const fanRepresentative: number[] = [];
+  // All coordinates are normally a single fan. Only disconnected fans
+  // at identical positions need more space than the edge buckets.
+  let fanRepresentative = byHigh;
+  let weldCount = 0;
+  function addFan(vertex: number) {
+    if (weldCount === fanRepresentative.length)
+      fanRepresentative = resize(fanRepresentative, Math.max(32, weldCount * 2));
+    fanRepresentative[weldCount] = vertex;
+    return weldCount++;
+  }
   const copies: number[] = [];
   const copyByFan = new Map<number, Map<number, number>>();
   for (let corner = 0; corner < corners.length; corner++) {
     const original = corners[corner];
     const fan = root(corner);
-    if (!weldByRoot[fan]) {
-      weldByRoot[fan] = fanRepresentative.length + 1;
-      fanRepresentative.push(original);
-    }
+    if (!weldByRoot[fan]) weldByRoot[fan] = addFan(original) + 1;
     const weld = weldByRoot[fan] - 1;
     if (!used[original]) {
       used[original] = 1;
@@ -249,15 +277,14 @@ function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
   }
   for (let vertex = 0; vertex < weldOf.length; vertex++) {
     if (used[vertex]) continue;
-    weldOf[vertex] = fanRepresentative.length;
-    fanRepresentative.push(vertex);
+    weldOf[vertex] = addFan(vertex);
   }
   const vertices = copies.length ? resize(weldOf, position.count + copies.length) : weldOf;
   for (const [weld, byVertex] of copyByFan)
     for (const duplicate of byVertex.values()) vertices[duplicate] = weld;
   return {
     weldOf: vertices,
-    representative: Uint32Array.from(fanRepresentative),
+    representative: fanRepresentative.subarray(0, weldCount),
     adjacent,
     copies,
   };
