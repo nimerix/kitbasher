@@ -7,14 +7,40 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { preview } from 'vite';
 
 const runs = Number(process.env.KITBASHER_LOAD_RUNS ?? 7);
+const live = process.env.KITBASHER_LIVE_LOAD === '1';
 const directories = process.argv.length > 2 ? process.argv.slice(2) : ['dist'];
 const builds = [];
 const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
 const box = new Mesh(new BoxGeometry(20, 20, 20, 10, 10, 10));
 const stl = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
 
-async function measure(url, shaped) {
-  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+async function startLive(directory) {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const server = new Client({ name: 'benchmark', version: '1.0.0' });
+  await server.connect(
+    new StdioClientTransport({
+      command: process.execPath,
+      args: [resolve(directory, '../dist-mcp/kitbasher-mcp.js')],
+    }),
+  );
+  try {
+    const call = async (name, args) => {
+      const result = await server.callTool({ name, arguments: args });
+      if (result.isError) throw Error(result.content[0].text);
+      return JSON.parse(result.content[0].text);
+    };
+    await call('new_scene', { sample: true });
+    const { url } = await call('open_live_view', { open_browser: false });
+    return { directory, server, url };
+  } catch (error) {
+    await server.close();
+    throw error;
+  }
+}
+
+async function measure(context, url, shaped) {
+  const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   try {
@@ -65,15 +91,23 @@ async function measure(url, shaped) {
       timeout: 3000,
     });
     const results = await page.evaluate(() => {
-      const assets = performance.getEntriesByType('resource').filter((e) => e.name.endsWith('.js'));
+      const requests = performance.getEntriesByType('resource');
+      const assets = requests.filter((e) => e.name.endsWith('.js'));
+      const meshes = requests.filter((e) => e.name.includes('/live/geometry/'));
       return {
         frameMs: performance.getEntriesByName('sample-frame')[0].startTime,
         pickMs: performance.getEntriesByName('selected')[0].startTime,
         jsBytes: assets.reduce((n, e) => n + e.encodedBodySize, 0),
         decodedJsBytes: assets.reduce((n, e) => n + e.decodedBodySize, 0),
+        jsTransferBytes: assets.reduce((n, e) => n + e.transferSize, 0),
+        ...(meshes.length && {
+          meshBytes: meshes.reduce((n, e) => n + e.encodedBodySize, 0),
+          decodedMeshBytes: meshes.reduce((n, e) => n + e.decodedBodySize, 0),
+        }),
       };
     });
-    for (const count of [1, 20]) {
+    // Do not mutate the shared scene between samples.
+    for (const count of live ? [] : [1, 20]) {
       await page.getByRole('button', { name: 'Import parts', exact: true }).click();
       await page.getByLabel('Choose model files').setInputFiles(
         Array.from({ length: count }, (_, i) => ({
@@ -113,6 +147,10 @@ async function measure(url, shaped) {
 
 try {
   for (const directory of directories) {
+    if (live) {
+      builds.push(await startLive(directory));
+      continue;
+    }
     const server = await preview({
       configFile: false,
       appType: 'mpa',
@@ -126,9 +164,20 @@ try {
     for (const build of builds) build.rows = [];
     for (let i = 0; i < runs; i++) {
       for (const build of i % 2 ? [...builds].reverse() : builds) {
-        const row = await measure(build.url, shaped);
-        build.rows.push(row);
-        console.error(build.directory, network, i + 1, JSON.stringify(row));
+        const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+        try {
+          const row = await measure(context, build.url, shaped);
+          if (live) {
+            const repeat = await measure(context, build.url, shaped);
+            row.repeatFrameMs = repeat.frameMs;
+            row.repeatPickMs = repeat.pickMs;
+            row.repeatJsTransferBytes = repeat.jsTransferBytes;
+          }
+          build.rows.push(row);
+          console.error(build.directory, network, i + 1, JSON.stringify(row));
+        } finally {
+          await context.close();
+        }
       }
     }
     for (const { directory, rows } of builds) {
