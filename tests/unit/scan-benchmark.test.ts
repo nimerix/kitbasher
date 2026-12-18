@@ -1,5 +1,6 @@
-import { it } from 'vitest';
-import { BoxGeometry, TorusGeometry } from 'three';
+import { expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import { BoxGeometry, SphereGeometry, TorusGeometry } from 'three';
 import { pointQuery } from '../../src/core/point-query';
 import { MeshBVH } from 'three-mesh-bvh';
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -96,4 +97,66 @@ it.skipIf(!process.env.KITBASHER_BENCH)(
     console.log(JSON.stringify(result));
   },
   60_000,
+);
+
+// No frame time limit. Every run must finish the same full-resolution move.
+const clipRuns = Number(process.env.KITBASHER_CLIP_RUNS ?? 0);
+it.skipIf(!clipRuns)(
+  'profiles completed contact moves without a gesture deadline',
+  () => {
+    for (const [fixture, geometry, from, to, mode] of [
+      ['flat', new BoxGeometry(10, 10, 10), 10.2, 9.7, 'drag'],
+      ['seat', new BoxGeometry(10, 10, 10), 15, 8.5, 'fit'],
+      ['rounded', new SphereGeometry(5, 128, 80), 10.15, 9.4, 'adjust'],
+      ['dense', new BoxGeometry(10, 10, 10, 140, 140, 140), 10.3, 9.9, 'drag'],
+    ] as const) {
+      const part: Part = {
+        id: 'fixed',
+        name: 'fixed',
+        source: 'bench',
+        visible: true,
+        locked: false,
+        geometry,
+        color: '#ddd',
+        position: [0, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      };
+      const samples: number[] = [];
+      const hash = createHash('sha256');
+      for (let i = 0; i <= clipRuns; i++) {
+        const mover: Part = { ...part, id: 'moving', position: [from, i * 0.0125, 0] };
+        const target: Part = { ...mover, position: [to, i * 0.0125 + 0.1, 0.0625] };
+        const start = performance.now();
+        const result = placeClear({
+          parts: [part, mover],
+          joints: [],
+          ids: ['moving'],
+          target: [target],
+          place: ([pose]) => [part, pose],
+          overlap: 0.1,
+          mode,
+          settle: true,
+          rotate: mode === 'fit',
+        });
+        samples.push(performance.now() - start);
+        const moved = result.parts[1];
+        expect(result.interrupted).toBeFalsy();
+        expect(moved.position.every(Number.isFinite)).toBe(true);
+        hash.update(JSON.stringify([moved.position, moved.quaternion, result.report]));
+      }
+      const sorted = samples.slice(1).sort((a, b) => a - b);
+      console.log(
+        JSON.stringify({
+          fixture,
+          digest: hash.digest('hex'),
+          first: samples[0],
+          median: sorted[clipRuns >> 1],
+          p95: sorted[Math.ceil(clipRuns * 0.95) - 1],
+          samples,
+        }),
+      );
+    }
+  },
+  120000,
 );
