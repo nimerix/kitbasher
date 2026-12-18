@@ -63,6 +63,14 @@ it.skipIf(!runs)(
     const chain = { name: 'Chain', parts: row, joints };
     const planes = { ...chain, joints: [], constraints };
     const snaps = { ...chain, joints: joints.filter((_, i) => i % 2 === 0) };
+    const siblings = {
+      ...chain,
+      joints: joints.map((joint, i): Joint => ({
+        ...joint,
+        parentId: '0',
+        parentAnchor: [i + 1, 0, 0],
+      })),
+    };
     const times: Record<string, number[]> = {};
     try {
       for (let i = 0; i <= runs; i++) {
@@ -117,6 +125,26 @@ it.skipIf(!runs)(
         measure('undoIsolated', editor().undo);
         expect(editor().scene.parts).toHaveLength(parts.length * 2);
         expect(new Set(editor().isolated).size).toBe(parts.length + 1);
+        editor().setScene(snaps);
+        editor().setView({ clip: { ...editor().view.clip, enabled: false } });
+        const patches = row.map((p) => ({
+          id: p.id,
+          patch: { position: [p.position[0], 4, 0] as Part['position'] },
+        }));
+        measure('movePairs', () => editor().transformMany(patches, true, true));
+        expect(editor().scene.parts.every((p) => p.position[1] === 4)).toBe(true);
+        const children = row
+          .filter((_, i) => i % 2)
+          .map((p) => ({
+            id: p.id,
+            patch: { position: p.position },
+          }));
+        measure('carryPairs', () => editor().transformMany(children, true, true));
+        expect(editor().scene.parts.every((p) => p.position[1] === 0)).toBe(true);
+        editor().setScene(siblings);
+        const branches = patches.slice(1);
+        measure('moveSiblings', () => editor().transformMany(branches, true, true));
+        expect(editor().scene.parts.every((p) => p.position[1] === 4)).toBe(true);
       }
       console.log(JSON.stringify({ runs, times }));
     } finally {
