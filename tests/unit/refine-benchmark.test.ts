@@ -13,6 +13,7 @@ import { buildRefineModel, modelFromMesh, refineModelInput } from '../../src/cor
 import { applyRegion, solveRegion } from '../../src/core/refine-region';
 import { modelOf, pointOn } from '../helpers/refine';
 import { softBox } from '../helpers/soft-edges';
+import { heightGrid } from '../helpers/soft-regions';
 
 // Run explicitly when profiling, as the Warp benchmark is.
 const bench = process.env.KITBASHER_REFINE_BENCH;
@@ -211,4 +212,44 @@ it.skipIf(!bench)(
     write('refine', result);
   },
   1_200_000,
+);
+
+it.skipIf(!bench)(
+  'flattens a plate with many separate islands of detail',
+  () => {
+    const plate = heightGrid(
+      (x, y) => {
+        const r = Math.hypot(x - Math.round(x), y - Math.round(y));
+        return (
+          0.23 * Math.max(0, 1 - (r / 0.23) ** 2) ** 2 + 0.027 * Math.sin(4 * x) * Math.cos(3 * y)
+        );
+      },
+      400,
+      280,
+      -10,
+      -7,
+    );
+    const { mesh, topology, noise } = modelOf(plate);
+    const region = {
+      triangles: Uint32Array.from({ length: mesh.triangleCount }, (_, i) => i),
+      treatment: 'flatten' as const,
+      shape: 'auto' as const,
+      strength: 1,
+      keepDetail: true,
+      detail: 0.105,
+      blend: null,
+    };
+    const elapsed: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const [solve, ms] = time(() => solveRegion(mesh, topology, region, noise));
+      expect(solve?.detail.filter((v) => v === 1).length).toBeGreaterThan(25000);
+      if (i > 0) elapsed.push(ms);
+    }
+    write('refine-plate', {
+      triangles: mesh.triangleCount,
+      elapsed,
+      median: elapsed.slice().sort((a, b) => a - b)[2],
+    });
+  },
+  120_000,
 );

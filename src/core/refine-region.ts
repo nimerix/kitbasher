@@ -126,6 +126,21 @@ export function solveRegion(
   input: RegionInput,
   noise: number,
 ): RegionSolve | null {
+  // A connected selection already has its final vertex order and a checked
+  // target for every vertex. Only separate patches need a combined solve.
+  const patches = patchesOf(mesh, topology, input.triangles);
+  if (!patches.length) return null;
+  if (patches.length === 1) {
+    const patch = solvePatch(mesh, topology, patches[0], input, noise);
+    if (!patch || patch === 'refused') return null;
+    const { vertices, target, weight, detail, fitted, resolved } = patch;
+    for (let i = 0; i < vertices.length; i++)
+      if (!(weight[i] > 0)) {
+        weight[i] = 0;
+        for (let a = 0; a < 3; a++) target[3 * i + a] = mesh.position[3 * vertices[i] + a];
+      }
+    return { vertices, target, weight, detail, fitted, fits: [fitted], resolved: [resolved] };
+  }
   const { vertices, indexOf } = regionOf(mesh, topology, input.triangles);
   const count = vertices.length;
   const { position } = mesh;
@@ -138,7 +153,7 @@ export function solveRegion(
   const resolved: (RegionResolved | null)[] = [];
   let solved = false;
   // Each patch has its own fit, detail and blend; a vertex two patches share is on both borders.
-  for (const triangles of patchesOf(mesh, topology, input.triangles)) {
+  for (const triangles of patches) {
     const patch = solvePatch(mesh, topology, triangles, input, noise);
     if (patch === 'refused') return null;
     fits.push(patch?.fitted ?? null);
@@ -251,6 +266,9 @@ function solvePatch(
     vertexNormal(mesh, topology, vertices[i], normal);
     normals.set(normal, i * 3);
   }
+  const toCrease = vertices.some((v) => mesh.crease[v] !== 0)
+    ? surfaceDistance(mesh, topology, region, (i) => !!mesh.crease[vertices[i]], creaseEase * edge)
+    : null;
   const base =
     input.treatment === 'smooth'
       ? smoothBase(mesh, topology, region, input, noise, normals, edge)
@@ -263,6 +281,7 @@ function solvePatch(
           normals,
           edge,
           blend,
+          toCrease,
         );
   // On a small stud or a thin vent the blend band can leave too little interior
   // for a weighted refit. Retry once with a narrower automatic band. A user-set
@@ -272,14 +291,13 @@ function solvePatch(
   if (!base) return null;
   if (input.nearSeams && input.seams?.length) {
     const seam = seamMask(mesh, region, input)!;
-    const sources = Int32Array.from(seam, (marked) => (marked ? 0 : -1));
-    const { distance } = surfaceDistance(mesh, topology, region, sources, width);
+    const distance = surfaceDistance(mesh, topology, region, (i) => !!seam[i], width);
     for (let i = 0; i < count; i++)
       if (!seam[i]) blend[i] *= width > 0 ? 1 - smoothstep(distance[i] / width) : 0;
   }
   for (let i = 0; i < count; i++)
     if (!border[i] && !base.detail[i] && !base.held[i] && blend[i] > 0) {
-      const settled = settle(mesh, topology, region, base, blend, input.strength, edge);
+      const settled = settle(mesh, topology, region, base, blend, input.strength, edge, toCrease);
       if (settled === 'refused') return settled;
       const resolved = {
         blend: width,
@@ -307,13 +325,14 @@ function fitBase(
   normals: Float32Array,
   edge: number,
   blend: Float32Array,
+  toCrease: Float64Array | null,
 ): Base | null {
   const { vertices, border } = region;
   const count = vertices.length;
-  const { position, crease } = mesh;
+  const { position } = mesh;
   const points = new Float32Array(count * 3);
   for (let i = 0; i < count; i++)
-    points.set(position.subarray(vertices[i] * 3, vertices[i] * 3 + 3), i * 3);
+    for (let a = 0; a < 3; a++) points[i * 3 + a] = position[vertices[i] * 3 + a];
   // A sweep's first fit reads every vertex, as a narrow strip of tube needs all of its width, but
   // is checked along its path counting each by its blend as the refits below are: the band, which
   // a run moves only part way, would otherwise fail a second run.
@@ -354,19 +373,14 @@ function fitBase(
       mesh,
       topology,
       region,
-      Int32Array.from(detail, (d, i) => ((!flanks && d) || held[i] ? 0 : -1)),
+      (i) => (!flanks && !!detail[i]) || !!held[i],
       islandEase * edge,
-    ).distance;
-    const nearCrease = surfaceDistance(
-      mesh,
-      topology,
-      region,
-      Int32Array.from(vertices, (v) => (crease[v] ? 0 : -1)),
-      creaseEase * edge,
-    ).distance;
-    const weights = Float64Array.from(blend, (b, i) =>
-      border[i] || near[i] < Infinity || nearCrease[i] < Infinity ? 0 : b ** fitWeightPower,
     );
+    const weights = new Float64Array(count);
+    for (let i = 0; i < count; i++) {
+      if (!border[i] && near[i] === Infinity && (!toCrease || toCrease[i] === Infinity))
+        weights[i] = blend[i] ** fitWeightPower;
+    }
     // Estimate from the undamaged flanks. A stroke covering the entire patch may
     // leave too little support, in which case the ordinary robust fit still applies.
     if (seam && weights.reduce((n, w, i) => (seam[i] ? n : n + w), 0) >= minimumWeight)
@@ -441,18 +455,8 @@ function weightedFit(
     const fit = fitSweep(points, normals, noise, weights, edge, previous.sweep);
     return fit && { kind: 'sweep', sweep: fit.sweep };
   }
-  const pick = (values: Float32Array) =>
-    Float32Array.from(
-      { length: used.length * 3 },
-      (_, n) => values[used[(n / 3) | 0] * 3 + (n % 3)],
-    );
-  const fit = fitShape(
-    pick(points),
-    pick(normals),
-    previous.kind,
-    noise,
-    Float64Array.from(used, (i) => weights[i]),
-  );
+  // fitShape already selects the positive-weight points in order.
+  const fit = fitShape(points, normals, previous.kind, noise, weights);
   return fit?.shape ?? null;
 }
 
@@ -686,12 +690,13 @@ function narrowest(list: number[], points: Float32Array, normals: Float32Array) 
  * median absolute value, held between half and twice `noise`.
  */
 function roughness(offset: Float64Array, noise: number) {
-  const kept = Float64Array.from(
-    offset.filter((o) => Math.abs(o) <= 3 * noise),
-    Math.abs,
-  );
-  kept.sort();
-  const middle = kept.length ? kept[(kept.length - 1) >> 1] : noise;
+  const kept = new Float64Array(offset.length);
+  let count = 0;
+  for (let i = 0; i < offset.length; i++) {
+    const d = Math.abs(offset[i]);
+    if (d <= 3 * noise) kept[count++] = d;
+  }
+  const middle = count ? selectInPlace(kept.subarray(0, count), (count - 1) >> 1) : noise;
   return Math.max(1e-6, Math.min(2 * noise, Math.max(noise / 2, madScale * middle)));
 }
 
@@ -736,6 +741,7 @@ function settle(
   blend: Float32Array,
   strength: number,
   edge: number,
+  toCrease: Float64Array | null,
 ): Omit<PatchSolve, 'resolved'> | 'refused' {
   const { vertices, border } = region;
   const count = vertices.length;
@@ -747,20 +753,14 @@ function settle(
   island.forEach((n, i) => n >= 0 && members[n].push(i));
   const carry = carried(topology, region, members, detail, held, move);
   const islandHeld = new Uint8Array(islands);
-  const toCrease = surfaceDistance(
-    mesh,
-    topology,
-    region,
-    Int32Array.from(vertices, (v) => (crease[v] ? 0 : -1)),
-    creaseEase * edge,
-  ).distance;
   const reach = (base.fitted ? islandEase : smoothIslandEase) * edge;
   const repair = strength > 0 && base.seamShape;
-  const own = Float32Array.from(blend, (b, i) =>
-    border[i] || crease[vertices[i]] ? 0 : repair ? b : b * strength,
-  );
+  const own = new Float32Array(count);
+  for (let i = 0; i < count; i++)
+    if (!border[i] && !crease[vertices[i]]) own[i] = repair ? blend[i] : blend[i] * strength;
   for (let round = 0; ; round++) {
-    const weight = Float32Array.from(own, (w, i) => (held[i] ? 0 : w));
+    const weight = own.slice();
+    for (let i = 0; i < count; i++) if (held[i]) weight[i] = 0;
     const islandWeight = new Float64Array(islands);
     members.forEach((list, n) => {
       let least = islandHeld[n] ? 0 : Infinity;
@@ -772,11 +772,20 @@ function settle(
     const keep = new Float64Array(count).fill(1);
     const share = new Float64Array(count);
     const shared = new Float64Array(count * 3);
-    const anchor = (sources: Int32Array, x: number, y: number, z: number) => {
-      const { distance } = surfaceDistance(mesh, topology, region, sources, reach);
-      for (let i = 0; i < count; i++) {
+    // An island usually influences a small fraction of the patch. Reuse
+    // one distance buffer and reset only the vertices the last search read.
+    let scratch: DistanceScratch | undefined;
+    const anchor = (
+      sources: number[] | ((i: number) => boolean),
+      x: number,
+      y: number,
+      z: number,
+    ) => {
+      scratch ??= { distance: new Float64Array(count).fill(Infinity), touched: [] };
+      const distance = surfaceDistance(mesh, topology, region, sources, reach, scratch);
+      for (const i of scratch.touched) {
         const d = distance[i];
-        if (d === Infinity || d === 0) continue;
+        if (d === 0) continue;
         const s = smoothstep(d / reach);
         keep[i] *= s;
         share[i] += 1 - s;
@@ -786,18 +795,10 @@ function settle(
       }
     };
     members.forEach((list, n) => {
-      const sources = new Int32Array(count).fill(-1);
-      for (const i of list) sources[i] = 0;
       const w = islandWeight[n];
-      anchor(sources, w * carry[n * 3], w * carry[n * 3 + 1], w * carry[n * 3 + 2]);
+      anchor(list, w * carry[n * 3], w * carry[n * 3 + 1], w * carry[n * 3 + 2]);
     });
-    if (held.includes(1))
-      anchor(
-        Int32Array.from(held, (h, i) => (h && island[i] < 0 ? 0 : -1)),
-        0,
-        0,
-        0,
-      );
+    if (held.includes(1)) anchor((i) => !!held[i] && island[i] < 0, 0, 0, 0);
     const displacement = new Float64Array(count * 3);
     const eased = new Uint8Array(count);
     for (let i = 0; i < count; i++) {
@@ -809,7 +810,7 @@ function settle(
       }
       const w = weight[i];
       if (!(w > 0)) continue;
-      const sc = smoothstep(toCrease[i] / (creaseEase * edge));
+      const sc = toCrease ? smoothstep(toCrease[i] / (creaseEase * edge)) : 1;
       const k = keep[i];
       const total = k + share[i];
       for (let axis = 0; axis < 3; axis++)
@@ -839,7 +840,8 @@ function settle(
     }
     const failed = collapsed(mesh, topology, region, target);
     if (!failed.length) {
-      const flags = Uint8Array.from(island, (n, i) => (n >= 0 || held[i] ? 1 : eased[i] ? 2 : 0));
+      const flags = new Uint8Array(count);
+      for (let i = 0; i < count; i++) flags[i] = island[i] >= 0 || held[i] ? 1 : eased[i] ? 2 : 0;
       return { vertices, target, weight, detail: flags, fitted: base.fitted };
     }
     if (round === checkRounds) return 'refused';
@@ -1112,44 +1114,60 @@ function blendWeights(
   input: RegionInput,
   edge: number,
 ) {
-  const sources = Int32Array.from(region.border, (b) => (b ? 0 : -1));
-  const { distance } = surfaceDistance(mesh, topology, region, sources, Infinity);
   let width = input.blend ?? 4 * edge;
-  if (input.blend == null && input.reach) {
+  const adaptive = input.blend == null && input.reach;
+  // Beyond a fixed width the smoothstep is exactly one.
+  const distance = surfaceDistance(
+    mesh,
+    topology,
+    region,
+    (i) => !!region.border[i],
+    adaptive || !(width > 0) ? Infinity : width,
+  );
+  if (adaptive) {
     let depth = 0;
     for (const d of distance) depth = Math.max(d, depth);
     const rings = input.reach === 'aggressive' ? 12 : input.reach === 'wide' ? 7 : 4;
     width = Math.min(rings * edge, 0.7 * depth);
   }
-  const blend = Float32Array.from(distance, (d) => {
-    if (d === 0) return 0;
-    return width > 0 ? smoothstep(d / width) : 1;
-  });
+  const blend = new Float32Array(distance.length);
+  for (let i = 0; i < distance.length; i++)
+    if (distance[i] !== 0) blend[i] = width > 0 ? smoothstep(distance[i] / width) : 1;
   return { blend, width };
 }
 
-/**
- * Dijkstra over the region's edges from the vertices with a label (not -1), out to `limit`:
- * each vertex's distance (Infinity beyond the limit) and the label of its nearest source.
- */
+interface DistanceScratch {
+  distance: Float64Array;
+  touched: number[];
+}
+
+/** Shortest edge paths in a patch, with Infinity for vertices beyond the limit. */
 function surfaceDistance(
   mesh: RefineMesh,
   topology: RefineTopology,
   region: Region,
-  sources: Int32Array,
+  sources: number[] | ((i: number) => boolean),
   limit: number,
+  scratch?: DistanceScratch,
 ) {
   const { vertices, indexOf } = region;
   const { position } = mesh;
   const { neighbourStart, neighbours } = topology;
-  const distance = new Float64Array(vertices.length).fill(Infinity);
-  const label = Int32Array.from(sources);
+  const touched = scratch?.touched;
+  const distance = scratch?.distance ?? new Float64Array(vertices.length).fill(Infinity);
+  if (touched) {
+    for (const i of touched) distance[i] = Infinity;
+    touched.length = 0;
+  }
   const heap = new MinHeap();
-  sources.forEach((n, i) => {
-    if (n < 0) return;
+  const add = (i: number) => {
     distance[i] = 0;
+    touched?.push(i);
     heap.push(0, i);
-  });
+  };
+  if (typeof sources === 'function') {
+    for (let i = 0; i < vertices.length; i++) if (sources(i)) add(i);
+  } else for (const i of sources) add(i);
   while (heap.size) {
     const [d, i] = heap.pop();
     if (d > distance[i]) continue;
@@ -1166,13 +1184,13 @@ function surfaceDistance(
           position[w * 3 + 2] - position[v * 3 + 2],
         );
       if (next < distance[k] && next < limit) {
+        if (distance[k] === Infinity) touched?.push(k);
         distance[k] = next;
-        label[k] = label[i];
         heap.push(next, k);
       }
     }
   }
-  return { distance, label };
+  return distance;
 }
 
 class MinHeap {
