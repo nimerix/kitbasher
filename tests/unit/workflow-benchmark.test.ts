@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import { BoxGeometry, PlaneGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { transformAssembly } from '../../src/core/constraints';
-import { export3mf, exportStl, importModels } from '../../src/core/files';
+import { arrangeForPrint, export3mf, exportStl, importModels } from '../../src/core/files';
 import {
   binaryGeometry,
   combineParts,
@@ -105,6 +105,7 @@ it.skipIf(!runs)(
         );
         const copy = new BoxGeometry(20, 20, 20, 30, 30, 30);
         const copies = parts.slice(0, 8).map((part) => ({ ...part, geometry: copy }));
+        expect((await measure('arrange', () => arrangeForPrint(copies))).parts).toHaveLength(8);
         expect((await measure('export3mf', () => export3mf(scene, copies))).length).toBeGreaterThan(
           0,
         );

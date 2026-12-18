@@ -12,7 +12,7 @@ import {
   Vector3,
 } from 'three';
 import { packedVectors } from './mesh-arrays';
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { strToU8, zipSync } from 'fflate';
 import {
   drawLimit,
   exceedsDrawLimit,
@@ -74,44 +74,19 @@ export interface ImportOptions {
 
 // Chrome returns an empty string from TextDecoder past this length, rather than failing.
 const maxTextBytes = 0x1fffffe8;
-const threeMfUnits: Record<string, number> = {
-  micron: 0.001,
-  millimeter: 1,
-  centimeter: 10,
-  inch: 25.4,
-  foot: 304.8,
-  meter: 1000,
-};
+const modelRelationships =
+  '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 
 const failedAllocation = (error: unknown) =>
   error instanceof RangeError &&
   /allocation failed|invalid (typed )?array( buffer)? length/i.test(error.message);
 
 async function read3mf(file: File, onBytes: (length: number) => void) {
-  const [{ ThreeMFLoader }, buffer] = await Promise.all([
-    import('three/addons/loaders/3MFLoader.js'),
+  const [{ readThreeMf }, buffer] = await Promise.all([
+    import('./three-mf-reader'),
     readBytes(file, 0, file.size, onBytes),
   ]);
-  let unit = 'millimeter';
-  const models = unzipSync(new Uint8Array(buffer), {
-    filter: ({ name, originalSize }) => {
-      if (!name.toLowerCase().endsWith('.model')) return false;
-      if (originalSize > maxTextBytes)
-        throw new ImportLimit(
-          `holds ${Math.round(originalSize / 2 ** 20)} MB of model text, more than a browser can parse as 3MF. Export it as STL, OBJ, or GLB instead.`,
-        );
-      return true;
-    },
-  });
-  const model = Object.values(models)[0];
-  if (model) {
-    // The attribute is on the root element, so this need not decode the whole model.
-    unit =
-      strFromU8(model.subarray(0, 4096)).match(
-        /<model\b[^>]*\bunit\s*=\s*["']([^"']+)["']/i,
-      )?.[1] ?? unit;
-  }
-  return { root: new ThreeMFLoader().parse(buffer), factor: threeMfUnits[unit] ?? 1 };
+  return readThreeMf(buffer, maxTextBytes, modelRelationships);
 }
 
 async function readGltf(file: File, onBytes: (length: number) => void) {
@@ -208,8 +183,8 @@ export async function importModels(
     await yieldIfDue();
     let root: Object3D;
     let declaredFactor: number | undefined;
-    // Only these formats can share one buffer across meshes, which the rebasing below edits.
-    const ownsBuffers = ext === 'stl' || ext === 'obj';
+    // Only rebase in place if the reader guarantees independent, writable buffers.
+    let ownsBuffers = ext === 'stl' || ext === 'obj';
     try {
       if (ext === 'stl') {
         root = new Mesh(
@@ -220,6 +195,7 @@ export async function importModels(
       else if (ext === '3mf') {
         const model = await read3mf(file, onBytes);
         root = model.root;
+        ownsBuffers = model.ownsBuffers;
         declaredFactor = model.factor;
       } else root = await readGltf(file, onBytes);
     } catch (error) {
@@ -467,7 +443,12 @@ export const printSpacing = 10;
  * in the editor. Keep object order, scale and orientation unchanged. */
 export function arrangeForPrint(parts: Part[]) {
   const point = new Vector3();
+  const measured = new Map<BufferGeometry, Map<string, Box3>>();
   const footprints = parts.map((part, index) => {
+    const orientations = measured.get(part.geometry) ?? new Map<string, Box3>();
+    const pose = [...part.quaternion, ...part.scale].join(',');
+    const cached = orientations.get(pose);
+    if (cached) return { index, box: cached, size: cached.getSize(new Vector3()) };
     const matrix = partMatrix(part).setPosition(0, 0, 0);
     const position = part.geometry.getAttribute('position');
     const triangles = part.geometry.index;
@@ -475,10 +456,17 @@ export function arrangeForPrint(parts: Part[]) {
     // An unused vertex left in an indexed mesh must not lift the part
     // off the bed. The 3MF writer only includes referenced vertices.
     const count = triangles?.count ?? position.count;
+    const visited = count >= position.count * 2 ? new Uint8Array(position.count) : null;
     for (let i = 0; i < count; i++) {
       const vertex = triangles ? triangles.getX(i) : i;
+      if (visited) {
+        if (visited[vertex]) continue;
+        visited[vertex] = 1;
+      }
       box.expandByPoint(point.fromBufferAttribute(position, vertex).applyMatrix4(matrix));
     }
+    orientations.set(pose, box);
+    measured.set(part.geometry, orientations);
     return { index, box, size: box.getSize(new Vector3()) };
   });
   const gap = printSpacing;
@@ -507,6 +495,37 @@ export function arrangeForPrint(parts: Part[]) {
   return { parts: arranged, dimensions };
 }
 
+function meshXml(geometry: BufferGeometry) {
+  // Hard edges and painted seams use separate vertices for shading. In a
+  // 3MF mesh, adjacent triangles need to reference the same two edge indices.
+  const position = geometry.getAttribute('position');
+  const { indices } = weldedPositionIndex(geometry, 'exact');
+  const blocks: string[] = [];
+  const tags: string[] = [];
+  const flush = () => {
+    blocks.push(tags.join(''));
+    tags.length = 0;
+  };
+  // Flatten in blocks instead of retaining a string tree per vertex and face.
+  tags.push('<mesh><vertices>');
+  let count = 0;
+  for (let i = 0; i < indices.length; i++) {
+    if (indices[i] !== count) continue;
+    const v = geometry.index ? geometry.index.getX(i) : i;
+    tags.push(`<vertex x="${position.getX(v)}" y="${position.getY(v)}" z="${position.getZ(v)}"/>`);
+    count++;
+    if (tags.length === 2048) flush();
+  }
+  tags.push('</vertices><triangles>');
+  for (let i = 0; i < indices.length; i += 3) {
+    tags.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
+    if (tags.length >= 2048) flush();
+  }
+  tags.push('</triangles></mesh>');
+  flush();
+  return blocks.join('');
+}
+
 export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
   // The shortest possible text for each element. Building past the limit takes 24 s to fail.
   const shortestText = parts.reduce(
@@ -515,26 +534,16 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
     0,
   );
   if (shortestText > maxTextBytes) throw new RangeError('Too much text for a 3MF model.');
-  const resources = parts.map((part, index) => {
-    // Hard edges and painted seams use separate vertices for shading. In a
-    // 3MF mesh, adjacent triangles need to reference the same two edge indices.
-    const { geometry } = part;
-    const position = geometry.getAttribute('position');
-    const { indices } = weldedPositionIndex(geometry, 'exact');
-    const vertices: string[] = [],
-      triangles: string[] = [];
-    for (let i = 0; i < indices.length; i++) {
-      if (indices[i] !== vertices.length) continue;
-      const v = geometry.index ? geometry.index.getX(i) : i;
-      vertices.push(
-        `<vertex x="${position.getX(v)}" y="${position.getY(v)}" z="${position.getZ(v)}"/>`,
-      );
+  // Copies still need independent printable objects and names. Their mesh
+  // descriptions are identical, even when their build transforms differ.
+  const meshes = new Map<BufferGeometry, string>();
+  const resources = parts.map(({ geometry, name }, index) => {
+    let mesh = meshes.get(geometry);
+    if (!mesh) {
+      mesh = meshXml(geometry);
+      meshes.set(geometry, mesh);
     }
-    for (let i = 0; i < indices.length; i += 3)
-      triangles.push(
-        `<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`,
-      );
-    return `<object id="${index + 1}" type="model" name="${xml(part.name)}"><mesh><vertices>${vertices.join('')}</vertices><triangles>${triangles.join('')}</triangles></mesh></object>`;
+    return `<object id="${index + 1}" type="model" name="${xml(name)}">${mesh}</object>`;
   });
   const items = parts.map((part, i) => {
     // 3MF uses row-vector affine transforms, 12 values in row-major order.
@@ -547,12 +556,10 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
       '[Content_Types].xml': strToU8(
         '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
       ),
-      '_rels/.rels': strToU8(
-        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',
-      ),
+      '_rels/.rels': strToU8(modelRelationships),
       '3D/3dmodel.model': strToU8(model),
     },
-    { level: 6 },
+    { level: 2 },
   );
 }
 
