@@ -7,7 +7,7 @@ import { applyPatch, diffScenes, mergeScenes } from '../../src/core/sync';
 import { committedScene, useEditor } from '../../src/core/store';
 import { transformSelection } from '../../src/core/transform-selection';
 import { projectSnap } from '../../src/core/snapping';
-import type { SnapDrag } from '../../src/core/snap-move';
+import { snapSources, type SnapDrag } from '../../src/core/snap-move';
 import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
 import { xrAdjust } from '../../src/xr/editor-tools';
@@ -86,6 +86,34 @@ beforeEach(() => setup());
 afterEach(() => useEditor.setState(initial, true));
 
 describe('snapping a moving part', () => {
+  it('suggests only visible, movable point owners that can connect to this target', () => {
+    setup(rail);
+    const target = parent();
+    const arm = child();
+    const parts = [
+      arm,
+      target,
+      { ...arm, id: 'fixed', locked: true },
+      { ...arm, id: 'hidden', visible: false },
+      { ...arm, id: 'other' },
+    ];
+    state().setScene({ ...scene(), parts });
+    const choices = () => snapSources(state(), target.id).map((p) => p.id);
+    expect(choices()).toEqual(['child', 'other']);
+    state().isolate(['child', 'parent']);
+    expect(choices()).toEqual(['child']);
+    move([2.8, 0, 0]);
+    expect(choices()).toEqual([]);
+    state().isolate(null);
+    expect(choices()).toEqual(['other']);
+    state().setScene({
+      ...scene(),
+      parts: [arm, { ...target, locked: false }],
+      joints: [{ ...joint(), snap: undefined, parentId: arm.id, childId: target.id }],
+    });
+    expect(choices()).toEqual([]);
+  });
+
   it('catches a marked point and turns the rest of the same drag into rotation around that point', () => {
     const start = scene();
     const drag: SnapDrag = {};

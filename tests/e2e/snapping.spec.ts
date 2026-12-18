@@ -202,6 +202,25 @@ test('place, finish, cancel and delete guides on either part', async ({ page }) 
   expect((await snapshot(page)).bodyGuides).toEqual(created.bodyGuides);
 });
 
+test('the Part chooser leads back to the mover after placing a target line', async ({ page }) => {
+  const {
+    right: { x, y },
+    px,
+  } = await startGuides(page);
+  await page.getByRole('button', { name: 'Line', exact: true }).click();
+  await page.mouse.click(x, y + 5 * px);
+  await page.mouse.click(x, y - 5 * px);
+  const chooser = page.getByRole('combobox', { name: 'Snap guide part' });
+  await expect(chooser).toHaveValue('body');
+  await expect(page.getByText(/Choose Arm .*Move part/)).toBeVisible();
+  await chooser.selectOption({ label: 'Arm (snap point)' });
+  await page.getByRole('button', { name: 'Move part', exact: true }).click();
+  await enter(page, 'Position X', 12.5);
+  const snapped = await snapshot(page);
+  expect(snapped.joints[0]).toMatchObject({ childId: 'arm', parentId: 'body' });
+  expect(snapped.gap).toBeLessThan(1e-6);
+});
+
 for (const target of ['line', 'curve', 'area', 'surface']) {
   test(`snap to ${target}, slide along it, then release without changing the pose`, async ({
     page,

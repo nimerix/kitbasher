@@ -1,4 +1,7 @@
 import { CircleDot, Minus, Move3D, Paintbrush, Spline, Trash2, Unlink } from 'lucide-react';
+import { useMemo } from 'react';
+import { hiddenByIsolation } from '../core/isolation';
+import { snapSources } from '../core/snap-move';
 import { selectedSnapKind, useEditor } from '../core/store';
 import type { Joint, Part, SnapGuide } from '../core/types';
 import { BrushSettings } from './BrushSettings';
@@ -38,9 +41,8 @@ function guideDescription(guide: SnapGuide) {
   }
 }
 
-function GuideList({ part }: { part: Part }) {
+function GuideList({ part, readOnly }: { part: Part; readOnly: boolean }) {
   const active = useEditor((s) => s.activeSnap);
-  const exploded = useEditor((s) => s.view.explode > 0);
   const count = { point: 0, line: 0, curve: 0, area: 0 };
   return (
     <div className="anchor-list" aria-label="Part snap guides">
@@ -58,7 +60,7 @@ function GuideList({ part }: { part: Part }) {
             </button>
             <IconButton
               label={`Remove ${name}`}
-              disabled={part.locked || !part.visible || exploded}
+              disabled={readOnly}
               onClick={() => useEditor.getState().removeSnap(part.id, guide.id)}
             >
               <Trash2 size={13} />
@@ -71,13 +73,25 @@ function GuideList({ part }: { part: Part }) {
 }
 
 export function SnapControls() {
-  const parts = useEditor((s) => s.scene.parts),
+  const scene = useEditor((s) => s.scene),
+    isolated = useEditor((s) => s.isolated),
+    nearbyParts = useEditor((s) => s.nearbyParts),
     selected = useEditor((s) => s.selected);
   const mode = useEditor((s) => s.snapMode),
     draft = useEditor((s) => s.snapDraft);
-  const { snapToSurface, snapRange, explode } = useEditor((s) => s.view);
+  const { modelSnap, snapToSurface, snapRange, explode } = useEditor((s) => s.view);
+  const { parts } = scene;
   const part = parts.find((p) => p.id === selected[0]);
   const count = part?.snaps?.length ?? 0;
+  const hidden = part && (!part.visible || hiddenByIsolation(isolated, nearbyParts, part.id));
+  const readOnly = explode > 0 || !!part?.locked || !!hidden;
+  const hasPoint = part?.snaps?.some((guide) => guide.kind === 'point');
+  const targetId = count && !hasPoint && !hidden ? part?.id : undefined;
+  const sources = useMemo(
+    () => snapSources({ scene, isolated, nearbyParts }, targetId),
+    [scene, isolated, nearbyParts, targetId],
+  );
+  const movers = new Set(sources);
   return (
     <>
       <Section title="Place guides">
@@ -95,7 +109,7 @@ export function SnapControls() {
         </div>
         <p className="anchor-help">
           {mode === 'point'
-            ? 'Click the moving part to add a point. Add another point or a guide on the target, then use Move.'
+            ? 'Click the moving part to add a point. Mark a target, then choose the moving part under Part guides.'
             : mode === 'line'
               ? 'Pick two ends on one part. A snapped point can slide between them.'
               : mode === 'curve'
@@ -168,16 +182,20 @@ export function SnapControls() {
             {parts.map((p) => (
               <option key={p.id} value={p.id}>
                 {p.name}
-                {p.locked ? ' (locked)' : ''}
+                {p.locked ? ' (locked)' : movers.has(p) ? ' (snap point)' : ''}
               </option>
             ))}
           </select>
         </label>
-        {explode > 0 || part?.locked || (part && !part.visible) ? (
+        {readOnly ? (
           <p className="anchor-help">
-            Reset Explode and choose a visible, unlocked part to edit its guides.
+            {explode > 0
+              ? 'Reset Explode to edit snap guides.'
+              : hidden
+                ? 'Show this part to use its guides.'
+                : 'Unlock this part to edit its guides. It can still receive a snap.'}
           </p>
-        ) : part?.snaps?.some((g) => g.kind === 'point') ? (
+        ) : hasPoint ? (
           <button
             className="button secondary full-width"
             disabled={!!draft}
@@ -187,8 +205,18 @@ export function SnapControls() {
             Move part
           </button>
         ) : null}
+        {targetId && !draft && !explode && (
+          <p className="anchor-help" role="status">
+            {!modelSnap && 'Turn on Model snapping. '}
+            {sources.length === 1
+              ? `Choose ${sources[0].name} above, click Move part, then drag its point here.`
+              : sources.length
+                ? 'Choose a part marked (snap point) above, then click Move part.'
+                : 'Place a point on a free, visible part to snap it here.'}
+          </p>
+        )}
         {part && count ? (
-          <GuideList part={part} />
+          <GuideList part={part} readOnly={readOnly} />
         ) : (
           <p className="anchor-help">No guides on this part.</p>
         )}

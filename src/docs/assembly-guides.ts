@@ -137,7 +137,7 @@ export const assemblyGuides: DocArticle[] = [
           'Choose Point and click the moving part where it should touch the other part. Orbit to reach the inside face if needed.',
           'Mark a target on another part, or turn on Snap to surface to use an unmarked mesh.',
           'Check that Model snapping is on. Capture distance starts at 1 mm and measures the gap in the scene.',
-          'Select just the moving part in Parts. Press G for Move and drag the point toward the target with the handles. You can also use the move handles in Transform or press Shift+G for free movement.',
+          'Under Part guides, choose the moving part marked (snap point) and click Move part. Drag a handle to bring the point near the target. You can also select the part in Parts and press G for Move, use the move handles in Transform or press Shift+G for free movement.',
         ],
         note: {
           title: 'Which part is moving?',
