@@ -1,3 +1,4 @@
+import { equalBytes } from '../byte-equality';
 import type { RefineRequest, RefineModel } from '../refine-model';
 
 /** Only the unconstrained whole-scan proposal is reusable. Strength, paint and
@@ -35,7 +36,7 @@ function sameSnapshot(a: object, b: object) {
         return false;
       const x = new Uint8Array(prior.buffer, prior.byteOffset, prior.byteLength);
       const y = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-      for (let k = 0; k < x.length; k++) if (x[k] !== y[k]) return false;
+      if (!equalBytes(x, y)) return false;
     } else if (Array.isArray(prior)) {
       if (
         !Array.isArray(value) ||

@@ -128,6 +128,29 @@ describe('Google Drive scene files', () => {
     expect(fetcher.mock.calls.every(([, init]) => !init.method)).toBe(true);
   });
 
+  it('checks for changes on both sides of a page boundary and at the end of the file', async () => {
+    const document = scene(new BoxGeometry(1, 2, 3, 96, 96, 96));
+    const bytes = new Uint8Array(await (await sceneFileBlob(document)).arrayBuffer());
+    const page = 1024 * 1024;
+    expect(bytes.length).toBeGreaterThan(page + 1);
+    for (const at of [0, page - 1, page, bytes.length - 1]) {
+      bytes[at] ^= 1;
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(json(file))
+        .mockResolvedValueOnce(new Response(bytes))
+        .mockResolvedValueOnce(json(file));
+      vi.stubGlobal('fetch', fetcher);
+      await expect(client().save(document, binding, signal(), () => {})).rejects.toMatchObject({
+        kind: 'conflict',
+        file,
+      });
+      expect(fetcher).toHaveBeenCalledTimes(3);
+      expect(fetcher.mock.calls.every(([, init]) => !init.method)).toBe(true);
+      bytes[at] ^= 1;
+    }
+  });
+
   it('does not trust a preserved upload marker if an external editor changed the bytes', async () => {
     const changed = { ...file, appProperties: { kitbasherWrite: binding.pendingWriteId } };
     const fetcher = vi
