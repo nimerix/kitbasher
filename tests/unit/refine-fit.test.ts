@@ -10,6 +10,7 @@ import {
   fitShape,
   projectToShape,
   shapeDistance,
+  shapeNormal,
   noiseRings,
 } from '../../src/core/refine-fit';
 import {
@@ -386,6 +387,27 @@ describe('shapeDistance and projectToShape', () => {
       }
     },
   );
+
+  it('retains the signed central difference for outward and inward faces', () => {
+    const h = 1e-5;
+    const actual = new Float64Array(3);
+    for (const shape of shapes)
+      for (const probe of [...probes, [0, 1, 0], [1, 0, -1]]) {
+        const sample = probe.slice();
+        const distance = () => shapeDistance(shape, sample[0], sample[1], sample[2]);
+        const gradient = probe.map((value, i) => {
+          sample[i] += h;
+          const forward = distance();
+          sample[i] -= 2 * h;
+          const difference = forward - distance();
+          sample[i] = value;
+          return difference;
+        });
+        const l = Math.hypot(...gradient);
+        shapeNormal(shape, probe[0], probe[1], probe[2], actual);
+        expect(Array.from(actual)).toEqual(l > 0 ? gradient.map((v) => v / l) : gradient);
+      }
+  });
 
   it('measures positive on the side the fitted normals face', () => {
     const outward = patch(rippledSphere(3));

@@ -1091,39 +1091,33 @@ function flatness(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
  */
 function normalsResolve(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
   const local = shapeOf(kind, { ...cloud, centre: [0, 0, 0], scale: 1 }, fitted.state, false)!;
-  const fittedNormals: Vec3[] = [],
-    measured: Vec3[] = [],
-    weights: number[] = [];
-  const h = 1e-6;
-  for (let i = 0; i < cloud.count; i++) {
-    const n = cloud.n.subarray(i * 3, i * 3 + 3);
-    if (fitted.weight[i] <= 0 || (n[0] === 0 && n[1] === 0 && n[2] === 0)) continue;
-    const p = at(cloud, i);
-    const g = [0, 1, 2].map((k) => {
-      const q = [...p];
-      q[k] += h;
-      const forward = shapeDistance(local, q[0], q[1], q[2]);
-      q[k] -= 2 * h;
-      return forward - shapeDistance(local, q[0], q[1], q[2]);
-    });
-    if (!(Math.hypot(g[0], g[1], g[2]) > 0)) continue;
-    fittedNormals.push(normalize(g));
-    measured.push([n[0], n[1], n[2]]);
-    weights.push(cloud.prior ? cloud.prior[i] : 1);
-  }
-  if (!fittedNormals.length) return false;
+  const fittedNormals = new Float64Array(cloud.count * 4);
   const products = new Float64Array(9);
-  fittedNormals.forEach((g, i) => {
-    accumulate3(products, g[0], g[1], g[2], weights[i]);
-  });
-  const principal = eigen3(products).vectors[2];
-  const angle = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, Math.abs(dot(a, b))));
-  let spread = 0,
+  const g = new Float64Array(3);
+  let used = 0,
     error = 0;
-  fittedNormals.forEach((g, i) => {
-    spread += weights[i] * angle(g, principal) ** 2;
-    error += weights[i] * angle(g, measured[i]) ** 2;
-  });
+  for (let i = 0; i < cloud.count; i++) {
+    const j = 3 * i;
+    const nx = cloud.n[j],
+      ny = cloud.n[j + 1],
+      nz = cloud.n[j + 2];
+    if (fitted.weight[i] <= 0 || (nx === 0 && ny === 0 && nz === 0)) continue;
+    if (!(normalAt(local, cloud.p[j], cloud.p[j + 1], cloud.p[j + 2], g, 1e-6) > 0)) continue;
+    const w = cloud.prior ? cloud.prior[i] : 1;
+    accumulate3(products, g[0], g[1], g[2], w);
+    error += w * Math.acos(Math.min(1, Math.abs(g[0] * nx + g[1] * ny + g[2] * nz))) ** 2;
+    fittedNormals[used++] = g[0];
+    fittedNormals[used++] = g[1];
+    fittedNormals[used++] = g[2];
+    fittedNormals[used++] = w;
+  }
+  if (!used) return false;
+  const [x, y, z] = eigen3(products).vectors[2];
+  let spread = 0;
+  for (let i = 0; i < used; i += 4) {
+    const alignment = fittedNormals[i] * x + fittedNormals[i + 1] * y + fittedNormals[i + 2] * z;
+    spread += fittedNormals[i + 3] * Math.acos(Math.min(1, Math.abs(alignment))) ** 2;
+  }
   return error < spread / 4;
 }
 
@@ -1170,9 +1164,11 @@ export function shapeDistance(shape: Shape, x: number, y: number, z: number): nu
     }
     case 'cylinder': {
       const { point: p, axis: a } = shape;
-      const w = [x - p[0], y - p[1], z - p[2]];
-      const h = dot(w, a);
-      const rho = Math.sqrt(Math.max(0, dot(w, w) - h * h));
+      const dx = x - p[0],
+        dy = y - p[1],
+        dz = z - p[2];
+      const h = dx * a[0] + dy * a[1] + dz * a[2];
+      const rho = Math.sqrt(Math.max(0, dx * dx + dy * dy + dz * dz - h * h));
       return Math.sign(shape.radius) * (rho - Math.abs(shape.radius));
     }
     case 'cone': {
@@ -1236,17 +1232,21 @@ export function projectToShape(
     }
     case 'cylinder': {
       const { point: p, axis: a } = shape;
-      const w = [x - p[0], y - p[1], z - p[2]];
-      const h = dot(w, a);
-      const radial = w.map((v, k) => v - h * a[k]);
-      const rho = Math.hypot(radial[0], radial[1], radial[2]);
-      const direction = rho > 0 ? radial.map((v) => v / rho) : perpendiculars(a)[0];
+      const dx = x - p[0],
+        dy = y - p[1],
+        dz = z - p[2];
+      const h = dx * a[0] + dy * a[1] + dz * a[2];
+      let rx = dx - h * a[0],
+        ry = dy - h * a[1],
+        rz = dz - h * a[2];
+      const rho = Math.hypot(rx, ry, rz);
+      if (rho > 0) {
+        rx /= rho;
+        ry /= rho;
+        rz /= rho;
+      } else [rx, ry, rz] = perpendiculars(a)[0];
       const r = Math.abs(shape.radius);
-      return write(
-        p[0] + h * a[0] + r * direction[0],
-        p[1] + h * a[1] + r * direction[1],
-        p[2] + h * a[2] + r * direction[2],
-      );
+      return write(p[0] + h * a[0] + r * rx, p[1] + h * a[1] + r * ry, p[2] + h * a[2] + r * rz);
     }
     case 'cone': {
       const { apex: p, axis: a, angle } = shape;
@@ -1439,14 +1439,19 @@ export function shapeNormal(
   z: number,
   out: Float64Array,
 ): void {
-  const h = 1e-5;
-  for (let k = 0; k < 3; k++) {
-    const q = [x, y, z];
-    q[k] += h;
-    const forward = shapeDistance(shape, q[0], q[1], q[2]);
-    q[k] -= 2 * h;
-    out[k] = forward - shapeDistance(shape, q[0], q[1], q[2]);
-  }
+  normalAt(shape, x, y, z, out, 1e-5);
+}
+
+/** The two callers differentiate at different scales. Subtract twice the step from the
+ * forward sample to retain the exact rounding of the original central difference. */
+function normalAt(shape: Shape, x: number, y: number, z: number, out: Float64Array, h: number) {
+  const a = x + h,
+    b = y + h,
+    c = z + h;
+  out[0] = shapeDistance(shape, a, y, z) - shapeDistance(shape, a - 2 * h, y, z);
+  out[1] = shapeDistance(shape, x, b, z) - shapeDistance(shape, x, b - 2 * h, z);
+  out[2] = shapeDistance(shape, x, y, c) - shapeDistance(shape, x, y, c - 2 * h);
   const length = Math.hypot(out[0], out[1], out[2]);
   if (length > 0) for (let k = 0; k < 3; k++) out[k] /= length;
+  return length;
 }
