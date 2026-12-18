@@ -1,5 +1,6 @@
 import type { GuidePoint } from './refine-band';
 import { type GuideKind, drawnCurve } from './refine-curve';
+import { orderedBoxQuery, orderedPointQuery } from './refine-boxes';
 import { VertexNormals, vertexCurvature } from './refine-curvature';
 import type { EdgeInput } from './refine-edge';
 import {
@@ -1062,7 +1063,8 @@ function meetEnds(context: Context, pieces: Piece[]) {
       if (at.out.every(Number.isFinite)) ends.push({ piece: i, end, ...at });
     }
   });
-  // Each piece as fitted: its drawn curve, or its centred points for a ring.
+  if (!ends.length) return;
+  // Each piece as fitted, using its drawn curve or the centred points of a ring.
   const curves = pieces.map((piece) =>
     piece.closed
       ? [...piece.points, ...piece.points.slice(0, 3)]
@@ -1075,15 +1077,27 @@ function meetEnds(context: Context, pieces: Piece[]) {
       lo[i % 3] = Math.min(lo[i % 3], curve[i]);
       hi[i % 3] = Math.max(hi[i % 3], curve[i]);
     }
+    for (let k = 0; k < 3; k++) {
+      lo[k] = lo[k] - reach - gap;
+      hi[k] = hi[k] + reach + gap;
+    }
     return { lo, hi };
   });
-  const outward = (e: End): [Vec3, Vec3] => [
-    along(e.point, e.out, -gap),
-    along(e.point, e.out, reach),
-  ];
+  const curvesNear = orderedBoxQuery(boxes);
+  // Every point tested on a ray lies between a and a + (b - a).
+  // Use the same arithmetic at the far end, including its rounding.
+  const rays = ends.map((e) => {
+    const a = along(e.point, e.out, -gap);
+    const b = along(e.point, e.out, reach);
+    const far = along(a, sub(b, a), 1);
+    const lo: Vec3 = [Math.min(a[0], far[0]), Math.min(a[1], far[1]), Math.min(a[2], far[2])];
+    const hi: Vec3 = [Math.max(a[0], far[0]), Math.max(a[1], far[1]), Math.max(a[2], far[2])];
+    return { a, b, lo, hi, piece: e.piece };
+  });
+  const raysNear = orderedBoxQuery(rays);
   const crossing = Math.cos((splitTurn * Math.PI) / 180);
-  const meetings = ends.map((e) => {
-    const [a0, a1] = outward(e);
+  const meetings = ends.map((e, i) => {
+    const { a: a0, b: a1, lo: low, hi: high } = rays[i];
     let best: { apart: number; at: number; meet: Vec3 } | null = null;
     const consider = (b0: Vec3, b1: Vec3) => {
       const d = sub(b1, b0);
@@ -1100,25 +1114,33 @@ function meetEnds(context: Context, pieces: Piece[]) {
         meet: [0, 1, 2].map((k) => (p[k] + q[k]) / 2) as Vec3,
       };
     };
-    curves.forEach((curve, j) => {
-      if (j === e.piece) return;
-      const { lo, hi } = boxes[j];
-      for (let k = 0; k < 3; k++)
-        if (e.point[k] < lo[k] - reach - gap || e.point[k] > hi[k] + reach + gap) return;
-      for (let i = 3; i < curve.length; i += 3)
-        consider(curve.slice(i - 3, i) as Vec3, curve.slice(i, i + 3) as Vec3);
-    });
-    for (const f of ends) if (f.piece !== e.piece) consider(...outward(f));
+    for (const j of curvesNear(e.point, e.point, 0)) {
+      if (j === e.piece) continue;
+      const curve = curves[j];
+      for (let k = 3; k < curve.length; k += 3)
+        consider(curve.slice(k - 3, k) as Vec3, curve.slice(k, k + 3) as Vec3);
+    }
+    for (const j of raysNear(low, high, gap)) {
+      const ray = rays[j];
+      if (ray.piece !== e.piece) consider(ray.a, ray.b);
+    }
     return best as { apart: number; at: number; meet: Vec3 } | null;
   });
   // Ends meeting at one corner meet at one point: the mean of their meeting points.
   const corner = meetings.map((_, i) => i);
   const find = (i: number): number => (corner[i] === i ? i : (corner[i] = find(corner[i])));
-  meetings.forEach((a, i) =>
-    meetings.forEach((b, j) => {
-      if (a && b && j > i && Math.hypot(...sub(a.meet, b.meet)) <= gap) corner[find(i)] = find(j);
-    }),
-  );
+  const matched: number[] = [];
+  meetings.forEach((m, i) => {
+    if (m) matched.push(i);
+  });
+  const pointsNear = orderedPointQuery(matched.map((i) => meetings[i]!.meet));
+  for (const i of matched) {
+    const point = meetings[i]!.meet;
+    for (const k of pointsNear(point, gap)) {
+      const j = matched[k];
+      if (j > i && Math.hypot(...sub(point, meetings[j]!.meet)) <= gap) corner[find(i)] = find(j);
+    }
+  }
   const sums = new Map<number, number[]>();
   meetings.forEach((m, i) => {
     if (!m) return;
@@ -1147,40 +1169,49 @@ function meetEnds(context: Context, pieces: Piece[]) {
  * into a ring when its own ends then nearly meet.
  */
 function joinArcs(context: Context, pieces: Piece[]) {
+  if (pieces.length < 2) return;
   const scale = curvatureEdges * context.step;
   const tip = (piece: Piece, end: 0 | 1): Vec3 => {
     const k = end === 0 ? 0 : piece.points.length - 3;
     return piece.points.slice(k, k + 3) as Vec3;
   };
-  // Pairs already tried and refused, so a piece is fitted against each neighbour only once.
-  const refused = new Set<string>();
-  const ids = new Map<Piece, number>();
-  const id = (piece: Piece) => {
-    if (!ids.has(piece)) ids.set(piece, ids.size);
-    return ids.get(piece)!;
-  };
+  // A join replaces only the current piece. Every later piece keeps its
+  // original ends until its own turn or removal by an earlier piece.
+  const tips = pieces.flatMap((piece) => [tip(piece, 0), tip(piece, 1)]);
+  const tipsNear = orderedPointQuery(tips);
+  const removed = new Uint8Array(pieces.length);
   for (let i = 0; i < pieces.length; i++) {
-    if (pieces[i].closed) continue;
-    for (let j = i + 1; j < pieces.length; j++) {
-      const a = pieces[i],
-        b = pieces[j];
-      if (b.closed) continue;
-      let merged: Piece | null = null;
-      for (const ea of [0, 1] as const)
-        for (const eb of [0, 1] as const) {
-          if (merged || Math.hypot(...sub(tip(a, ea), tip(b, eb))) > scale) continue;
-          const key = id(a) + ' ' + id(b) + ' ' + ea + eb;
-          if (refused.has(key)) continue;
-          merged = joined(a, ea, b, eb);
-          if (!merged) refused.add(key);
+    if (removed[i] || pieces[i].closed) continue;
+    for (;;) {
+      const a = pieces[i];
+      const pairs: { j: number; ea: 0 | 1; eb: 0 | 1 }[] = [];
+      for (const ea of [0, 1] as const) {
+        const head = tip(a, ea);
+        for (const index of tipsNear(head, scale)) {
+          const j = index >> 1;
+          if (j <= i || removed[j] || pieces[j].closed) continue;
+          if (Math.hypot(...sub(head, tips[index])) <= scale)
+            pairs.push({ j, ea, eb: index & 1 ? 1 : 0 });
         }
-      if (!merged) continue;
-      pieces[i] = merged;
-      pieces.splice(j, 1);
-      // The joined piece may join more: look again from the start.
-      j = i;
+      }
+      // Same nesting order as testing the later pieces one by one and
+      // both endpoints of each piece before going on to the next.
+      pairs.sort((a, b) => a.j - b.j || a.ea - b.ea || a.eb - b.eb);
+      let combined = false;
+      for (const { j, ea, eb } of pairs) {
+        const merged = joined(a, ea, pieces[j], eb);
+        if (!merged) continue;
+        pieces[i] = merged;
+        removed[j] = 1;
+        combined = true;
+        break;
+      }
+      if (!combined) break;
     }
   }
+  let kept = 0;
+  for (let i = 0; i < pieces.length; i++) if (!removed[i]) pieces[kept++] = pieces[i];
+  pieces.length = kept;
 
   /** a and b as one arc, a's end `ea` running into b's end `eb`, or null when they fit no arc. */
   function joined(a: Piece, ea: 0 | 1, b: Piece, eb: 0 | 1) {
