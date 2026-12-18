@@ -8,6 +8,7 @@ import {
 } from 'three';
 import { sortNeighborList, weldedPositionIndex } from './mesh-topology';
 import { packedVectors, setMeshBounds } from './mesh-arrays';
+import { selectInPlace } from './refine-select';
 
 const unused = 0xffffffff;
 
@@ -242,8 +243,10 @@ export function medianEdgeLength(mesh: RefineMesh): number {
         position[a + 2] - position[b + 2],
       );
     }
-  lengths.sort();
-  return lengths.length ? lengths[lengths.length >> 1] : 0;
+  if (!lengths.length) return 0;
+  const middle = lengths.length >> 1;
+  // Float64Array.sort places NaNs last. Keep that ordering for malformed input.
+  return lengths.includes(NaN) ? lengths.sort()[middle] : selectInPlace(lengths, middle);
 }
 
 /** Topology of the mesh or just the marked triangles, retaining global IDs. */

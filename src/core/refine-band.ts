@@ -6,14 +6,8 @@ import {
   drawnCurve,
   tangentSampler,
 } from './refine-curve';
-import {
-  type Shape,
-  type ShapeKind,
-  fitAuto,
-  fitShape,
-  selectInPlace,
-  shapeDistance,
-} from './refine-fit';
+import { type Shape, type ShapeKind, fitAuto, fitShape, shapeDistance } from './refine-fit';
+import { selectInPlace } from './refine-select';
 import { type RefineMesh, type RefineTopology, vertexNormal, weldedCorner } from './refine-mesh';
 import type { PointLock } from './refine-sketch';
 import type { Vec3 } from './types';

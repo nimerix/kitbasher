@@ -12,14 +12,8 @@ import {
   widestEstimate,
 } from './refine-band';
 import { type CutResult, cutAlongField } from './refine-cut';
-import {
-  type Shape,
-  type ShapeKind,
-  fitShape,
-  projectToShape,
-  shapeDistance,
-  selectInPlace,
-} from './refine-fit';
+import { type Shape, type ShapeKind, fitShape, projectToShape, shapeDistance } from './refine-fit';
+import { selectInPlace } from './refine-select';
 import {
   type EdgeCurve,
   type GuideJoint,

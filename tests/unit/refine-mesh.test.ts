@@ -700,6 +700,22 @@ it('restores each duplicate of a vertex left in place from its own source bits',
   expect(bytesOf(written.array as Float32Array)).toEqual(bytesOf(array));
 });
 
+it('selects the upper middle of an even edge sample and puts NaNs last', () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute(
+    'position',
+    new BufferAttribute(
+      new Float32Array([0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 1, 6, 0, 1, 0, 8, 1]),
+      3,
+    ),
+  );
+  const mesh = buildRefineMesh(geometry, new Matrix4());
+  // The two right triangles have lengths 3, 4, 5 and 6, 8, 10.
+  expect(medianEdgeLength(mesh)).toBe(6);
+  mesh.position[0] = NaN;
+  expect(medianEdgeLength(mesh)).toBe(10);
+});
+
 it('measures its median edge length in world space', () => {
   const box = softBox([2, 1.5, 1], 0.3);
   const step = medianEdgeLength(buildRefineMesh(box, new Matrix4()));

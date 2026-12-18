@@ -6,9 +6,9 @@ import {
   fitShape,
   projectToShape,
   shapeDistance,
-  selectInPlace,
   shapeNormal,
 } from './refine-fit';
+import { selectInPlace } from './refine-select';
 import {
   type RefineMesh,
   type RefineTopology,
