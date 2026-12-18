@@ -385,3 +385,80 @@ test('packs and opens dense scans in Chrome', async ({ page }) => {
   console.log(JSON.stringify(result.sizes));
   report(result.samples);
 });
+
+test('exports dense meshes and repeated parts to GLB and Blender', async ({ page }) => {
+  test.setTimeout(240_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const api: typeof import('../../src/core/files') = (window as any).__workflows;
+    const samples: Record<string, number[]> = {};
+    const sizes: Record<string, number> = {};
+    const digests: Record<string, string> = {};
+    for (const kind of ['indexed', 'scan', 'copies']) {
+      const segments = kind === 'copies' ? 5 : 200;
+      const indexed = new BoxGeometry(10, 10, 10, segments, segments, segments);
+      const geometry = kind === 'scan' ? indexed.toNonIndexed() : indexed;
+      if (kind === 'scan') {
+        geometry.deleteAttribute('uv');
+        const position = geometry.attributes.position;
+        for (let i = 0; i < position.count; i++) {
+          position.setZ(
+            i,
+            position.getZ(i) + Math.sin(position.getX(i)) * Math.cos(position.getY(i)),
+          );
+        }
+        geometry.computeVertexNormals();
+      }
+      const parts = Array.from({ length: kind === 'copies' ? 500 : 1 }, (_, i): Part => ({
+        ...editor().scene.parts[0],
+        geometry,
+        id: String(i),
+        name: 'Part ' + i,
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+        position: [i * 12, 0, 0],
+        color: i % 2 === 0 ? '#ed7d35' : '#fafafa',
+      }));
+      const model = { name: kind, parts, joints: [] };
+      for (let run = 0; run <= 7; run++) {
+        const measure = async <T>(key: string, action: () => Promise<T>) => {
+          const start = performance.now();
+          const result = await action();
+          (samples[kind + key + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          return result;
+        };
+        const glb = await measure('Glb', () => api.exportGlb(model, parts));
+        const digest = await crypto.subtle.digest('SHA-256', glb);
+        const hash = Array.from(new Uint8Array(digest), (b) =>
+          b.toString(16).padStart(2, '0'),
+        ).join('');
+        if (run && digests[kind] !== hash) throw Error('Non-repeatable GLB');
+        digests[kind] = hash;
+        sizes[kind + 'Glb'] = glb.byteLength;
+        const file = new File([glb], kind + '.glb');
+        const restored = await measure('Read', () =>
+          api.importModels([file], { units: 'auto', up: 'auto', center: false }),
+        );
+        const last = restored.at(-1)!;
+        if (
+          restored.length !== parts.length ||
+          last.geometry.attributes.position.count !== geometry.attributes.position.count ||
+          Math.abs(last.position[0] - (parts.length - 1) * 12) > 0.001 ||
+          last.color !== parts.at(-1)!.color
+        )
+          throw Error('GLB round trip changed the model');
+        if (kind !== 'scan') {
+          const zip = await measure('Blender', () => api.exportBlenderPackage(model, parts));
+          sizes[kind + 'Blender'] = zip.byteLength;
+        }
+        new Set(restored.map((p) => p.geometry)).forEach((g) => g.dispose());
+      }
+      geometry.dispose();
+      if (geometry !== indexed) indexed.dispose();
+    }
+    return { digests, sizes, samples };
+  });
+  console.log(JSON.stringify({ digests: result.digests, sizes: result.sizes }));
+  report(result.samples);
+});

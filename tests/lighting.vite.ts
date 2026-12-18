@@ -36,9 +36,9 @@ export default mergeConfig(
           import { bakeProximityInWorker } from './core/proximity-job';
           import { saveRecovery, readRecovery } from './core/recovery';
           import { sceneFileBlob, readSceneFile } from './core/scene-file';
-          import { export3mf, exportGlb, importModels } from './core/files';
+          import { export3mf, exportBlenderPackage, exportGlb, importModels } from './core/files';
           window.__workflows = { Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
-            export3mf, exportGlb, importModels };
+            export3mf, exportBlenderPackage, exportGlb, importModels };
           `
             : '';
           return (
