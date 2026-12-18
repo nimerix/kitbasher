@@ -699,3 +699,97 @@ test('reconstructs a scan and adjusts the strength of the same pass', async ({ p
   console.log(JSON.stringify({ first: result.first, digest: result.digest }));
   report(result.samples);
 });
+test('orbits and points at repeated parts in the workbench', async ({ page }) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ root, editor, commit, draw, gl, part }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const controls = root.controls as unknown as import('three-stdlib').OrbitControls;
+    const samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    const canvas = root.gl.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const measure = (label: string, n: number, step: (i: number) => void) => {
+      const batch = () => {
+        const start = performance.now();
+        for (let i = 0; i < n; i++) step(i);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return (performance.now() - start) / n;
+      };
+      batch();
+      batch();
+      samples[label] = Array.from({ length: 15 }, batch);
+    };
+    const geometry = new BoxGeometry(2, 2, 2);
+    const copies = editor().scene.parts[0];
+    const stats: { triangles: number; calls: number }[] = [];
+    for (const count of [500, 2000]) {
+      const width = Math.ceil(Math.sqrt(count));
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...copies,
+        id: String(i),
+        geometry,
+        name: 'Copy ' + i,
+        position: [((i % width) - width / 2) * 3, 0, (Math.floor(i / width) - width / 2) * 3],
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+        locked: false,
+        visible: true,
+      }));
+      editor().setScene({ name: 'Copies', joints: [], parts });
+      editor().selectParts([]);
+      await commit();
+      await commit();
+      controls.target.set(0, 0, 0);
+      root.camera.position.set(0.3, 1, 1).multiplyScalar(5.5 * width);
+      root.camera.lookAt(controls.target);
+      controls.update();
+      controls.enabled = false;
+      await commit();
+      const offset = root.camera.position.clone().sub(controls.target);
+      const up = offset.clone().set(0, 1, 0);
+      const frames = 24;
+      measure('orbit' + count, frames, (i) => {
+        root.camera.position
+          .copy(offset)
+          .applyAxisAngle(up, (i * 2 * Math.PI) / frames)
+          .add(controls.target);
+        root.camera.lookAt(controls.target);
+        draw();
+      });
+      const center = String(Math.floor(width / 2) * width + Math.floor(width / 2));
+      const middle = part(center);
+      const pointer = middle.getWorldPosition(up).project(root.camera);
+      root.raycaster.setFromCamera(root.pointer.clone().set(pointer.x, pointer.y), root.camera);
+      const hit = root.raycaster.intersectObjects(
+        parts.map((p) => part(p.id)),
+        false,
+      )[0];
+      if (hit?.object !== middle) throw Error('Unable to pick the middle copy');
+      const { info } = root.gl;
+      const auto = info.autoReset;
+      info.autoReset = false;
+      info.reset();
+      draw();
+      info.autoReset = auto;
+      const { triangles, calls } = info.render;
+      if (triangles < count * 12) throw Error('Missing triangles');
+      stats.push({ triangles, calls });
+      const moves = 100;
+      measure('pointer' + count, moves, (i) => {
+        canvas.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerId: 1,
+            clientX: rect.left + (rect.width * (i + 1)) / moves,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+      });
+    }
+    return { samples, stats, error: gl.getError() };
+  });
+  expect(result.error).toBe(0);
+  report(result.samples);
+  console.log('Frame statistics', result.stats);
+});
