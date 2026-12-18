@@ -1,3 +1,4 @@
+import { idleWorker } from './idle-worker';
 import {
   buildWarpModel,
   resizeWarpGrid,
@@ -5,6 +6,10 @@ import {
   type WarpModel,
   type WarpModelInput,
 } from './warp-model';
+
+// A successful job transferred its result back. Keep at most one small
+// simplifier heap for 15 seconds across density changes and re-lays.
+const grids = idleWorker();
 
 const cancelled = () => new DOMException('Warp cancelled', 'AbortError');
 
@@ -42,24 +47,28 @@ export function buildWarpModelJob(
   return new Promise<WarpModel>((resolve, reject) => {
     let worker: Worker | undefined;
     let settled = false;
-    const finish = (error?: unknown, model?: WarpModel) => {
+    const finish = (error?: unknown, model?: WarpModel, heapBytes = Infinity) => {
       if (settled) return;
       settled = true;
       signal.removeEventListener('abort', cancel);
-      worker?.terminate();
+      if (worker && model && heapBytes <= 32 * 1024 * 1024) grids.keep(worker);
+      else worker?.terminate();
       if (model) resolve(model);
       else reject(error);
     };
     const cancel = () => finish(cancelled());
     signal.addEventListener('abort', cancel, { once: true });
     try {
-      worker = new Worker(new URL('./warp.worker.ts', import.meta.url), { type: 'module' });
+      worker =
+        grids.take() ??
+        new Worker(new URL('./warp.worker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.error) finish(new Error(data.error));
         else
           finish(
             undefined,
             'previous' in input ? { ...input.previous, ...data.model } : data.model,
+            data.heapBytes,
           );
       };
       worker.onerror = (event) => finish(new Error(event.message || 'The warp worker stopped.'));

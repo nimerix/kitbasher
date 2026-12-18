@@ -432,7 +432,50 @@ describe('deformPoint', () => {
 });
 
 describe('buildWarpModelJob', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('reuses a bounded heap, never transfers the live grid, and discards a larger worker', async () => {
+    const input = inputOf(new SphereGeometry(10, 16, 8), null);
+    const model = await buildWarpModel(input);
+    vi.useFakeTimers();
+    const workers: FakeWorker[] = [];
+    class FakeWorker {
+      onmessage?: (event: { data: unknown }) => void;
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() {
+        workers.push(this);
+      }
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    const signal = new AbortController().signal;
+    const first = buildWarpModelJob(input, signal);
+    const worker = workers[0];
+    worker.onmessage!({ data: { model, heapBytes: 32 * 1024 * 1024 } });
+    const previous = await first;
+    expect(worker.terminate).not.toHaveBeenCalled();
+    const next = buildWarpModelJob({ previous, density: 4 }, signal);
+    expect(workers).toHaveLength(1);
+    const [message, transfer] = worker.postMessage.mock.calls[1];
+    expect(transfer).toBeUndefined();
+    expect(Object.keys(message).sort()).toEqual(['density', 'region', 'restWorld']);
+    expect(message.region.weldOf).toBeUndefined();
+    const { grid, binding, restNodes } = model;
+    worker.onmessage!({
+      data: { model: { grid, binding, restNodes }, heapBytes: 33 * 1024 * 1024 },
+    });
+    expect((await next).region).toBe(previous.region);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+
+    const another = buildWarpModelJob(input, signal);
+    workers[1].onmessage!({ data: { model, heapBytes: 1024 } });
+    await another;
+    vi.advanceTimersByTime(15_000);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+  });
 
   it('falls back to in-thread when Worker is undefined', async () => {
     vi.stubGlobal('Worker', undefined);

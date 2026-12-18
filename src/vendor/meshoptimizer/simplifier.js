@@ -382,6 +382,9 @@ var MeshoptSimplifier = (function () {
 		get module() {
 			return compiled;
 		},
+		get heapBytes() {
+			return instance ? instance.exports.memory.buffer.byteLength : 0;
+		},
 		supported: true,
 
 		compactMesh: function (indices) {
