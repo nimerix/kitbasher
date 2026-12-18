@@ -105,10 +105,17 @@ function perpendiculars(a: ArrayLike<number>): [Vec3, Vec3] {
 }
 
 /** The value a sort would put at index `k`, found by selection; reorders `a`. */
-function selectInPlace(a: Float64Array, k: number) {
+export function selectInPlace(a: Float64Array, k: number) {
   let low = 0,
     high = a.length - 1;
+  // Cap partition work on a poorly ordered input.
+  let budget = a.length * 12;
   while (low < high) {
+    budget -= high - low + 1;
+    if (budget < 0) {
+      a.subarray(low, high + 1).sort();
+      break;
+    }
     const pivot = a[(low + high) >> 1];
     let i = low,
       j = high;

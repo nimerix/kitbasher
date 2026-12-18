@@ -1139,6 +1139,23 @@ export function curveTangent(
   station: number,
   out: Float32Array | Float64Array,
 ): void {
+  tangentAt(curve, station, out);
+}
+
+/** A band asks for many tangents on the same few segments. The directions
+ * are valid for this pass only, since guide points can be edited in place. */
+export function tangentSampler(curve: EdgeCurve) {
+  const cached = { segments: [] as V3[], joints: [] as V3[] };
+  return (station: number, out: Float32Array | Float64Array) =>
+    tangentAt(curve, station, out, cached);
+}
+
+function tangentAt(
+  curve: EdgeCurve,
+  station: number,
+  out: Float32Array | Float64Array,
+  cached?: { segments: V3[]; joints: V3[] },
+) {
   const p = curve.points,
     count = p.length / 3;
   if (count < 2) {
@@ -1148,7 +1165,10 @@ export function curveTangent(
   const segments = segmentCount(curve);
   const direction = (i: number) => {
     const k = ((i % segments) + segments) % segments;
-    return unit(sub(pointAt(p, (k + 1) % count), pointAt(p, k)));
+    if (cached?.segments[k]) return cached.segments[k];
+    const value = unit(sub(pointAt(p, (k + 1) % count), pointAt(p, k)));
+    if (cached) cached.segments[k] = value;
+    return value;
   };
   const last = curve.lengths[count - 1];
   const total = curve.closed ? last + norm(sub(pointAt(p, 0), pointAt(p, count - 1))) : last;
@@ -1169,10 +1189,23 @@ export function curveTangent(
   const here = direction(i);
   const smooth = (vertex: number) =>
     curve.corner[vertex] === 0 && (curve.closed || (vertex > 0 && vertex < count - 1));
-  const start = smooth(i) ? unit(direction(i - 1).map((v, a) => v + here[a])) : here;
-  const end = smooth(j) ? unit(direction(i + 1).map((v, a) => v + here[a])) : here;
-  const blended = unit([0, 1, 2].map((a) => start[a] + (end[a] - start[a]) * s));
-  out.set(blended);
+  const at = (v: number, adjacent: number) => {
+    if (!smooth(v)) return here;
+    if (cached?.joints[v]) return cached.joints[v];
+    const other = direction(adjacent);
+    const value = unit([other[0] + here[0], other[1] + here[1], other[2] + here[2]]);
+    if (cached) cached.joints[v] = value;
+    return value;
+  };
+  const start = at(i, i - 1),
+    end = at(j, i + 1);
+  const x = start[0] + (end[0] - start[0]) * s;
+  const y = start[1] + (end[1] - start[1]) * s;
+  const z = start[2] + (end[2] - start[2]) * s;
+  const scale = 1 / (Math.hypot(x, y, z) || 1);
+  out[0] = x * scale;
+  out[1] = y * scale;
+  out[2] = z * scale;
 }
 
 /** Catmull-Rom (centripetal) through the points, densely sampled. */

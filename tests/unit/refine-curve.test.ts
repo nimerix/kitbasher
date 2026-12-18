@@ -9,6 +9,7 @@ import {
   drawnCurve,
   fitCurve,
   joinCurves,
+  tangentSampler,
 } from '../../src/core/refine-curve';
 import {
   cornersOf,
@@ -85,6 +86,22 @@ function totalLength(curve: EdgeCurve) {
 }
 
 describe('refine curves', () => {
+  it('reuses segment tangents without smoothing across sharp joints or open ends', () => {
+    for (const closed of [true, false]) {
+      const curve = curveThrough([0, 0, 0, 1, 2, 3, 2, 2, 4, 5, 2, 1, 4, 3, 0]);
+      curve.closed = closed;
+      curve.corner[2] = 1;
+      const sample = tangentSampler(curve);
+      const at = new Float64Array(3),
+        expected = new Float64Array(3);
+      for (const s of [...curve.lengths, -2, 4.1, 3, 2.7, 111, ...curve.lengths].reverse()) {
+        curveTangent(curve, s, expected);
+        sample(s, at);
+        expect(at).toEqual(expected);
+      }
+    }
+  });
+
   it('fits a straight line through noisy samples', () => {
     const c = fitCurve('line', noisyLine([0, 0, 0], [10, 0, 0], 0.02), 2, 0.05);
     expect(maxDistance(c.points, (_x, y, z) => Math.hypot(y, z))).toBeLessThan(0.005);
