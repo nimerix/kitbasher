@@ -30,8 +30,18 @@ export default mergeConfig(
         enforce: 'pre',
         transform(code, id) {
           if (!id.endsWith('/src/main.tsx')) return;
+          const workflows = process.env.KITBASHER_WORKFLOWS
+            ? `
+          import { saveRecovery, readRecovery } from './core/recovery';
+          import { sceneFileBlob, readSceneFile } from './core/scene-file';
+          import { export3mf, exportGlb, importModels } from './core/files';
+          window.__workflows = { saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
+            export3mf, exportGlb, importModels };
+          `
+            : '';
           return (
             code +
+            workflows +
             `
           import { _roots } from '@react-three/fiber';
           import { useEditor, sceneLighting } from './core/store';

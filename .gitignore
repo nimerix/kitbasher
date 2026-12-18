@@ -6,6 +6,7 @@ test-results/
 test-results-drive/
 test-results-acceleration/
 test-results-lighting/
+test-results-workflows/
 .DS_Store
 *.local
 .wrangler/

@@ -1,0 +1,133 @@
+import { expect, test } from '@playwright/test';
+import { lightingScene } from './helpers/lighting';
+import type { Part, SceneDocument, Vec3 } from '../../src/core/types';
+
+function report(samples: Record<string, number[]>) {
+  const percentiles = Object.fromEntries(
+    Object.entries(samples).map(([name, times]) => {
+      const sorted = [...times].sort((a, b) => a - b);
+      return [
+        name,
+        {
+          median: sorted[Math.floor(times.length / 2)],
+          p95: sorted[Math.ceil(times.length * 0.95) - 1],
+        },
+      ];
+    }),
+  );
+  console.log(JSON.stringify({ percentiles, samples }));
+}
+
+test('moves and selects parts through the rendered frame', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl, part }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new BoxGeometry(2, 2, 2);
+    const parts = Array.from({ length: 500 }, (_, i): Part => ({
+      ...editor().scene.parts[0],
+      geometry,
+      id: String(i),
+      name: 'Copy ' + i,
+      position: [(i % 25) * 3, Math.floor(i / 25) * 3, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      locked: false,
+      visible: true,
+    }));
+    editor().setScene({ name: 'Copies', joints: [], parts });
+    editor().setView({ clip: { ...editor().view.clip, enabled: false } });
+    const ids = parts.map((p) => p.id);
+    editor().selectParts(ids);
+    await commit();
+    await commit();
+    const samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    const measure = async (name: string, update: () => void, warmup: boolean) => {
+      const start = performance.now();
+      update();
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      if (!warmup) (samples[name] ??= []).push(performance.now() - start);
+    };
+    for (let i = 0; i <= 21; i++) {
+      const patches = parts.map((p) => ({
+        id: p.id,
+        patch: { position: [p.position[0], p.position[1], i + 1] as Vec3 },
+      }));
+      await measure('move500Frame', () => editor().transformMany(patches, i === 0), i === 0);
+      if (part('499').matrixWorld.elements[14] !== i + 1)
+        throw Error('Frame did not contain the move');
+      await measure('selectOneFrame', () => editor().select(String(i)), i === 0);
+      await measure('select500Frame', () => editor().selectParts(ids), i === 0);
+    }
+    return { samples, selected: document.querySelectorAll('.part-row.selected').length };
+  });
+  expect(result.selected).toBe(500);
+  report(result.samples);
+});
+
+test('saves, restores and exchanges full models in Chrome', async ({ page }) => {
+  test.setTimeout(240_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const api: typeof import('../../src/core/recovery') &
+      typeof import('../../src/core/scene-file') &
+      typeof import('../../src/core/files') = (window as any).__workflows;
+    const samples: Record<string, number[]> = {};
+    const copies = (count: number, segments: number, shared: boolean): SceneDocument => {
+      const base = new BoxGeometry(10, 10, 10, segments, segments, segments);
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...editor().scene.parts[0],
+        geometry: shared ? base : base.clone(),
+        id: String(i),
+        name: 'Part ' + i,
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+        position: [i * 12, 0, 0],
+      }));
+      return { name: 'Copies', parts, joints: [] };
+    };
+    const sizes: Record<string, number> = {};
+    for (let run = 0; run <= 7; run++) {
+      const measure = async <T>(name: string, action: () => T | Promise<T>) => {
+        const start = performance.now();
+        const value = await action();
+        const time = performance.now() - start;
+        if (run) (samples[name] ??= []).push(time);
+        else if (name.startsWith('glb') || name.startsWith('3mf')) samples[name + 'First'] = [time];
+        return value;
+      };
+      const many = copies(200, 3, false);
+      await measure('saveLocal', () => api.saveRecovery(many));
+      await measure('saveLocalAgain', () => api.saveRecovery(many));
+      const recovered = await measure('recoverLocal', () => api.readRecovery());
+      const file = await measure('save200', () => api.sceneFileBlob(many));
+      const reopened = await measure('open200', () => api.readSceneFile(file));
+      if (
+        reopened.parts.length !== 200 ||
+        recovered?.scene.parts[199].geometry.uuid !== many.parts[199].geometry.uuid
+      )
+        throw Error('Scene recovery lost a part');
+      const models = copies(8, 30, true);
+      for (const format of ['glb', '3mf'] as const) {
+        const model = await measure(format + 'Write', async () =>
+          format === 'glb'
+            ? api.exportGlb(models, models.parts)
+            : api.export3mf(models, models.parts).slice(),
+        );
+        sizes[format] = model.byteLength;
+        const input = new File([model], 'models.' + format);
+        const parts = await measure(format + 'Read', () =>
+          api.importModels([input], { units: 'auto', up: 'auto', center: false }),
+        );
+        if (parts.length !== 8 || Math.abs(parts[7].position[0] - 84) > 0.001)
+          throw Error('Round trip changed placement for ' + format);
+      }
+    }
+    return { samples, sizes };
+  });
+  console.log(JSON.stringify(result.sizes));
+  report(result.samples);
+});
