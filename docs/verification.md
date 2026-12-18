@@ -1,5 +1,7 @@
 # Verification
 
+For the current benchmarks, fixtures and measurement limits, see [workbench performance](performance.md).
+
 Verified locally on November 11, 2026.
 
 ## Automated checks
