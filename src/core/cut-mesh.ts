@@ -88,13 +88,44 @@ function outputGeometry(solid: Manifold, toLocal: Mat4, colored: boolean) {
     geometry.dispose();
     throw new Error('The cut mesh is too large to display. Reduce the mesh before cutting.');
   }
-  geometry.computeBoundingBox();
   return geometry;
 }
 
 const missedCut = 'The plane must pass through solid material. Move it farther into the model.';
 
-/** One plane per worker. The solid and both capped sides stay in cut coordinates
+/** A validated solid in the part's own coordinates, shared by planes in one dialog. */
+export class CutSource {
+  readonly solid: Manifold;
+  readonly colored: boolean;
+
+  constructor(api: ManifoldToplevel, data: BinaryGeometry) {
+    this.colored = !!data.colors;
+    let solid = readSolid(api, data);
+    try {
+      temporary((own) => {
+        // Fuse overlapping shells, but keep the inward shells that bound cavities.
+        const shells = solid.decompose().map(own);
+        if (shells.length > 1 && shells.every((s) => s.volume() > 0)) {
+          const joined = api.Manifold.union(shells);
+          solid.delete();
+          solid = joined;
+        }
+      });
+      if (!(solid.volume() > 0))
+        throw new Error('The model must enclose a positive volume. Check the face directions.');
+      this.solid = solid;
+    } catch (error) {
+      solid.delete();
+      throw error;
+    }
+  }
+
+  dispose() {
+    this.solid.delete();
+  }
+}
+
+/** One plane at a time. The solid and both capped sides stay in cut coordinates
  * between previews, so changing a key never cuts an already keyed result. */
 export class CutMesh {
   private readonly source: Manifold;
@@ -111,7 +142,7 @@ export class CutMesh {
 
   constructor(
     private readonly api: ManifoldToplevel,
-    data: BinaryGeometry,
+    data: BinaryGeometry | CutSource,
     localToCut: Mat4,
     progress?: Progress,
   ) {
@@ -119,21 +150,14 @@ export class CutMesh {
     if (!localToCut.every(Number.isFinite) || !transform.determinant())
       throw new Error('Choose a valid cut plane and a part with nonzero scale.');
     this.toLocal = transform.invert().toArray();
-    this.colored = !!data.colors;
-    progress?.('Checking the solid');
-    this.source = temporary((own) => {
-      const input = own(readSolid(api, data));
-      const shells = input.decompose().map(own);
-      // Many imported parts contain overlapping closed shells. Join them before
-      // cutting. Inward shells bound cavities and must stay with their outer shell.
-      const solid =
-        shells.length > 1 && shells.every((s) => s.volume() > 0)
-          ? own(api.Manifold.union(shells))
-          : input;
-      if (!(solid.volume() > 0))
-        throw new Error('The model must enclose a positive volume. Check the face directions.');
-      return solid.transform(localToCut);
-    });
+    if (!(data instanceof CutSource)) progress?.('Checking the solid');
+    const source = data instanceof CutSource ? data : new CutSource(api, data);
+    this.colored = source.colored;
+    try {
+      this.source = source.solid.transform(localToCut);
+    } finally {
+      if (source !== data) source.dispose();
+    }
     try {
       progress?.('Cutting and closing both faces');
       const [positive, negative] = this.source.splitByPlane([0, 0, 1], 0);

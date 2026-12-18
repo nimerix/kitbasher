@@ -23,7 +23,7 @@ import {
   type CutPlane,
   type CutPoint,
 } from '../../src/core/cut';
-import { CutMesh } from '../../src/core/cut-mesh';
+import { CutMesh, CutSource } from '../../src/core/cut-mesh';
 import { export3mf, exportStl } from '../../src/core/files';
 import { binaryGeometry, partMatrix } from '../../src/core/geometry';
 import { solidVolume } from '../../src/core/inspection';
@@ -72,6 +72,34 @@ function area(points: CutPoint[]) {
 }
 
 describe('model cutting', () => {
+  it('keeps the original solid intact through a missed plane and several keyed cuts', () => {
+    const geometry = new BoxGeometry(20, 20, 20).toNonIndexed();
+    geometry.setAttribute('color', geometry.attributes.normal.clone());
+    const source = new CutSource(api, binaryGeometry(geometry));
+    try {
+      expect(
+        () => new CutMesh(api, source, new Matrix4().makeTranslation(0, 0, 300).toArray()),
+      ).toThrow('plane');
+      for (const offset of [-2, 0, 3]) {
+        const matrix = new Matrix4().makeTranslation(0, 0, offset).toArray();
+        const reused = new CutMesh(api, source, matrix);
+        const fresh = new CutMesh(api, binaryGeometry(geometry), matrix);
+        try {
+          expect(reused.face).toEqual(fresh.face);
+          const expected = fresh.preview(keys);
+          const actual = reused.preview(keys);
+          expect(actual.map(binaryGeometry)).toEqual(expected.map(binaryGeometry));
+          [...actual, ...expected].forEach((piece) => piece.dispose());
+        } finally {
+          reused.dispose();
+          fresh.dispose();
+        }
+      }
+    } finally {
+      source.dispose();
+    }
+  });
+
   it.each(['X', 'Y', 'Z'] as const)(
     'cuts STL triangle soup on %s and caps both sides without moving the part',
     (axis) => {

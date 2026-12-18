@@ -1,12 +1,13 @@
 import type { BufferGeometry, Matrix4Tuple } from 'three';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
 import { binaryGeometry, triangleCount } from './geometry';
-import { restoreGeometry, type GeometrySnapshot } from './geometry-transfer';
+import { geometryKey, restoreGeometry, type GeometrySnapshot } from './geometry-transfer';
 import type { CutLayout, CutOptions } from './cut';
 import type { BinaryGeometry } from './types';
 
 export interface CutRequest {
-  source?: { mesh: BinaryGeometry; localToCut: Matrix4Tuple };
+  source?: { mesh: BinaryGeometry; retain: boolean };
+  localToCut?: Matrix4Tuple;
   keys?: CutOptions;
 }
 
@@ -19,19 +20,29 @@ type Reply =
   | { pieces: [GeometrySnapshot, GeometrySnapshot] };
 
 /** One dialog owns the worker. Send the source once without transferring the
- * scene buffers, then only send key settings until the cut plane changes. */
+ * scene buffers. A large solid is released after the first transform. */
 export class CutJob {
   private worker?: Worker;
   private cancel?: () => void;
+  private stamp?: string;
+  private retain = false;
+  private appliedPlane?: Matrix4Tuple;
 
   constructor(
     private readonly geometry: BufferGeometry,
-    private readonly localToCut: Matrix4Tuple,
+    private localToCut: Matrix4Tuple,
   ) {}
+
+  setPlane(matrix: Matrix4Tuple) {
+    if (this.cancel) throw new Error('A cut is already in progress.');
+    this.localToCut = matrix;
+  }
 
   private terminate() {
     this.worker?.terminate();
     this.worker = undefined;
+    this.appliedPlane = undefined;
+    this.stamp = undefined;
   }
 
   dispose() {
@@ -66,11 +77,25 @@ export class CutJob {
           throw new Error(
             'Cut model supports up to 10 million triangles. Reduce the mesh before cutting.',
           );
+        const stamp = geometryKey(this.geometry);
+        if (this.worker && this.stamp !== stamp) this.terminate();
+        const changed =
+          !this.appliedPlane || this.appliedPlane.some((v, i) => v !== this.localToCut[i]);
+        if (changed && !this.retain) this.terminate();
         const request: CutRequest = { keys };
+        if (changed) {
+          request.localToCut = this.localToCut;
+          this.appliedPlane = undefined;
+        }
         if (!this.worker) {
           this.worker = new Worker(new URL('./cut.worker.ts', import.meta.url), { type: 'module' });
           const { positions, indices, colors } = binaryGeometry(this.geometry);
-          request.source = { mesh: { positions, indices, colors }, localToCut: this.localToCut };
+          this.stamp = stamp;
+          this.retain =
+            triangleCount(this.geometry) <= 500_000 &&
+            positions.byteLength + (indices?.byteLength ?? 0) + (colors?.byteLength ?? 0) <=
+              32 * 2 ** 20;
+          request.source = { mesh: { positions, indices, colors }, retain: this.retain };
         }
         const worker = this.worker;
         worker.onerror = (event) =>
@@ -86,6 +111,7 @@ export class CutJob {
           }
           if ('error' in data) return fail(new Error(data.error), !request.source);
           try {
+            this.appliedPlane = [...this.localToCut];
             if ('face' in data) resolve(data);
             else
               resolve({

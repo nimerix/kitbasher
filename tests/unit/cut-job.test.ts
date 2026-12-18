@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { BoxGeometry, Matrix4 } from 'three';
+import { BoxGeometry, BufferAttribute, Matrix4 } from 'three';
 import { requestTaskCancellation, useActivity } from '../../src/core/activity';
 import { CutJob } from '../../src/core/cut-job';
 import type { CutKeys } from '../../src/core/cut';
@@ -95,4 +95,62 @@ it('cancels in-flight cuts, ignores late messages and releases failed workers', 
   job.dispose();
   await expect(last).rejects.toMatchObject({ name: 'AbortError' });
   expect(workers[2].terminate).toHaveBeenCalledOnce();
+});
+
+it('reuses only the validated source after changing a plane, including a missed cut', async () => {
+  const { workers, job, geometry } = setup();
+  const progress = vi.fn();
+  const set = job.run(progress);
+  const worker = workers[0];
+  const result = {
+    face: [
+      [
+        [0, 0],
+        [1, 0],
+        [0, 1],
+      ],
+    ],
+    sections: [],
+  };
+  worker.onmessage({ data: result });
+  await set;
+  const matrix = new Matrix4().makeTranslation(0, 0, 300).toArray();
+  job.setPlane(matrix);
+  const missed = job.run(progress);
+  expect(worker.postMessage.mock.calls[1][0]).toEqual({ keys: undefined, localToCut: matrix });
+  worker.onmessage({ data: { error: 'Outside' } });
+  await expect(missed).rejects.toThrow('Outside');
+  job.setPlane(new Matrix4().toArray());
+  const retry = job.run(progress);
+  expect(worker.postMessage.mock.calls[2][0]).toEqual({
+    keys: undefined,
+    localToCut: new Matrix4().toArray(),
+  });
+  worker.onmessage({ data: result });
+  await retry;
+  expect(workers).toHaveLength(1);
+  geometry.attributes.position.needsUpdate = true;
+  const edited = job.run(progress);
+  expect(workers).toHaveLength(2);
+  expect(worker.terminate).toHaveBeenCalledOnce();
+  expect(workers[1].postMessage.mock.calls[0][0].source.retain).toBe(true);
+  workers[1].onmessage({ data: result });
+  await edited;
+  job.dispose();
+});
+
+it('releases large solids before recutting them', async () => {
+  const { workers, job, geometry } = setup();
+  geometry.setIndex(new BufferAttribute(new Uint32Array(500_001 * 3), 1));
+  const layout = { face: [], sections: [] };
+  const first = job.run(vi.fn());
+  expect(workers[0].postMessage.mock.calls[0][0].source.retain).toBe(false);
+  workers[0].onmessage({ data: layout });
+  await first;
+  job.setPlane(new Matrix4().makeTranslation(0, 0, 2).toArray());
+  const second = job.run(vi.fn());
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+  workers[1].onmessage({ data: layout });
+  await second;
+  job.dispose();
 });

@@ -306,8 +306,6 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
       release();
       setPieces(null);
     } else {
-      job.current?.dispose();
-      job.current = null;
       setLayout(null);
       updateKeys({ section: undefined });
     }
@@ -327,12 +325,9 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     stage.current?.focus({ preventScroll: true });
     setError('');
     setProgress('Preparing cut…');
-    // A rejected plane can be repositioned before retrying. Only the key
-    // editor can reuse an existing cut.
-    if (!face) job.current?.dispose();
-    const current =
-      face && job.current ? job.current : new CutJob(part.geometry, frame.localToCut.toArray());
-    job.current = current;
+    const matrix = frame.localToCut.toArray();
+    const current = (job.current ??= new CutJob(part.geometry, matrix));
+    current.setPlane(matrix);
     try {
       const result = await current.run(setProgress, face ? keys : undefined);
       if (job.current !== current) {
