@@ -307,6 +307,33 @@ describe('refine curves', () => {
     expect(Math.hypot(joint[0] - cx, joint[1] - cy, joint[2] - cz)).toBeLessThan(0.01);
   });
 
+  it('retains the preferred run on an exact tie across search leaves', () => {
+    // Both ends are one unit away. Only the second run's bounding sphere
+    // covers the origin, so its end wins even if the first leaf is visited first.
+    const points = Array(8).fill([1, 0, 0]).flat();
+    points.push(2, 0, 0, 2, 2, 0, -2, 2, 0, -2, 0, 0, -1, 0, 0);
+    const c = curveThrough(points);
+    const out = new Float64Array(3);
+    expect(closestOnCurve(c, 0, 0, 0, out)).toBe(10);
+    expect([...out]).toEqual([-1, 0, 0]);
+    c.closed = true;
+    expect(closestOnCurve(c, 0, 0, 0, out)).toBe(11);
+    expect([...out]).toEqual([0, 0, 0]);
+  });
+
+  it('keeps the earliest station at a crossing and finds a distant closing segment', () => {
+    const points = [-1, -1, 0, 1, 1, 0];
+    for (let i = 1; i <= 90; i++) points.push(1, i, 0);
+    points.push(-1, 1, 0, 1, -1, 0, 3, -1, 0);
+    const c = curveThrough(points);
+    const out = new Float64Array(3);
+    expect(closestOnCurve(c, 0, 0, 0, out)).toBe(Math.hypot(1, 1));
+    expect([...out]).toEqual([0, 0, 0]);
+    c.closed = true;
+    expect(closestOnCurve(c, 0, -1, 0, out)).toBe(c.lengths.at(-1)! + 3);
+    expect([...out]).toEqual([0, -1, 0]);
+  });
+
   it('notices a curve reversed in place after a lookup', () => {
     const c = fitCurve('line', noisyLine([0, 0, 0], [50, 0, 0], 0), 2, 0.05);
     const out = new Float32Array(3);

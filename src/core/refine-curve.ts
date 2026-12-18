@@ -1005,13 +1005,16 @@ export function joinCurves(
   return makeCurve(Float64Array.from(flat), closed, Uint8Array.from(corner));
 }
 
-/** Bounding spheres of runs of segments, for pruning the closest point search. */
+/** Spheres determine the priority on ties. Longer curves also get a box tree. */
 interface Blocks {
   fingerprint: Float64Array;
   size: number;
   centres: Float64Array;
   radii: Float64Array;
-  bounds: Float64Array;
+  samples: Uint32Array;
+  boxes: Float64Array;
+  leaves: number;
+  width: number;
 }
 const blockCache = new WeakMap<EdgeCurve, Blocks>();
 
@@ -1020,33 +1023,36 @@ const segmentCount = (curve: EdgeCurve) => {
   return curve.closed ? count : count - 1;
 };
 
-/** Point count, closure and eight evenly spaced points, to notice a curve edited in place. */
-function fingerprintOf(curve: EdgeCurve, into?: Float64Array) {
-  const p = curve.points,
-    count = p.length / 3;
-  const result = into ?? new Float64Array(26);
-  result[0] = count;
-  result[1] = curve.closed ? 1 : 0;
+/** Notice edits in place by checking the count, closure and eight samples. */
+function unchanged(curve: EdgeCurve, { fingerprint, samples }: Blocks) {
+  const p = curve.points;
+  if (fingerprint[0] !== p.length || fingerprint[1] !== Number(curve.closed)) return false;
   for (let k = 0; k < 8; k++) {
-    const i = Math.round(((count - 1) * k) / 7) * 3;
-    for (let a = 0; a < 3; a++) result[2 + k * 3 + a] = p[i + a];
+    const i = samples[k];
+    if (
+      p[i] !== fingerprint[2 + k * 3] ||
+      p[i + 1] !== fingerprint[3 + k * 3] ||
+      p[i + 2] !== fingerprint[4 + k * 3]
+    )
+      return false;
   }
-  return result;
+  return true;
 }
-
-const probe = new Float64Array(26);
 
 function blocksOf(curve: EdgeCurve) {
   const cached = blockCache.get(curve);
-  if (cached) {
-    fingerprintOf(curve, probe);
-    let same = true;
-    for (let i = 0; i < 26 && same; i++) same = probe[i] === cached.fingerprint[i];
-    if (same) return cached;
-  }
-  const fingerprint = fingerprintOf(curve);
+  if (cached && unchanged(curve, cached)) return cached;
   const p = curve.points,
     count = p.length / 3;
+  const fingerprint = new Float64Array(26);
+  const samples = new Uint32Array(8);
+  fingerprint[0] = p.length;
+  fingerprint[1] = Number(curve.closed);
+  for (let k = 0; k < 8; k++) {
+    const i = Math.round(((count - 1) * k) / 7) * 3;
+    samples[k] = i;
+    for (let a = 0; a < 3; a++) fingerprint[2 + k * 3 + a] = p[i + a];
+  }
   const segments = segmentCount(curve);
   const size = Math.max(8, Math.ceil(Math.sqrt(segments)));
   const blocks = Math.ceil(segments / size);
@@ -1066,10 +1072,69 @@ function blocksOf(curve: EdgeCurve) {
     for (let a = 0; a < 3; a++) centres[b * 3 + a] = (low[a] + high[a]) / 2;
     radii[b] = Math.hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2;
   }
-  const result = { fingerprint, size, centres, radii, bounds: new Float64Array(blocks) };
+  // A balanced tree over contiguous runs of segments. Bound its temporary
+  // space even for a guide with millions of samples.
+  const width = Math.max(8, Math.ceil(segments / 16384));
+  const leaves = 2 ** Math.ceil(Math.log2(Math.ceil(segments / width)));
+  const boxes = new Float64Array(leaves * 12);
+  for (let leaf = 0; leaf < leaves; leaf++) {
+    const at = (leaves + leaf) * 6;
+    boxes.fill(Infinity, at, at + 3);
+    boxes.fill(-Infinity, at + 3, at + 6);
+    const first = leaf * width;
+    if (first >= segments) continue;
+    const last = Math.min(segments, first + width);
+    for (let i = first; i < last; i++) {
+      const v = i * 3,
+        w = ((i + 1) % count) * 3;
+      for (let a = 0; a < 3; a++) {
+        // Include the endpoints as evaluated by the projection below.
+        const x = p[v + a],
+          y = x + (p[w + a] - x);
+        boxes[at + a] = Math.min(boxes[at + a], x, y);
+        boxes[at + 3 + a] = Math.max(boxes[at + 3 + a], x, y);
+      }
+    }
+  }
+  for (let k = leaves - 1; k > 0; k--) {
+    const at = k * 6;
+    for (let a = 0; a < 3; a++) {
+      boxes[at + a] = Math.min(boxes[2 * at + a], boxes[2 * at + 6 + a]);
+      boxes[at + 3 + a] = Math.max(boxes[2 * at + 3 + a], boxes[2 * at + 9 + a]);
+    }
+  }
+  const result = { fingerprint, size, centres, radii, samples, boxes, leaves, width };
   blockCache.set(curve, result);
   return result;
 }
+
+function nearestBlock({ centres, radii }: Blocks, x: number, y: number, z: number) {
+  let nearest = 0,
+    best = Infinity;
+  for (let k = 0; k < radii.length; k++) {
+    const bound = Math.max(
+      0,
+      Math.hypot(centres[k * 3] - x, centres[k * 3 + 1] - y, centres[k * 3 + 2] - z) - radii[k],
+    );
+    if (bound < best) {
+      nearest = k;
+      best = bound;
+    }
+  }
+  return nearest;
+}
+
+function boxDistance(boxes: Float64Array, node: number, x: number, y: number, z: number) {
+  const at = node * 6;
+  const dx = Math.max(boxes[at] - x, 0, x - boxes[at + 3]);
+  const dy = Math.max(boxes[at + 1] - y, 0, y - boxes[at + 4]);
+  const dz = Math.max(boxes[at + 2] - z, 0, z - boxes[at + 5]);
+  return dx * dx + dy * dy + dz * dz;
+}
+
+// The tree has at most 2^14 leaves. Each descent defers at most one sibling.
+const deferred = new Uint32Array(15);
+const lowerBound = new Float64Array(15);
 
 /** Writes the closest point; returns its distance along the curve. */
 export function closestOnCurve(
@@ -1086,14 +1151,33 @@ export function closestOnCurve(
     return 0;
   }
   const segments = segmentCount(curve);
-  const { size, centres, radii, bounds } = blocksOf(curve);
-  const blocks = radii.length;
+  const index = segments > 8 ? blocksOf(curve) : undefined;
+  const width = index?.width ?? 8;
+  const leaves = index?.leaves ?? 0;
   let best = Infinity,
     bestSegment = 0,
     bestF = 0;
-  const scan = (b: number) => {
-    const last = Math.min(segments, (b + 1) * size);
-    for (let i = b * size; i < last; i++) {
+  let preferred = -1;
+  let depth = 0,
+    node = 1;
+  while (true) {
+    let run = 0;
+    if (index) {
+      while (node < leaves) {
+        const left = node * 2,
+          right = left + 1;
+        const a = boxDistance(index.boxes, left, x, y, z),
+          b = boxDistance(index.boxes, right, x, y, z);
+        if (Math.max(a, b) <= best) {
+          lowerBound[depth] = Math.max(a, b);
+          deferred[depth++] = a <= b ? right : left;
+        }
+        node = a <= b ? left : right;
+      }
+      run = node - leaves;
+    }
+    const last = Math.min(segments, (run + 1) * width);
+    for (let i = run * width; i < last; i++) {
       const j = (i + 1) % count;
       const [ax, ay, az] = [p[i * 3], p[i * 3 + 1], p[i * 3 + 2]];
       const [dx, dy, dz] = [p[j * 3] - ax, p[j * 3 + 1] - ay, p[j * 3 + 2] - az];
@@ -1101,28 +1185,24 @@ export function closestOnCurve(
       const f =
         dd > 0 ? Math.min(1, Math.max(0, ((x - ax) * dx + (y - ay) * dy + (z - az) * dz) / dd)) : 0;
       const distance = (ax + dx * f - x) ** 2 + (ay + dy * f - y) ** 2 + (az + dz * f - z) ** 2;
-      if (distance < best) {
-        best = distance;
-        bestSegment = i;
-        bestF = f;
+      if (!(distance < best)) {
+        if (distance !== best || !index) continue;
+        // Preserve tie order at crossings: the nearest sphere first, then
+        // increasing segment index. Only compute sphere distances if needed.
+        const a = Math.floor(i / index.size),
+          b = Math.floor(bestSegment / index.size);
+        if (a !== b && preferred < 0) preferred = nearestBlock(index, x, y, z);
+        if (a !== b && b === preferred) continue;
+        if ((a === b || a !== preferred) && i >= bestSegment) continue;
       }
+      best = distance;
+      bestSegment = i;
+      bestF = f;
     }
-  };
-  const bound = (b: number) =>
-    Math.max(
-      0,
-      Math.hypot(centres[b * 3] - x, centres[b * 3 + 1] - y, centres[b * 3 + 2] - z) - radii[b],
-    );
-  let nearest = 0;
-  if (blocks > 1) {
-    bounds[0] = bound(0);
-    for (let b = 1; b < blocks; b++) {
-      bounds[b] = bound(b);
-      if (bounds[b] < bounds[nearest]) nearest = b;
-    }
+    while (depth > 0 && lowerBound[depth - 1] > best) depth--;
+    if (depth === 0) break;
+    node = deferred[--depth];
   }
-  scan(nearest);
-  for (let b = 0; b < blocks; b++) if (b !== nearest && bounds[b] ** 2 < best) scan(b);
   const j = (bestSegment + 1) % count;
   for (let a = 0; a < 3; a++)
     out[a] = p[bestSegment * 3 + a] + (p[j * 3 + a] - p[bestSegment * 3 + a]) * bestF;
