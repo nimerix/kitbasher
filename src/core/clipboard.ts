@@ -58,7 +58,11 @@ export function captureComponents(
   const selected = new Set(ids);
   const parts = scene.parts.filter((part) => selected.has(part.id) && (!cut || !part.locked));
   const captured = new Set(parts.map((part) => part.id));
-  const groups = new Set(parts.flatMap((part) => (part.groupId ? [part.groupId] : [])));
+  const groups = new Set<string>(),
+    partial = new Set<string>();
+  for (const part of scene.parts) {
+    if (part.groupId) (captured.has(part.id) ? groups : partial).add(part.groupId);
+  }
   return {
     // Geometry is immutable in the editor; share the buffers, as scene history does.
     parts: parts.map(snapshotPart),
@@ -72,9 +76,28 @@ export function captureComponents(
       .filter((group) => groups.has(group.id))
       .map((group) => ({
         ...group,
-        whole: scene.parts.every((part) => part.groupId !== group.id || captured.has(part.id)),
+        whole: !partial.has(group.id),
       })),
     nextOffset: cut ? 0 : 1,
+  };
+}
+
+// Names only accumulate within a paste. Start each suffix search at the
+// previous free number, still checking for names taken by other copies.
+function copyNames(existing: { name: string }[], restore: boolean) {
+  const taken = new Set(existing.map((item) => item.name));
+  const next = new Map<string, number>();
+  return (name: string) => {
+    const base = restore && !taken.has(name) ? name : `${name} copy`;
+    let candidate = base;
+    if (taken.has(base)) {
+      let index = next.get(base) ?? 2;
+      do candidate = `${base} ${index++}`;
+      while (taken.has(candidate));
+      next.set(base, index);
+    }
+    taken.add(candidate);
+    return candidate;
   };
 }
 
@@ -84,20 +107,16 @@ function pastedGroups(
   existing: Pick<SceneDocument, 'parts' | 'groups'>,
 ) {
   const live = liveGroups(existing);
-  const names = new Set(live.map((group) => group.name));
+  const known = new Set(live.map((g) => g.id));
+  const nameFor = copyNames(live, clipboard.nextOffset === 0);
   const target = new Map<string, string>();
   const created: PartGroup[] = [];
   for (const group of clipboard.groups ?? []) {
-    if (!group.whole && live.some((known) => known.id === group.id)) {
+    if (!group.whole && known.has(group.id)) {
       target.set(group.id, group.id);
       continue;
     }
-    const base =
-      clipboard.nextOffset === 0 && !names.has(group.name) ? group.name : `${group.name} copy`;
-    let name = base;
-    for (let index = 2; names.has(name); index++) name = `${base} ${index}`;
-    names.add(name);
-    const copy = { id: uid(), name };
+    const copy = { id: uid(), name: nameFor(group.name) };
     created.push(copy);
     target.set(group.id, copy.id);
   }
@@ -110,14 +129,10 @@ export function instantiateComponents(
   existing: Pick<SceneDocument, 'parts' | 'groups'>,
 ) {
   const ids = new Map(clipboard.parts.map((part) => [part.id, uid()]));
-  const names = new Set(existing.parts.map((part) => part.name));
+  const nameFor = copyNames(existing.parts, clipboard.nextOffset === 0);
   const groups = pastedGroups(clipboard, existing);
   const parts = clipboard.parts.map((part): Part => {
-    const base =
-      clipboard.nextOffset === 0 && !names.has(part.name) ? part.name : `${part.name} copy`;
-    let name = base;
-    for (let index = 2; names.has(name); index++) name = `${base} ${index}`;
-    names.add(name);
+    const name = nameFor(part.name);
     const { groupId, ...copy } = snapshotPart(part);
     const group = groupId ? groups.target.get(groupId) : undefined;
     return {

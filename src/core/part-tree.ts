@@ -17,8 +17,10 @@ type GroupedScene = Pick<SceneDocument, 'parts' | 'groups'>;
 
 /** The scene's groups that have parts. A part's `groupId` that names no group is ignored. */
 export function liveGroups(scene: GroupedScene): PartGroup[] {
-  const used = new Set(scene.parts.flatMap((part) => (part.groupId ? [part.groupId] : [])));
-  return (scene.groups ?? []).filter((group) => used.has(group.id));
+  if (!scene.groups?.length) return [];
+  const used = new Set<string>();
+  for (const part of scene.parts) if (part.groupId) used.add(part.groupId);
+  return scene.groups.filter((group) => used.has(group.id));
 }
 
 /** The group a part belongs to. */
@@ -28,13 +30,13 @@ export function groupOf(scene: GroupedScene, part: Part | undefined) {
 
 /** These parts and every other part of their groups, the given ones first. */
 export function withGroups(scene: GroupedScene, ids: string[]) {
+  if (!scene.groups?.length) return [...ids];
   const chosen = new Set(ids);
-  const groups = new Set(
-    scene.parts.flatMap((part) => {
-      const group = chosen.has(part.id) ? groupOf(scene, part) : undefined;
-      return group ? [group.id] : [];
-    }),
-  );
+  const groups = new Set<string>();
+  const known = new Set(scene.groups.map((group) => group.id));
+  for (const part of scene.parts) {
+    if (part.groupId && chosen.has(part.id) && known.has(part.groupId)) groups.add(part.groupId);
+  }
   const others = scene.parts.filter(
     (part) => !chosen.has(part.id) && part.groupId && groups.has(part.groupId),
   );
@@ -74,8 +76,10 @@ export function canGroup(scene: GroupedScene, ids: string[]) {
 
 /** Whether any of these parts is in a group. */
 export function canUngroup(scene: GroupedScene, ids: string[]) {
+  if (!scene.groups?.length) return false;
   const chosen = new Set(ids);
-  return scene.parts.some((part) => chosen.has(part.id) && !!groupOf(scene, part));
+  const known = new Set(scene.groups.map((group) => group.id));
+  return scene.parts.some((part) => part.groupId && chosen.has(part.id) && known.has(part.groupId));
 }
 
 /** Puts these parts in a new group, taking them out of any group they were in. */

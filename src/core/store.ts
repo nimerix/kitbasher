@@ -2175,16 +2175,31 @@ function newGeometry(base: SceneDocument, scene: SceneDocument) {
   return scene.parts.some((part) => !known.has(part.geometry));
 }
 
+function removeParts(scene: SceneDocument, ids: ReadonlySet<string>) {
+  return {
+    ...scene,
+    parts: scene.parts.filter((part) => !ids.has(part.id)),
+    joints: scene.joints.filter((joint) => !ids.has(joint.parentId) && !ids.has(joint.childId)),
+    constraints: scene.constraints?.filter((c) => !ids.has(c.sourceId) && !ids.has(c.targetId)),
+  };
+}
+
+function survivingIds(parts: Part[], ids: string[]) {
+  if (ids.length <= 1) return ids.filter((id) => parts.some((p) => p.id === id));
+  const known = new Set(parts.map((p) => p.id));
+  return ids.filter((id) => known.has(id));
+}
+
 /** Picks on a removed part can never be completed, so restart the active tool. */
-const withoutRemovedParts = (state: EditorState, ids: string[]) => {
+const withoutRemovedParts = (state: EditorState, ids: ReadonlySet<string>) => {
   const op = state.operation;
   const stale = [
     op.sourceId,
     op.targetId,
     ...op.surfacePairs.flatMap((pair) => [pair.source?.partId, pair.target?.partId]),
-  ].some((id) => id && ids.includes(id));
+  ].some((id) => id && ids.has(id));
   return {
-    measurement: state.measurement.filter((point) => !ids.includes(point.partId)),
+    measurement: state.measurement.filter((point) => !ids.has(point.partId)),
     ...(stale ? { operation: blankOperation(op.mode), painting: false, paintHistory: [] } : {}),
   };
 };
@@ -2194,11 +2209,14 @@ const alsoIsolated = (state: EditorState, parts: Part[]) =>
   state.isolated ? { isolated: [...state.isolated, ...parts.map((part) => part.id)] } : {};
 
 /** The same for parts that undo or redo brings back. */
-const restoredIsolated = (state: EditorState, scene: SceneDocument) =>
-  alsoIsolated(
+function restoredIsolated(state: EditorState, scene: SceneDocument) {
+  if (!state.isolated) return {};
+  const current = new Set(state.scene.parts.map((p) => p.id));
+  return alsoIsolated(
     state,
-    scene.parts.filter((part) => !state.scene.parts.some((p) => p.id === part.id)),
+    scene.parts.filter((part) => !current.has(part.id)),
   );
+}
 
 let sculptRevision = 0;
 const nextSculptRevision = () => ++sculptRevision;
@@ -2222,7 +2240,7 @@ function restoreHistoryScene(
     past: undo ? state.past.slice(0, -1) : [...state.past, archiveScene(state.scene)],
     future: undo ? [archiveScene(state.scene), ...state.future] : state.future.slice(1),
     revision: state.revision + 1,
-    selected: state.selected.filter((id) => scene.parts.some((part) => part.id === id)),
+    selected: survivingIds(scene.parts, state.selected),
     ...restoredIsolated(state, scene),
     snapDraft: null,
     snapStroke: null,
@@ -2461,19 +2479,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       clipboard,
       ...(cut
         ? {
-            ...changed(
-              { ...state, clipboard },
-              {
-                ...state.scene,
-                parts: state.scene.parts.filter((part) => !ids.has(part.id)),
-                joints: state.scene.joints.filter(
-                  (joint) => !ids.has(joint.parentId) && !ids.has(joint.childId),
-                ),
-                constraints: state.scene.constraints?.filter(
-                  (c) => !ids.has(c.sourceId) && !ids.has(c.targetId),
-                ),
-              },
-            ),
+            ...changed({ ...state, clipboard }, removeParts(state.scene, ids)),
             selected: state.selected.filter((id) => !ids.has(id)),
             operation: blankOperation(),
             paintHistory: [],
@@ -5849,21 +5855,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     })),
   deleteSelected: () =>
     set((state) => {
-      const ids = state.selected.filter(
-        (id) => !state.scene.parts.find((p) => p.id === id)?.locked,
-      );
-      if (!ids.length) return {};
+      const ids = new Set(state.selected);
+      for (const part of state.scene.parts) if (part.locked) ids.delete(part.id);
+      if (!ids.size) return {};
       return {
-        ...changed(state, {
-          ...state.scene,
-          parts: state.scene.parts.filter((p) => !ids.includes(p.id)),
-          joints: state.scene.joints.filter(
-            (j) => !ids.includes(j.parentId) && !ids.includes(j.childId),
-          ),
-          constraints: state.scene.constraints?.filter(
-            (c) => !ids.includes(c.sourceId) && !ids.includes(c.targetId),
-          ),
-        }),
+        ...changed(state, removeParts(state.scene, ids)),
         ...withoutRemovedParts(state, ids),
         selected: [],
       };
@@ -5950,28 +5946,24 @@ export const useEditor = create<EditorState>((set, get) => ({
             ]
           : state.scene.parts.map((p) => (p.id === id ? processed : p)),
       }),
-      ...withoutRemovedParts(state, [id]),
+      ...withoutRemovedParts(state, new Set([id])),
       selected: [processed.id],
       ...alsoIsolated(state, [processed]),
     });
     return true;
   },
   replaceWithMerged: (part, ids) =>
-    set((state) => ({
-      ...changed(state, {
-        ...state.scene,
-        parts: [...state.scene.parts.filter((p) => !ids.includes(p.id)), part],
-        joints: state.scene.joints.filter(
-          (j) => !ids.includes(j.parentId) && !ids.includes(j.childId),
-        ),
-        constraints: state.scene.constraints?.filter(
-          (c) => !ids.includes(c.sourceId) && !ids.includes(c.targetId),
-        ),
-      }),
-      ...withoutRemovedParts(state, ids),
-      selected: [part.id],
-      ...alsoIsolated(state, [part]),
-    })),
+    set((state) => {
+      const removed = new Set(ids);
+      const scene = removeParts(state.scene, removed);
+      scene.parts.push(part);
+      return {
+        ...changed(state, scene),
+        ...withoutRemovedParts(state, removed),
+        selected: [part.id],
+        ...alsoIsolated(state, [part]),
+      };
+    }),
   setScene: (scene, recovered = false, driveFile = null) =>
     set((state) => ({
       scene,
@@ -6025,7 +6017,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         revision: state.revision + 1,
         ...(removed.length
           ? {
-              ...withoutRemovedParts(state, removed),
+              ...withoutRemovedParts(state, new Set(removed)),
               warpBrush: keptWarpBrush({ ...state, scene }, state.warpBrush),
             }
           : {}),
@@ -6296,7 +6288,7 @@ function releaseGeometries(
 // Parts can leave the scene by many routes, such as delete, undo, or another editor.
 useEditor.subscribe((state, previous) => {
   if (!state.isolated || state.scene.parts === previous.scene.parts) return;
-  const isolated = state.isolated.filter((id) => state.scene.parts.some((part) => part.id === id));
+  const isolated = survivingIds(state.scene.parts, state.isolated);
   if (isolated.length !== state.isolated.length)
     useEditor.setState({ isolated: isolated.length ? isolated : null });
 });
