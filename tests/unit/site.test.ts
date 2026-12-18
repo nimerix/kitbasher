@@ -1,11 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { site } from '../../src/site/identity';
-import { assetPath, redirectTarget } from '../../src/site/routes';
+import { assetHeaders, assetPath, redirectTarget } from '../../src/site/routes';
 import { serveSite } from '../../worker/site';
 
 const url = (path: string) => new URL(path, site.origin);
 
 describe('public site routing', () => {
+  it('caches only the content-addressed files emitted by the build', () => {
+    const headers = assetHeaders([
+      'assets/app-ABC12_3-.js',
+      'assets/mesh.worker-01234567.js',
+      'assets/inter-latin-12345678.woff2',
+      'assets/app.css',
+      'assets/guide.html',
+      'workbench/index.html',
+      'docs/images/robot-01234567.png',
+    ]);
+    expect(headers.split('\n').filter((line) => line.startsWith('/'))).toEqual([
+      '/assets/app-ABC12_3-.js',
+      '/assets/inter-latin-12345678.woff2',
+      '/assets/mesh.worker-01234567.js',
+    ]);
+    expect(headers.match(/public, max-age=31536000, immutable/g)).toHaveLength(3);
+  });
+
   it('normalizes links in one hop without losing guide, section or session information', () => {
     const origin = new URL(site.origin);
     const old = new URL(`http://www.${origin.hostname}/docs/index.html?guide=joints#head-swap`);

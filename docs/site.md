@@ -26,6 +26,12 @@ each guide to a different file. A cache rule that ignores the `guide` parameter
 on the public URL can mix up articles. Keep the [routing configuration](../wrangler.jsonc)
 with the deployment, including the existing Drive service.
 
+The build writes [Cloudflare header rules](https://developers.cloudflare.com/workers/static-assets/headers/)
+to `dist/_headers` for the exact content-hashed filenames in the bundle. Browsers
+can reuse these files for a year. Keep the explicit list so HTML, missing files and
+unversioned downloads still revalidate. The live host uses a private cache for the
+same versioned assets and keeps shared meshes out of the browser cache.
+
 ## Check the build
 
 Run these commands from the repository root. The Worker check uses local assets.

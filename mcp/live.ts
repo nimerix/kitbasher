@@ -19,6 +19,7 @@ import {
   validateLayout,
 } from '../src/core/scene-file';
 import { gzipMeshLimit, sharedScene } from '../src/core/sync';
+import { versionedAsset } from '../src/site/routes';
 import type { GeometryLayout } from '../src/core/types';
 import { EditConflict, agent, sharedDocument } from './document';
 import type { SharedDocument } from './document';
@@ -616,7 +617,7 @@ export class LiveView {
       return;
     }
     const extension = extname(file).toLowerCase();
-    const versioned = /^assets\/[^/]+-[\w-]{8}\.\w+$/.test(path);
+    const versioned = versionedAsset(path);
     const compressible = versioned && ['.js', '.css', '.wasm'].includes(extension);
     const gzip = compressible && acceptsGzip(request);
     response.writeHead(200, {

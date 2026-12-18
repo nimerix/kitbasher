@@ -1,9 +1,9 @@
 import { existsSync, readFileSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { createServer, type Plugin, type ResolvedConfig } from 'vite';
 import { guideId } from '../src/site/identity.ts';
-import { assetPath, redirectTarget } from '../src/site/routes.ts';
+import { assetHeaders, assetPath, redirectTarget } from '../src/site/routes.ts';
 
 type Renderer = typeof import('../src/site/render');
 
@@ -15,7 +15,7 @@ export function sitePlugin(): Plugin {
     configResolved(resolved) {
       config = resolved;
     },
-    async writeBundle() {
+    async writeBundle(_, bundle) {
       const server = await createServer({
         configFile: false,
         root: config.root,
@@ -26,7 +26,9 @@ export function sitePlugin(): Plugin {
       });
       try {
         const render = (await server.ssrLoadModule('/src/site/render.tsx')) as Renderer;
-        await render.writeSite(resolve(config.root, config.build.outDir));
+        const output = resolve(config.root, config.build.outDir);
+        await render.writeSite(output);
+        await writeFile(resolve(output, '_headers'), assetHeaders(Object.keys(bundle)));
       } finally {
         await server.close();
       }
