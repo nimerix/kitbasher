@@ -1,6 +1,6 @@
 import type { BufferGeometry } from 'three';
 import { Brush, HalfEdgeMap } from 'three-bvh-csg';
-import { weldedPositionIndex } from './mesh-topology';
+import { edgeBuckets, weldedPositionIndex } from './mesh-topology';
 
 /** The installed CSG declarations omit these public runtime fields. */
 export class NumericHalfEdgeMap extends HalfEdgeMap {
@@ -19,34 +19,32 @@ export class NumericHalfEdgeMap extends HalfEdgeMap {
     )
       return super.updateFrom(geometry);
     const { indices, vertices } = weldedPositionIndex(geometry, 'csg');
-    if (!Number.isSafeInteger(vertices * vertices)) return super.updateFrom(geometry);
+    const buckets = edgeBuckets(indices, vertices, 'corners');
+    if (!buckets) return super.updateFrom(geometry);
     const data =
       this.data && this.data.length >= indices.length ? this.data : new Int32Array(indices.length);
     data.fill(-1);
-    const edges = new Map<number, number>();
-    const unmatched = new Set<number>();
+    // In each bucket, opposite directed edges match the most recently
+    // encountered reverse. Checking both endpoints ignores previous buckets
+    // and preserves the library's behavior on repeated and degenerate edges.
+    const pending = new Uint32Array(vertices);
+    const next = (i: number) => (i % 3 === 2 ? i - 2 : i + 1);
     let matched = 0;
-    for (let i = 0; i < indices.length; i += 3) {
-      for (let e = 0; e < 3; e++) {
-        const a = indices[i + e],
-          b = indices[i + ((e + 1) % 3)];
-        const reverse = b * vertices + a;
-        const other = edges.get(reverse);
-        if (other !== undefined) {
-          data[i + e] = other;
-          data[other] = i + e;
-          edges.delete(reverse);
-          unmatched.delete(other);
-          matched += 2;
-        } else {
-          edges.set(a * vertices + b, i + e);
-          unmatched.add(i + e);
-        }
-      }
+    for (const i of buckets.entries) {
+      const a = indices[i],
+        b = indices[next(i)],
+        high = Math.max(a, b);
+      const other = pending[high] - 1;
+      if (other >= 0 && indices[other] === b && indices[next(other)] === a) {
+        data[i] = other;
+        data[other] = i;
+        pending[high] = 0;
+        matched += 2;
+      } else pending[high] = i + 1;
     }
     this.data = data;
     this.matchedEdges = matched;
-    this.unmatchedEdges = unmatched.size;
+    this.unmatchedEdges = indices.length - matched;
   }
 }
 

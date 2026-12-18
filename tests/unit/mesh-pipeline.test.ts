@@ -163,7 +163,33 @@ describe('lossless mesh preparation', () => {
     expect(hasClosedEdges(tetra.subarray(3), 4)).toBe(false);
     expect(hasClosedEdges(new Uint32Array([...tetra, 0, 1, 2]), 4)).toBe(false);
     expect(hasClosedEdges(new Uint32Array([0, 0, 1]), 2)).toBe(false);
+    expect(hasClosedEdges([...tetra, ...tetra], 4)).toBe(false);
+    expect(hasClosedEdges([...tetra, 3, 3, 2], 4, true)).toBe(true);
+    expect(hasClosedEdges([...tetra, 3, 3, 2], 4)).toBe(false);
+    expect(
+      hasClosedEdges(
+        tetra.map((v) => v * 1_000_000),
+        3_000_001,
+      ),
+    ).toBe(true);
+    expect(hasClosedEdges(tetra, 3)).toBe(false);
+    expect(hasClosedEdges([2, 1, 2, 3], 4)).toBe(false);
     expect(() => hasClosedEdges(tetra, 100_000_000)).toThrow('too large');
+  });
+
+  it('welds signed zeros but preserves tiny exact differences and first-use order', () => {
+    const geometry = new BufferGeometry().setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float64Array([-0, 0, 0, 1e-30, 0, 0, 0, -0, 0, 1e15, 0, 0, 1e15 + 1, 0, 0, 1e15, 0, 0]),
+        3,
+      ),
+    );
+    expect(Array.from(weldedPositionIndex(geometry, 'exact').indices)).toEqual([0, 1, 0, 2, 3, 2]);
+    geometry.setIndex([4, 5, 3, 0, 2, 1]);
+    expect(Array.from(weldedPositionIndex(geometry, 'exact').indices)).toEqual([0, 1, 1, 2, 2, 3]);
+    geometry.setIndex([4, 5, 6]);
+    expect(() => weldedPositionIndex(geometry)).toThrow('invalid triangle indices');
   });
 
   it('matches legacy welding exactly at tolerance boundaries and large coordinates', () => {

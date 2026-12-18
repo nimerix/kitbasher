@@ -1,10 +1,12 @@
 import { it } from 'vitest';
-import { BoxGeometry } from 'three';
+import { BoxGeometry, SphereGeometry } from 'three';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { binaryGeometry, combineParts } from '../../src/core/geometry';
-import { assertClosed } from '../../src/core/merge';
+import { bakedPartGeometry, binaryGeometry, combineParts } from '../../src/core/geometry';
+import { BooleanProcessor } from '../../src/core/boolean';
+import { NumericHalfEdgeMap } from '../../src/core/boolean-topology';
+import { assertClosed, mergedPart } from '../../src/core/merge';
 import { MeshProcessor } from '../../src/core/mesh-processing';
 import type { Part } from '../../src/core/types';
 
@@ -88,4 +90,54 @@ it.skipIf(!process.env.KITBASHER_MESH_BENCH)(
     console.log(`Mesh benchmark saved to ${path}`);
   },
   60_000,
+);
+
+it.skipIf(!process.env.KITBASHER_MESH_BENCH)(
+  'profiles half-edge matching and complete Boolean operations',
+  () => {
+    const samples: Record<string, number>[] = [];
+    for (let trial = 0; trial < 6; trial++) {
+      const geometry = new SphereGeometry(10, 256, 200);
+      const halfEdges = new NumericHalfEdgeMap();
+      const start = performance.now();
+      halfEdges.updateFrom(geometry);
+      const matchMs = performance.now() - start;
+      const parts: Part[] = [
+        [0, 0, 0],
+        [7.1, 4.3, 2.1],
+      ].map((position, i) => ({
+        id: String(i),
+        name: 'Solid',
+        source: 'benchmark',
+        geometry: i ? geometry.clone() : geometry,
+        position: position as Part['position'],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        color: '#555555',
+        visible: true,
+        locked: false,
+      }));
+      const processor = new BooleanProcessor();
+      const run = () => {
+        const started = performance.now();
+        for (const part of parts) assertClosed(part);
+        const result = processor.evaluate(
+          parts.map((p) => ({ key: p.id, create: () => bakedPartGeometry(p, true) })),
+          'union',
+        );
+        const combined = mergedPart(result, 'Fused', 'benchmark');
+        combined.geometry.computeBoundingSphere();
+        const elapsed = performance.now() - started;
+        combined.geometry.dispose();
+        return elapsed;
+      };
+      const unionMs = run(),
+        repeatUnionMs = run();
+      if (trial) samples.push({ matchMs, unionMs, repeatUnionMs });
+      processor.dispose();
+      for (const part of parts) part.geometry.dispose();
+    }
+    console.log(JSON.stringify({ boolean: samples }));
+  },
+  180_000,
 );

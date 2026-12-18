@@ -17,10 +17,20 @@ describe('numeric Boolean topology', () => {
         3,
       ),
     );
+    // Repeated vertices and self edges in deliberately non-manifold fans.
+    const fans = unusual.clone();
+    let seed = 31;
+    fans.setIndex(
+      Array.from({ length: 3000 }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed % fans.attributes.position.count;
+      }),
+    );
     for (const g of [
       new BoxGeometry(10, 8, 6, 12, 8, 6),
       new SphereGeometry(10, 40, 24),
       unusual,
+      fans,
     ]) {
       for (const geometry of [g, g.index ? g.toNonIndexed() : g]) {
         const original = new HalfEdgeMap() as NumericHalfEdgeMap;
