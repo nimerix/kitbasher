@@ -10,7 +10,7 @@ import { projectSnap } from '../../src/core/snapping';
 import { snapMoveNotice, snapSources, type SnapDrag } from '../../src/core/snap-move';
 import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
-import { xrAdjust } from '../../src/xr/editor-tools';
+import { xrAdjust, xrFinishAdjustment, type XRAdjustmentGesture } from '../../src/xr/editor-tools';
 import type { Part, SnapGuide, Vec3 } from '../../src/core/types';
 
 const initial = useEditor.getState();
@@ -211,6 +211,39 @@ describe('snapping a moving part', () => {
     expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
   });
 
+  it.each(['x', 'y'] as const)('does not turn a second time on release of the %s stick', (axis) => {
+    state().setView({ clip: { enabled: true, overlap: 0.1 } });
+    state().transform('child', { position: [3, 0, 0] });
+    const seated = scene();
+    const history = state().past.length;
+    const gesture: XRAdjustmentGesture = { baseline: seated.parts, patches: null };
+    expect(xrAdjust(axis, 0.001, 'translate', false, true, 'y', gesture)).toBe(true);
+    expect(xrAdjust(axis, 0.001, 'translate', false, false, 'y', gesture)).toBe(true);
+    const before = child();
+    expect(quat(before.quaternion).angleTo(new Quaternion())).toBeCloseTo(0.02, 7);
+    xrFinishAdjustment(gesture);
+    expect(child().quaternion).toEqual(before.quaternion);
+    expect(child().position).toEqual(before.position);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+    expect(state().past).toHaveLength(history + 1);
+    state().undo();
+    expect(child().quaternion).toEqual(seated.parts[0].quaternion);
+  });
+
+  it('keeps the last stick slide on its rail when No clip settles', () => {
+    setup(rail);
+    state().setView({ clip: { enabled: true, overlap: 0.1 } });
+    state().transform('child', { position: [3, 0, 0] });
+    const gesture: XRAdjustmentGesture = { baseline: scene().parts, patches: null };
+    expect(xrAdjust('y', 0.025, 'translate', false, true, 'y', gesture)).toBe(true);
+    expect(child().position[1]).toBeCloseTo(0.25);
+    const seated = joint();
+    xrFinishAdjustment(gesture);
+    expect(joint()).toEqual(seated);
+    expect(child().position[1]).toBeCloseTo(0.25);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+  });
+
   it('can approach a different target while leaving a released one', () => {
     state().patchParts(['parent'], {
       snaps: [socket, { ...socket, id: 'nearby', point: [-1, 0.45, 0] }],
@@ -253,7 +286,7 @@ describe('snapping a moving part', () => {
     expect(state().past).toHaveLength(1);
   });
 
-  it('explains a held group once per move, without checkpointing a motionless drag', () => {
+  function selectHeldGroup() {
     state().patchParts(['parent'], { locked: false });
     move([2.8, 0, 0]);
     const forearm = { ...child(), id: 'forearm', position: [1, 0, 0] as Vec3 };
@@ -268,6 +301,29 @@ describe('snapping a moving part', () => {
     state().setTool('translate');
     useEditor.setState({ selected: ['child', forearm.id], toast: null });
     expect(transformSelection(state(), 'translate').blocked).toBeNull();
+    return forearm;
+  }
+
+  it('explains a held group once per stick gesture, even if the message expires', () => {
+    selectHeldGroup();
+    const before = state();
+    const start = (): XRAdjustmentGesture => ({ baseline: scene().parts, patches: null });
+    const adjust = (gesture: XRAdjustmentGesture) =>
+      xrAdjust('x', 0.05, 'translate', false, true, 'y', gesture);
+    const gesture = start();
+    expect(adjust(gesture)).toBe(false);
+    expect(state().toast?.message).toMatch(/Arm.*Body.*release/i);
+    useEditor.setState({ toast: null });
+    expect(adjust(gesture)).toBe(false);
+    expect(state().toast).toBeNull();
+    expect(adjust(start())).toBe(false);
+    expect(state().toast?.message).toMatch(/Arm.*Body.*release/i);
+    expect(scene()).toBe(before.scene);
+    expect(state().past).toBe(before.past);
+  });
+
+  it('explains a held group once per move, without checkpointing a motionless drag', () => {
+    const forearm = selectHeldGroup();
     const before = state();
     const group = (x: number) => [
       ...patch([3 + x, 0, 0]),
