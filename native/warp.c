@@ -224,3 +224,25 @@ u32 skin(u32 count, const u32 *vertices, const u32 *nodes,
     }
     return 1;
 }
+
+// Once folds have been tested, the interior slots can store rounded
+// mesh-local coordinates until the next evaluation.
+void localize(u32 count, const u32 *vertices, Point *world, const double *m, double *box) {
+    double minx = __builtin_inf(), miny = __builtin_inf(), minz = __builtin_inf();
+    double maxx = -__builtin_inf(), maxy = -__builtin_inf(), maxz = -__builtin_inf();
+    for (u32 i = 0; i < count; i++) {
+        Point p = world[vertices[i]];
+        double x = (float)(m[0]*p.x + m[4]*p.y + m[8]*p.z + m[12]);
+        double y = (float)(m[1]*p.x + m[5]*p.y + m[9]*p.z + m[13]);
+        double z = (float)(m[2]*p.x + m[6]*p.y + m[10]*p.z + m[14]);
+        world[vertices[i]] = (Point){x, y, z};
+        minx = x < minx ? x : minx;
+        miny = y < miny ? y : miny;
+        minz = z < minz ? z : minz;
+        maxx = x > maxx ? x : maxx;
+        maxy = y > maxy ? y : maxy;
+        maxz = z > maxz ? z : maxz;
+    }
+    box[0]=minx; box[1]=miny; box[2]=minz;
+    box[3]=maxx; box[4]=maxy; box[5]=maxz;
+}

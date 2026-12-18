@@ -319,7 +319,7 @@ export function evaluateWarp(
   detail?: WarpDetail,
 ): Uint32Array | null {
   const { region } = model;
-  const { weldOf, interior, interiorVertices } = region;
+  const { interior, interiorVertices } = region;
   const scratch = scratchFor(model);
   const { rotation, skin: maps, shift, world, moved } = scratch;
   writeNodeMaps(model, state, rotation, maps);
@@ -362,6 +362,15 @@ export function evaluateWarp(
   // just once on scans where many corners share the same position.
   const folded = folds ? foldedTriangles(model) : null;
   const localize = interiorVertices.length > interior.length * 2;
+  if (localize && scratch.compiled) scratch.compiled.writeLocal(out.positions, out.moved);
+  else writePositions(model, scratch, out, localize);
+  if (out.normals && model.normals) writeNormals(model, out.positions, out.normals, scratch);
+  return folded;
+}
+
+function writePositions(model: WarpModel, scratch: Scratch, out: WarpOutput, localize: boolean) {
+  const { weldOf, interior, interiorVertices } = model.region;
+  const { moved, world } = scratch;
   const vertices = localize ? interior : interiorVertices;
   const inv = model.inverse;
   const { positions, moved: box } = out;
@@ -409,8 +418,6 @@ export function evaluateWarp(
       positions[g * 3 + 2] = world[v * 3 + 2];
     }
   }
-  if (out.normals && model.normals) writeNormals(model, positions, out.normals, scratch);
-  return folded;
 }
 
 function foldedTriangles(model: WarpModel): Uint32Array {

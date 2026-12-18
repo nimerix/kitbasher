@@ -11,7 +11,7 @@ for (const [name, exports] of Object.entries({
   proximity: ['sweep'],
   refine: ['ring', 'gather', 'sharpen'],
   spatial: ['build'],
-  warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin'],
+  warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
 })) {
   const dir = mkdtempSync(join(tmpdir(), `kitbasher-${name}-`));
   const object = join(dir, 'kernel.o');

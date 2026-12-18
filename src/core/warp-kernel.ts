@@ -228,10 +228,11 @@ function skinKernel(model: WarpModel) {
     binding.weight.length !== binding.node.length ||
     restWorld.length !== 3 * region.weldedCount ||
     binding.base.length !== restWorld.length ||
+    model.inverse.length !== 16 ||
     binding.half.length !== 3 * n
   )
     return null;
-  const bytes = restWorld.byteLength + 8 * (3 * v + 18 * n) + 4 * 9 * v;
+  const bytes = restWorld.byteLength + 8 * (3 * v + 18 * n + 22) + 4 * 9 * v;
   const kernel = createKernel(bytes);
   if (!kernel) return null;
   const { buffer } = kernel;
@@ -246,7 +247,9 @@ function skinKernel(model: WarpModel) {
     shift = doubles(3 * n),
     nodePos = doubles(3 * n),
     half = doubles(3 * n),
-    base = doubles(3 * v);
+    base = doubles(3 * v),
+    inverse = doubles(16),
+    bounds = doubles(6);
   world.set(restWorld);
   half.set(binding.half);
   const vertices = new Uint32Array(buffer, at, v);
@@ -268,12 +271,28 @@ function skinKernel(model: WarpModel) {
     }
     for (let k = 0; k < 3; k++) base[3 * i + k] = binding.base[3 * g + k];
   }
+  const localize = kernel.exports.localize as (...args: number[]) => void;
   const run = kernel.exports.skin as (...args: number[]) => number;
   return {
     world,
     map,
     shift,
     moved,
+    writeLocal(positions: Float32Array, box: Float64Array) {
+      inverse.set(model.inverse);
+      localize(v, vertices.byteOffset, world.byteOffset, inverse.byteOffset, bounds.byteOffset);
+      box.set(bounds);
+      // The compiled skin succeeds only if every interior weld was written.
+      // Its corners need no individual validity check.
+      const { interiorVertices, weldOf } = region;
+      for (let i = 0; i < interiorVertices.length; i++) {
+        const g = interiorVertices[i],
+          w = weldOf[g];
+        positions[g * 3] = world[w * 3];
+        positions[g * 3 + 1] = world[w * 3 + 1];
+        positions[g * 3 + 2] = world[w * 3 + 2];
+      }
+    },
     apply: (positions: Float64Array) => {
       if (positions.length !== nodePos.length) return false;
       nodePos.set(positions);
