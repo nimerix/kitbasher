@@ -5609,6 +5609,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       const part = state.scene.parts.find((p) => p.id === id);
       if (!part || part.locked) return {};
       const translating = !!patch.position && !patch.quaternion && !patch.scale;
+      if (translating && snapHoldsPosition(state, id)) return {};
       const target = { ...part, ...patch };
       const move = translating ? snapMove(state, target) : undefined;
       const scene = move?.scene ?? state.scene;
@@ -6050,14 +6051,23 @@ useEditor.subscribe((state, previous) => {
     useEditor.setState({ activeSnap: null });
 });
 
-export function selectedSnapKind({ scene, selected }: EditorState) {
-  if (selected.length !== 1) return null;
-  const joint = scene.joints.find(
-    (j) => j.childId === selected[0] && j.snap && isJointConnected(j),
-  );
+function snapKind(scene: SceneDocument, id: string) {
+  const joint = scene.joints.find((j) => j.childId === id && j.snap && isJointConnected(j));
   if (!joint?.snap) return null;
   const parent = scene.parts.find((p) => p.id === joint.parentId);
   return parent?.snaps?.find((g) => g.id === joint.snap?.guideId)?.kind ?? 'surface';
+}
+
+export function selectedSnapKind({ scene, selected }: EditorState) {
+  return selected.length === 1 ? snapKind(scene, selected[0]) : null;
+}
+
+/** Only absolute Position and Move steps are held. Pointer and XR gestures still pivot. */
+export function snapHoldsPosition(
+  { scene, view }: Pick<EditorState, 'scene' | 'view'>,
+  id: string,
+) {
+  return view.modelSnap && snapKind(scene, id) === 'point';
 }
 
 // Capture every editor alert, including messages emitted directly by constraint handling.
