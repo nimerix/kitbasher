@@ -2,11 +2,17 @@ import { BoxGeometry } from 'three';
 import { expect, it } from 'vitest';
 import { useEditor } from '../../src/core/store';
 import { withGroups } from '../../src/core/part-tree';
-import type { Part } from '../../src/core/types';
+import { nearbySpec } from '../../src/core/isolation';
+import { editorCommands } from '../../src/core/commands';
+import { solvePlaneConstraints } from '../../src/core/plane-constraints';
+import { snapSources } from '../../src/core/snap-move';
+import { transformSelection } from '../../src/core/transform-selection';
+import { xrToolButtons } from '../../src/xr/editor-tools';
+import type { Joint, Part, PlaneConstraint } from '../../src/core/types';
 
 const runs = Number(process.env.KITBASHER_ASSEMBLY_RUNS ?? 0);
 it.skipIf(!runs)(
-  'times duplicating, deleting and restoring large groups',
+  'times selecting, positioning, duplicating and restoring large groups',
   () => {
     const geometry = new BoxGeometry();
     const editor = useEditor.getState;
@@ -25,24 +31,76 @@ it.skipIf(!runs)(
       locked: false,
       source: 'fixture',
     }));
+    const row = parts.slice(0, 500).map((part, i): Part => ({
+      ...part,
+      position: [i, 0, 0],
+      snaps: [{ kind: 'point', id: 'point', point: [0, 0, 0] }],
+    }));
+    const joints = row.slice(1).map(({ id }, i): Joint => ({
+      id,
+      name: id,
+      childId: id,
+      parentId: row[i].id,
+      parentAnchor: [1, 0, 0],
+      childAnchor: [0, 0, 0],
+      restRotation: [0, 0, 0, 1],
+      rotationLocks: [false, false, false],
+      keepConnected: true,
+    }));
+    const constraints = joints.map((joint): PlaneConstraint => ({
+      id: joint.id,
+      name: joint.name,
+      sourceId: joint.childId,
+      targetId: joint.parentId,
+      sourcePlane: { point: [0, 0, 0], normal: [0, 1, 0] },
+      targetPlane: { point: [0, 0, 0], normal: [0, 1, 0] },
+      kind: 'mate',
+      angle: 0,
+      offset: 1,
+      opposed: false,
+      enabled: true,
+    }));
+    const chain = { name: 'Chain', parts: row, joints };
+    const planes = { ...chain, joints: [], constraints };
+    const snaps = { ...chain, joints: joints.filter((_, i) => i % 2 === 0) };
     const times: Record<string, number[]> = {};
     try {
       for (let i = 0; i <= runs; i++) {
-        const measure = (label: string, action: () => void) => {
+        const measure = <T>(label: string, action: () => T) => {
           const start = performance.now();
-          action();
+          const value = action();
           if (i) (times[label] ??= []).push(performance.now() - start);
+          return value;
         };
         editor().setScene({ name: 'Fasteners', parts, groups, joints: [] });
-        let grouped: string[] = [];
-        measure('expandGroups', () => {
-          grouped = withGroups(
+        const grouped = measure('expandGroups', () =>
+          withGroups(
             editor().scene,
             parts.filter((_, index) => index % 2 === 0).map((p) => p.id),
-          );
-        });
+          ),
+        );
         expect(grouped).toHaveLength(parts.length);
         editor().selectAll();
+        const commands = measure('commands', () => editorCommands());
+        expect(commands.hideOthers.enabled).toBe(false);
+        const buttons = measure('xrButtons', () => xrToolButtons());
+        expect(buttons.find(({ action }) => action === 'duplicate')?.enabled).toBe(true);
+        const spec = measure('nearby', () => nearbySpec(parts, editor().selected, 2));
+        expect(spec?.sources).toHaveLength(parts.length);
+        const selection = row.map((part) => part.id);
+        const state = { ...editor(), scene: chain, selected: selection, isolated: selection };
+        const blocked = measure('translate', () => transformSelection(state, 'translate').blocked);
+        expect(blocked).toBeNull();
+        const sources = measure('snapSources', () =>
+          snapSources({ scene: snaps, isolated: selection, nearbyParts: null }, '499'),
+        );
+        expect(sources.free).toHaveLength(249);
+        const placed = measure('mate', () => solvePlaneConstraints(planes, row));
+        expect(placed.at(-1)?.position).toEqual([499, 499, 0]);
+        const seated = measure('checkMates', () =>
+          solvePlaneConstraints({ ...planes, parts: placed }, placed),
+        );
+        expect(seated).toBe(placed);
         measure('duplicateAll', editor().duplicateSelected);
         expect(editor().scene.parts.at(-1)?.name).toBe('Bolt copy 2000');
         expect(editor().scene.groups).toHaveLength(2000);
