@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { packedVectors } from '../core/mesh-arrays';
 import { partMatrix } from '../core/geometry';
+import type { Part } from '../core/types';
 import { useEditor } from '../core/store';
 import { InspectionCache, inspectionInput } from '../core/inspection-cache';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from '../core/activity';
@@ -10,23 +12,78 @@ import type {
   InspectionResult,
 } from '../core/inspection-types';
 
+/** Copy each distinct mesh once. Instances use the same transferred arrays
+ * but have independent matrices and get separate world-space geometry. */
+async function copyMeshes(
+  parts: Part[],
+  report: (value: InspectionProgress) => void,
+  active: () => boolean,
+) {
+  const meshes: InspectionMesh[] = [];
+  const copies = new Map<Part['geometry'], Pick<InspectionMesh, 'positions' | 'indices'>>();
+  const transfer: ArrayBuffer[] = [];
+  let sliceStart = performance.now();
+  for (const [i, part] of parts.entries()) {
+    const geometry = part.geometry;
+    let copy = copies.get(geometry);
+    if (!copy) {
+      const position = geometry.getAttribute('position');
+      const packed = packedVectors(geometry, 'position');
+      const positions = new Float32Array(position.count * 3);
+      for (let start = 0; start < position.count; start += 65536) {
+        const end = Math.min(position.count, start + 65536);
+        if (packed) positions.set(packed.subarray(start * 3, end * 3), start * 3);
+        else
+          for (let j = start; j < end; j++) {
+            positions[j * 3] = position.getX(j);
+            positions[j * 3 + 1] = position.getY(j);
+            positions[j * 3 + 2] = position.getZ(j);
+          }
+        // Let a long copy be cancelled without a timer per part or per chunk.
+        if (performance.now() - sliceStart >= 8) {
+          report({
+            stage: 'preparing',
+            detail: `Copying part ${i + 1} of ${parts.length}: ${part.name}`,
+            fraction: (i + end / position.count) / parts.length,
+          });
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (!active()) return;
+          sliceStart = performance.now();
+        }
+      }
+      const indices = geometry.index ? new Uint32Array(geometry.index.array) : undefined;
+      copy = { positions, indices };
+      copies.set(geometry, copy);
+      transfer.push(positions.buffer);
+      if (indices) transfer.push(indices.buffer);
+    }
+    meshes.push({ id: part.id, name: part.name, ...copy, matrix: partMatrix(part).toArray() });
+  }
+  return { meshes, transfer };
+}
+
 export function useInspection() {
-  const parts = useEditor((state) => state.scene.parts);
-  const selected = useEditor((state) => state.selected);
-  const isolated = useEditor((state) => state.isolated);
+  const parts = useEditor((state) => (state.view.inspection.enabled ? state.scene.parts : null));
+  const selected = useEditor((state) =>
+    state.view.inspection.enabled && state.view.inspection.scope === 'selected'
+      ? state.selected
+      : null,
+  );
+  const isolated = useEditor((state) => (state.view.inspection.enabled ? state.isolated : null));
   const settings = useEditor((state) => state.view.inspection);
   const [retryId, setRetryId] = useState(0);
   const [cache] = useState(() => new InspectionCache());
   const cancelCurrent = useRef<(() => void) | null>(null);
-  const selectionKey = settings.scope === 'selected' ? selected.join('\0') : '';
+  const selectionKey = selected?.join('\0') ?? '';
   const request = useMemo(() => {
     // An isolated view compares what it shows, not parts that are out of sight.
-    const comparedParts = parts.filter(
-      (part) =>
-        part.visible &&
-        (!isolated || isolated.includes(part.id)) &&
-        (settings.scope === 'all' || selected.includes(part.id)),
-    );
+    const visible = isolated && new Set(isolated);
+    const chosen = selected && new Set(selected);
+    const comparedParts =
+      parts?.filter(
+        (part) =>
+          part.visible && (!visible || visible.has(part.id)) && (!chosen || chosen.has(part.id)),
+      ) ?? [];
     return {
       parts: comparedParts,
       input: inspectionInput(comparedParts, settings.distance),
@@ -35,7 +92,11 @@ export function useInspection() {
       retryId,
     };
   }, [parts, selectionKey, isolated, settings.scope, settings.distance, settings.enabled, retryId]);
-  const cached = useMemo(() => cache.get(request.input), [cache, request]);
+  const cached = useMemo(
+    () => (request.parts.length >= 2 ? cache.get(request.input) : null),
+    [cache, request],
+  );
+  const last = useRef<typeof request | null>(null);
   const [completed, setCompleted] = useState<{
     request: typeof request;
     result?: InspectionResult;
@@ -47,20 +108,37 @@ export function useInspection() {
     value: InspectionProgress;
   } | null>(null);
   useEffect(() => {
+    // Start on enable, retry and explicit distance commits. Coalesce streams
+    // of placement edits so dragging does not launch a new worker every frame.
+    const previous = last.current;
+    last.current = request;
     if (!request.enabled || request.parts.length < 2 || cached) return;
+    const settle =
+      previous?.enabled &&
+      previous.distance === request.distance &&
+      previous.retryId === request.retryId;
     let worker: Worker | null = null;
     let taskId: string | null = null;
     let active = true;
+    let frame = 0;
+    let latest: InspectionProgress;
     const report = (value: InspectionProgress) => {
       if (!active) return;
-      setProgress({ request, value });
-      if (taskId) updateTask(taskId, { detail: value.detail, progress: value.fraction });
+      latest = value;
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!active) return;
+        setProgress({ request, value: latest });
+        if (taskId) updateTask(taskId, { detail: latest.detail, progress: latest.fraction });
+      });
     };
     const finish = (response: { result?: InspectionResult; error?: string }) => {
       if (!active) return;
       if (!response.result && !response.error)
         response = { error: 'The inspection worker returned an unreadable result.' };
       active = false;
+      cancelAnimationFrame(frame);
       worker?.terminate();
       if (response.result) cache.set(request.input, response.result);
       if (taskId) {
@@ -81,91 +159,50 @@ export function useInspection() {
     const cancel = () => {
       if (!active) return;
       active = false;
+      cancelAnimationFrame(frame);
       clearTimeout(debounce);
       worker?.terminate();
       if (taskId) cancelTask(taskId, 'Inspection cancelled');
       setCompleted({ request, cancelled: true });
     };
     cancelCurrent.current = cancel;
-    // Coalesce live dragging and threshold edits. Source buffers remain owned by the editor.
-    const debounce = setTimeout(async () => {
-      taskId = startTask({
-        title: 'Interference inspection',
-        detail: `Preparing ${request.parts.length} parts`,
-        progress: null,
-        cancel,
-      });
-      try {
-        worker = new Worker(new URL('../core/inspection.worker.ts', import.meta.url), {
-          type: 'module',
+    const debounce = setTimeout(
+      async () => {
+        taskId = startTask({
+          title: 'Interference inspection',
+          detail: `Preparing ${request.parts.length} parts`,
+          progress: null,
+          cancel,
         });
-        worker.onmessage = (event: MessageEvent<InspectionResponse>) => {
-          if (!active) return;
-          const data = event.data;
-          if (data && 'progress' in data) report(data.progress);
-          else if (data && ('result' in data || 'error' in data)) finish(data);
-          else finish({ error: 'The inspection worker returned an unreadable result.' });
-        };
-        worker.onerror = (event) =>
-          finish({ error: event.message || 'The inspection worker stopped.' });
-        worker.onmessageerror = () =>
-          finish({ error: 'The inspection worker returned an unreadable result.' });
-        const meshes: InspectionMesh[] = [];
-        for (let partIndex = 0; partIndex < request.parts.length; partIndex++) {
-          if (!active) return;
-          const part = request.parts[partIndex];
-          report({
-            stage: 'preparing',
-            detail: `Copying part ${partIndex + 1} of ${request.parts.length}: ${part.name}`,
-            fraction: partIndex / request.parts.length,
+        try {
+          worker = new Worker(new URL('../core/inspection.worker.ts', import.meta.url), {
+            type: 'module',
           });
-          // Let the progress UI paint and cancellation run between source copies.
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          if (!active) return;
-          const position = part.geometry.getAttribute('position');
-          const positions = new Float32Array(position.count * 3);
-          for (let start = 0; start < position.count; start += 65536) {
-            const end = Math.min(position.count, start + 65536);
-            for (let i = start; i < end; i++) {
-              positions[i * 3] = position.getX(i);
-              positions[i * 3 + 1] = position.getY(i);
-              positions[i * 3 + 2] = position.getZ(i);
-            }
-            report({
-              stage: 'preparing',
-              detail: `Copying part ${partIndex + 1} of ${request.parts.length}: ${part.name}`,
-              fraction: (partIndex + end / position.count) / request.parts.length,
-            });
-            if (end < position.count) {
-              await new Promise<void>((resolve) => setTimeout(resolve, 0));
-              if (!active) return;
-            }
-          }
-          const indices = part.geometry.index
-            ? new Uint32Array(part.geometry.index.array)
-            : undefined;
-          meshes.push({
-            id: part.id,
-            name: part.name,
-            positions,
-            indices,
-            matrix: partMatrix(part).toArray(),
-          });
+          worker.onmessage = (event: MessageEvent<InspectionResponse>) => {
+            if (!active) return;
+            const data = event.data;
+            if (data && 'progress' in data) report(data.progress);
+            else if (data && ('result' in data || 'error' in data)) finish(data);
+            else finish({ error: 'The inspection worker returned an unreadable result.' });
+          };
+          worker.onerror = (event) =>
+            finish({ error: event.message || 'The inspection worker stopped.' });
+          worker.onmessageerror = () =>
+            finish({ error: 'The inspection worker returned an unreadable result.' });
+          const input = await copyMeshes(request.parts, report, () => active);
+          if (!active || !input) return;
+          const { meshes, transfer } = input;
+          worker.postMessage({ meshes, distance: request.distance }, transfer);
+        } catch (error) {
+          finish({ error: (error as Error).message });
         }
-        if (!active) return;
-        const transfer: ArrayBuffer[] = [];
-        meshes.forEach((mesh) => {
-          transfer.push(mesh.positions.buffer as ArrayBuffer);
-          if (mesh.indices) transfer.push(mesh.indices.buffer as ArrayBuffer);
-        });
-        worker.postMessage({ meshes, distance: request.distance }, transfer);
-      } catch (error) {
-        finish({ error: (error as Error).message });
-      }
-    }, 300);
+      },
+      settle ? 100 : 0,
+    );
     return () => {
       const wasActive = active;
       active = false;
+      cancelAnimationFrame(frame);
       clearTimeout(debounce);
       worker?.terminate();
       if (wasActive && taskId)

@@ -18,10 +18,14 @@ const identity = new Matrix4();
 const maxBandTriangles = 250000;
 const maxBandQueries = 2000000;
 
-export function inspectionGeometry(mesh: InspectionMesh) {
+export function inspectionGeometry(mesh: InspectionMesh, consume = false) {
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(mesh.positions.slice(), 3));
-  if (mesh.indices) geometry.setIndex(new BufferAttribute(mesh.indices.slice(), 1));
+  geometry.setAttribute(
+    'position',
+    new BufferAttribute(consume ? mesh.positions : mesh.positions.slice(), 3),
+  );
+  if (mesh.indices)
+    geometry.setIndex(new BufferAttribute(consume ? mesh.indices : mesh.indices.slice(), 1));
   const matrix = new Matrix4().fromArray(mesh.matrix);
   geometry.applyMatrix4(matrix);
   if (matrix.determinant() < 0) {
@@ -276,6 +280,7 @@ function surfaceBand(
 export function inspectMeshes(
   request: InspectionRequest,
   onProgress?: (progress: InspectionProgress) => void,
+  options?: { consumeTransferred?: boolean },
 ): InspectionResult {
   if (!Number.isFinite(request.distance) || request.distance < 0)
     throw new Error('Enter a non-negative inspection distance in mm.');
@@ -294,13 +299,24 @@ export function inspectMeshes(
     warnings: [],
   };
   try {
+    // A worker can rebase transferred buffers in place on their last use.
+    // Other callers, including the live host, retain ownership of all inputs.
+    const last = new Map<ArrayBufferLike, number>();
+    if (options?.consumeTransferred)
+      request.meshes.forEach((mesh, i) => {
+        last.set(mesh.positions.buffer, i);
+        if (mesh.indices) last.set(mesh.indices.buffer, i);
+      });
     request.meshes.forEach((mesh, i) => {
       report(
         'preparing',
         `Preparing part ${i + 1} of ${request.meshes.length}: ${mesh.name}`,
         null,
       );
-      geometries.push(inspectionGeometry(mesh));
+      const consume =
+        last.get(mesh.positions.buffer) === i &&
+        (!mesh.indices || last.get(mesh.indices.buffer) === i);
+      geometries.push(inspectionGeometry(mesh, consume));
     });
     const maxSize = geometries.reduce(
       (size, geometry) => Math.max(size, ...geometry.boundingBox!.getSize(new Vector3()).toArray()),

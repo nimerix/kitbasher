@@ -90,6 +90,27 @@ describe('interference inspection', () => {
     expect(meshes.map((mesh) => Array.from(mesh.positions))).toEqual(original);
   });
 
+  it('consumes transferred positions and indices only after the last instance needs them', () => {
+    const a = box('a', 3);
+    const b = {
+      ...a,
+      id: 'b',
+      name: 'b',
+      matrix: new Matrix4()
+        .makeTranslation(11, 0, 0)
+        .scale(new Vector3(-1, 1, 1))
+        .toArray(),
+    };
+    const request = { meshes: [a, b], distance: 1 };
+    const expected = inspectMeshes(request);
+    const transferred = structuredClone(request);
+    expect(inspectMeshes(transferred, undefined, { consumeTransferred: true })).toEqual(expected);
+    expect(transferred.meshes[0].positions).toBe(transferred.meshes[1].positions);
+    expect(transferred.meshes[1].positions).not.toEqual(b.positions);
+    expect(transferred.meshes[1].indices).not.toEqual(b.indices);
+    expect(expected.pairs[0].volume).toBeCloseTo(200, 5);
+  });
+
   it('finds the full volume for coincident parts and clips the near band to its threshold', () => {
     const result = inspectMeshes({ meshes: [box('a'), box('b')], distance: 0.01 });
     expect(result.overlaps).toHaveLength(1);
