@@ -140,9 +140,9 @@ export function selectInPlace(a: Float64Array, k: number) {
   return a[k];
 }
 
-/** The lower median, the value a sort would put at (length - 1) >> 1. */
-function median(values: Float64Array) {
-  return values.length ? selectInPlace(Float64Array.from(values), (values.length - 1) >> 1) : 0;
+/** Reorder the scratch array to find the lower median. */
+function medianInPlace(values: Float64Array) {
+  return values.length ? selectInPlace(values, (values.length - 1) >> 1) : 0;
 }
 
 /**
@@ -188,10 +188,6 @@ function weightedMedianInPlace(values: Float64Array, weights: Float64Array, tota
   return values[Math.min(low, high)];
 }
 
-function weightedMedian(values: Float64Array, weights: Float64Array, total: number) {
-  return weightedMedianInPlace(Float64Array.from(values), Float64Array.from(weights), total);
-}
-
 /** One murmur-style mixing step of a 32-bit hash. */
 function mix(hash: number, word: number) {
   hash = Math.imul(hash ^ word, 0x5bd1e995);
@@ -215,6 +211,23 @@ function samplingOrder(points: Float32Array, normals: Float32Array, limit: numbe
     hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
     keys[i] = (hash ^ (hash >>> 16)) >>> 0;
   }
+  // Up to 4096 samples, a 32-bit hash and 12-bit index are exact as
+  // one integer. Numeric sort avoids a comparator for each pair. A hash
+  // collision still needs the geometric tie-breakers below.
+  const slots = 1 << 12;
+  if (count <= limit && count <= slots) {
+    const sorted = new Float64Array(count);
+    for (let i = 0; i < count; i++) sorted[i] = keys[i] * slots + i;
+    sorted.sort();
+    const result = new Uint32Array(count);
+    let j = 0;
+    for (; j < count; j++) {
+      const k = sorted[j] & (slots - 1);
+      if (j && keys[k] === keys[result[j - 1]]) break;
+      result[j] = k;
+    }
+    if (j === count) return result;
+  }
   let indices: number[] = [];
   if (count > limit) {
     // The hashes are uniform, so this bound almost always holds the smallest `limit` of them.
@@ -225,7 +238,7 @@ function samplingOrder(points: Float32Array, normals: Float32Array, limit: numbe
       indices = [];
       for (let i = 0; i < count; i++) if (keys[i] <= threshold) indices.push(i);
     }
-  } else indices = Array.from({ length: count }, (_, i) => i);
+  } else for (let i = 0; i < count; i++) indices.push(i);
   indices.sort((a, b) => {
     if (keys[a] !== keys[b]) return keys[a] - keys[b];
     for (let k = 0; k < 3; k++) {
@@ -526,7 +539,7 @@ function subsets(n: number, k: number) {
 
 /**
  * Iteratively reweighted fit started from whichever of the all-point start and minimal samples has
- * the least median absolute residual. Candidates are scored on the points at `order` and samples
+ * the least median absolute residual. Candidates are scored on a fixed subset of the points and samples
  * are drawn from them: enough to find a surface that holds half of them with the chance
  * `confidence`, or every sample when that is fewer, so a minority off the surface cannot move it.
  * Drawing stops early only once a candidate keeps more than `settling` of all points within the
@@ -537,12 +550,11 @@ function robust<M extends Scorer>(
   cloud: Cloud,
   noise: number,
   fitter: Fitter<M>,
-  order: Uint32Array,
+  scored: Cloud,
   refused: ((cloud: Cloud, candidate: Fitted) => boolean) | null,
 ): Fitted | null {
   const { count, prior } = cloud;
   const model = fitter.model(cloud);
-  const scored = subset(cloud, order);
   const scorer = fitter.model(scored);
   const distance = new Float64Array(scored.count),
     full = scored.count < count ? new Float64Array(count) : null,
@@ -590,9 +602,12 @@ function robust<M extends Scorer>(
       if (!(better || settles) || !allowed(candidate)) continue;
       if (settles) settled = true;
       if (better) {
+        // Both arrays are disposable after this candidate has passed the
+        // support checks. No fitted state retains the scoring weights.
+        if (scoredPrior) scoredWeight.set(scoredPrior);
         least = scoredPrior
-          ? weightedMedian(distance, scoredPrior, scored.total)
-          : median(distance);
+          ? weightedMedianInPlace(distance, scoredWeight, scored.total)
+          : medianInPlace(distance);
         most = near;
         state = candidate;
       }
@@ -1066,10 +1081,7 @@ export function fitShape(
   noise: number,
   weights: Float64Array | null = null,
 ): ShapeFit | null {
-  if (!weights) {
-    const order = samplingOrder(points, normals, scoringPoints);
-    return fitKind(points, normals, kind, noise, order);
-  }
+  if (!weights) return fitKind(prepareFit(points, normals), kind, noise);
   const used: number[] = [];
   let largest = 0;
   weights.forEach((w, i) => {
@@ -1095,22 +1107,30 @@ export function fitShape(
       kept[j * 3 + a] = points[used[j] * 3 + a];
       keptNormals[j * 3 + a] = normals[used[j] * 3 + a];
     }
-  const order = samplingOrder(kept, keptNormals, scoringPoints);
-  return fitKind(kept, keptNormals, kind, noise, order, prior);
+  return fitKind(prepareFit(kept, keptNormals, prior), kind, noise);
 }
 
-/** `fitShape` scoring and sampling the points at `order`, each counting by `prior` when given. */
-function fitKind(
+/** All candidate shapes use the same scale, normalized directions and
+ * deterministic sample. Only the model and its fitting scratch vary. */
+function prepareFit(
   points: Float32Array,
   normals: Float32Array,
-  kind: ShapeKind,
-  noise: number,
-  order: Uint32Array,
   prior: Float64Array | null = null,
-): ShapeFit | null {
-  if (points.length / 3 < minimumPoints[kind]) return null;
+) {
   const cloud = cloudOf(points, normals, prior);
   if (!cloud) return null;
+  const order = samplingOrder(points, normals, scoringPoints);
+  return { points, cloud, scored: subset(cloud, order) };
+}
+
+function fitKind(
+  data: ReturnType<typeof prepareFit>,
+  kind: ShapeKind,
+  noise: number,
+): ShapeFit | null {
+  if (!data || data.cloud.count < minimumPoints[kind]) return null;
+  const { points, cloud, scored } = data;
+  const { prior } = cloud;
   const floor = Math.max(noise, exact);
   const scaled = floor / cloud.scale;
   const fitter: Fitter<Scorer> = {
@@ -1123,7 +1143,7 @@ function fitKind(
     kind !== 'plane' &&
     flatness(points, kind, candidate) < scaled &&
     !normalsResolve(points, kind, candidate);
-  const fitted = robust(cloud, scaled, fitter, order, kind === 'plane' ? null : refused);
+  const fitted = robust(cloud, scaled, fitter, scored, kind === 'plane' ? null : refused);
   if (!fitted) return null;
   const shape = shapeOf(kind, cloud, fitted.state, fitted.inward);
   if (!shape || refused(cloud, fitted)) return null;
@@ -1211,13 +1231,31 @@ function normalsResolve(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
  * under half its rms). With none within, the lowest rms of all.
  */
 export function fitAuto(points: Float32Array, normals: Float32Array, noise: number): ShapeFit {
-  const order = samplingOrder(points, normals, scoringPoints);
-  const fit = (kind: ShapeKind) => fitKind(points, normals, kind, noise, order);
+  const result = chooseFit(points, normals, noise, 'final');
+  if (!result) throw new Error('These points do not define a surface.');
+  return result;
+}
+
+/** Region growth compares three shapes and requires a fit within noise.
+ * Test the more expensive cone once growth stops. */
+export function openFit(points: Float32Array, normals: Float32Array, noise: number) {
+  return chooseFit(points, normals, noise, 'growing');
+}
+
+function chooseFit(
+  points: Float32Array,
+  normals: Float32Array,
+  noise: number,
+  stage: 'growing' | 'final',
+) {
+  const open = stage === 'growing';
+  const data = prepareFit(points, normals);
+  const fit = (kind: ShapeKind) => fitKind(data, kind, noise);
   const plane = fit('plane');
   // No fit keeps more than every point, so a plane keeping over 0.9 of them always wins.
   if (plane?.within && plane.support > 0.9) return plane;
   const cylinder = fit('cylinder');
-  const cone = fit('cone');
+  const cone = open ? null : fit('cone');
   const sphere = fit('sphere');
   const all = [plane, cylinder, cone, sphere];
   const best = (fits: (ShapeFit | null)[]) =>
@@ -1227,9 +1265,7 @@ export function fitAuto(points: Float32Array, normals: Float32Array, noise: numb
   if (near(plane)) return plane!;
   const [tube, taper] = [near(cylinder), near(cone)];
   const round = taper && (!tube || taper.rms < tube.rms / 2) ? taper : tube;
-  const result = best([round, near(sphere)]) ?? best(all);
-  if (!result) throw new Error('These points do not define a surface.');
-  return result;
+  return best([round, near(sphere)]) ?? (open ? null : best(all));
 }
 
 function cylinderRadius(x: number, y: number, z: number, axis: Vec3) {
@@ -1431,7 +1467,8 @@ export function estimateNoise(
   const residuals = new Float64Array(samples);
   const stamp = new Uint32Array(weldedCount);
   let gathered = new Uint32Array(256);
-  const normal = new Float32Array(3);
+  const normal = new Float32Array(3),
+    cross = new Float64Array(3);
   let design = new Float64Array(256 * 6),
     heights = new Float64Array(256);
   let used = 0;
@@ -1471,7 +1508,7 @@ export function estimateNoise(
       cz = 0;
     for (let g = 0; g < count; g++) {
       const v = gathered[g];
-      vertexNormal(mesh, topology, v, normal);
+      vertexNormal(mesh, topology, v, normal, cross);
       nx += normal[0];
       ny += normal[1];
       nz += normal[2];
@@ -1516,7 +1553,7 @@ export function estimateNoise(
     if (!Number.isFinite(squared)) continue;
     residuals[used++] = Math.sqrt(squared / count) * scale;
   }
-  return median(residuals.subarray(0, used));
+  return medianInPlace(residuals.subarray(0, used));
 }
 
 /** Unit normal of `shape` where the point projects, on the side `shapeDistance` counts positive. */

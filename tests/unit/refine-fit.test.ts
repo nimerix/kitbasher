@@ -8,6 +8,7 @@ import {
   estimateNoise,
   fitAuto,
   fitShape,
+  openFit,
   projectToShape,
   shapeDistance,
   shapeNormal,
@@ -281,7 +282,19 @@ describe('fitAuto', () => {
       .filter((fit) => fit !== null);
     const auto = fitAuto(...sample, 0.004);
     expect(fits.every((fit) => !fit.within)).toBe(true);
+    expect(openFit(...sample, 0.004)).toBeNull();
     expect(auto.rms).toBe(Math.min(...fits.map((fit) => fit.rms)));
+  });
+
+  it('matches individual fits during growth, including repeated samples', () => {
+    const sample = tangentPatch(1020, 0);
+    for (const count of [4095, 4096, 4097]) {
+      const order = Array.from({ length: count }, (_, i) => i % (sample[0].length / 3));
+      const repeated = reordered(sample, order);
+      const fixed = fitShape(...repeated, 'cylinder', 0.004);
+      expect(fixed?.within).toBe(true);
+      expect(openFit(...repeated, 0.004)).toEqual(fixed);
+    }
   });
 
   it('names the right shape automatically', () => {

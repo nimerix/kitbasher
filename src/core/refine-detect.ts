@@ -9,6 +9,7 @@ import {
   type ShapeKind,
   fitAuto,
   fitShape,
+  openFit,
   shapeDistance,
 } from './refine-fit';
 import {
@@ -1598,25 +1599,6 @@ function sampleOf(
     for (let k = 0; k < 3; k++) directions[i * 3 + k] = n[v * 3 + k];
   }
   return { points, directions };
-}
-
-/**
- * `fitAuto` without the cone, which costs as much as the other kinds together: a plane keeping
- * over 0.9 of the points, else the better within noise of a cylinder and a sphere. Cones are
- * chosen where a region stops growing.
- */
-function openFit(points: Float32Array, normals: Float32Array, noise: number): ShapeFit | null {
-  const plane = fitShape(points, normals, 'plane', noise);
-  if (plane?.within && plane.support > 0.9) return plane;
-  const fits = [
-    plane,
-    fitShape(points, normals, 'cylinder', noise),
-    fitShape(points, normals, 'sphere', noise),
-  ];
-  const most = Math.max(0, ...fits.map((fit) => (fit?.within ? fit.support : 0)));
-  const near = fits.filter((fit): fit is ShapeFit => !!fit?.within && fit.support >= 0.9 * most);
-  if (near[0] === plane && plane) return plane;
-  return near.reduce<ShapeFit | null>((a, b) => (!a || b.rms < a.rms ? b : a), null);
 }
 
 function tryFit(
