@@ -8,6 +8,7 @@ import {
   type CutOptions,
   type CutSection,
 } from './cut';
+import { mergeSoup } from './cut-merge';
 import { deserializeGeometry, exceedsDrawLimit } from './geometry';
 import type { BinaryGeometry } from './types';
 
@@ -51,8 +52,9 @@ function readSolid(api: ManifoldToplevel, data: BinaryGeometry) {
   try {
     // STL and hard edges duplicate vertices. Merge just the topology, keeping
     // discontinuous vertex colors on the same physical point.
-    const mesh = new api.Mesh({ numProp, vertProperties, triVerts });
-    return new api.Manifold(mesh.merge());
+    const merge = indices ? null : mergeSoup(positions);
+    const mesh = new api.Mesh({ numProp, vertProperties, triVerts, ...merge });
+    return new api.Manifold(merge ? mesh : mesh.merge());
   } catch (err) {
     if (err instanceof api.ManifoldError) {
       throw new Error(
