@@ -28,6 +28,7 @@ npm run build
 node scripts/benchmark-load.mjs
 KITBASHER_RESUME_LOAD=1 node scripts/benchmark-load.mjs
 KITBASHER_LIVE_LOAD=1 node scripts/benchmark-load.mjs
+KITBASHER_LIVE_LOAD=1 KITBASHER_LIVE_MANY=1 node scripts/benchmark-load.mjs
 npm run test:e2e:workflows
 npm run test:e2e:lighting
 KITBASHER_ACCELERATION_BENCH=1 npm run test:e2e:acceleration
@@ -55,7 +56,9 @@ at another source tree with the same dependencies.
 - **Import** starts at the dialog's final Import button. It ends when all rows
   appear. The files each have 1,200 binary STL triangles. A live trial also
   opens the session in a second tab and times transfer from the first mesh
-  upload to the host accepting the edit. The host must have all 35 parts.
+  upload to the host accepting the edit, followed by a rename. The host
+  must have all 35 parts. The larger live fixture adds 185 small, independent
+  meshes within Scout's bounds for a total of 200 parts before import.
 - **Part edits** include updating the store, React, drawing and a GPU pixel
   readback. The fixture moves 500 copies, selects one, then selects all. Each
   observation spans two animation frames and measures elapsed time.
@@ -135,6 +138,10 @@ history, invalidation and implementation limits independently of these timings.
   held up the first model. Let file reads yield and give input a turn after
   a busy time slice. Fixed waits on both sides of every import were the
   largest cost of a batch.
+- Start recovery before React mounts. If the scene arrives within 20 ms,
+  render it directly. A slow or unavailable store still allows the editor
+  to open with its recovery overlay. An edit takes priority over a late
+  recovery. Shared scenes never read or overwrite the local autosave.
 - Group initial React and Three dependencies while keeping the editor off the
   public pages. Reuse corner directions when building the Scout sample. Read
   OBJ and STL coordinates in blocks and avoid creating temporary face arrays
@@ -143,12 +150,14 @@ history, invalidation and implementation limits independently of these timings.
 - Give the browser a cacheable URL for each content-hashed asset. Revalidate
   HTML and error responses. A wildcard also cached a missing asset in local
   Worker tests, so the build emits explicit rules. See [site checks](site.md).
-- Stream accepted gzip responses for versioned scripts and meshes in the live
-  host. Large loopback meshes skip compression. Transfer up to four independent
-  meshes with an 8 MiB batch budget. Larger meshes travel alone. Small uploads
-  can use gzip only if the host advertises support and the bytes shrink.
-  Both compressed and expanded upload sizes on this path are limited to 1 MiB.
-  Raw uploads keep the previous streaming representation.
+- Negotiate Brotli or gzip for scripts and meshes from the live host.
+  Large loopback meshes skip compression. Flush each compressed scene event
+  independently. Group up to 32 small meshes in a 1 MiB request, with up to
+  four requests in flight and an 8 MiB batch budget. Larger meshes travel
+  alone. The client sends grouped uploads and compressed edits only when
+  the host advertises support. Gzip must shrink the payload. Limit compressed
+  and expanded uploads on this path to 1 MiB for meshes or 256 KiB for edits.
+  Large raw uploads keep the previous streaming representation.
 - Index joint traversal and tree ranges. Apply independent, unlocked edits in
   one array pass. Preserve sequential handling when constraints, pins or
   dependent transforms can change the result. Reuse the local mesh and row
@@ -211,6 +220,11 @@ history, invalidation and implementation limits independently of these timings.
   in the same dialog, and the mesh worker can weld while settings change.
   Both limit advance preparation to 500,000 triangles and 32 MiB of input.
   Changed sources and cancelled jobs invalidate prepared state.
+- A cut can prepare one plane and keyed preview on pointer or keyboard
+  intent for up to 100,000 triangles and 16 keys. Verify the settings before
+  using that result. Skip a socket containment subtraction only when every
+  source triangle misses the padded guard box and the center has winding
+  number one. An uncertain test still uses the full solid operation.
 - Dense voxel remeshing tracks occupied rows with bit masks. The sparse
   path reuses storage across slices. Reduction reuses adjacency and skips
   seam classification only when the input qualifies. Rebuild and compare
@@ -238,8 +252,19 @@ history, invalidation and implementation limits independently of these timings.
   proposal for a strength change. Recompute blending and fold checks.
   Pair opposite visits in the bilateral filter without changing the order
   of addition. Share the filter workspace with sharpening and rebuild the
-  links after a diagonal flip. Walk fans directly if links exceed the
-  128 MiB compiled workspace or the 64 MiB portable table.
+  links after a diagonal flip. When a dense scan outgrows the compiled
+  workspace, filter connected regions of up to 131,072 interior faces
+  with enough neighboring rings for every filter and fit round. Publish
+  only after every region succeeds. Regions with more than 262,144 faces
+  including the rings fall back to the full scan. Walk fans directly when
+  the portable pair table would exceed 64 MiB.
+- Square processes eligible seed faces in stable bend order and keeps
+  the original tie order in the nearest-patch search. Share scratch arrays
+  for fitting and settling planes. A single patch cannot form a corner.
+  Return an independent working mesh even when there is nothing to square.
+- Let Refine prepare its worker on intent and keep compiled code available
+  briefly after Apply. Release the scan and its proposals between sessions.
+  Compare the first updated frame and readiness for the next operation.
 - Share distances during Warp binding and prepare dense normal and skin
   buffers with the grid. Allocating these on first movement increased a
   100,000-face first drag from about 8 to 18 ms, even though subsequent
@@ -281,9 +306,14 @@ history, invalidation and implementation limits independently of these timings.
   bounded traversal with a linear path for the shortest guides maintained
   short-guide speed. An early Warp heap shortcut could alter tie order, so
   the retained implementation reproduces the original ordering.
-- Welding identical corners before sending a solid to Manifold reduced
-  preparation time but changed the cut output near a seam. The cutter
-  retains Manifold's original merge and shares its result across edits.
+- Welding identical corners before sending a solid to Manifold changed the
+  cut output near a seam. The retained fast path preserves every property
+  vertex and reproduces Manifold 4.0.0's merge order and tolerance for
+  eligible unindexed triangles. Indexed meshes, ambiguous groups and large
+  inputs go through Manifold's own merge. Recheck the mapping on upgrades.
+- Starting the live connection in a layout effect saved about 14 ms of a
+  one-second simulated network load. Local reopen rose from 165 to 172 ms.
+  The connection still starts in the normal effect.
 - Instancing with the default shader changed pixel values on repeated parts.
   Passing the original matrices preserved the captures. A DEFLATE flush
   shortcut also failed independent inflation on some block boundaries.
