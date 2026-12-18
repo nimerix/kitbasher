@@ -35,6 +35,20 @@ export function validSnapReferences(joint: Joint, parent: Part, child: Part) {
 /** Missing flags in older in-memory documents retain the original anchored behavior. */
 export const isJointConnected = (joint: Joint) => joint.keepConnected !== false;
 
+/** A selected ancestor already carries this part, even if an intermediate part is omitted. */
+export function movesWithAncestor(joints: Joint[], id: string, moving: ReadonlySet<string>) {
+  const checked = new Set<string>();
+  let ancestor = id;
+  while (!checked.has(ancestor)) {
+    checked.add(ancestor);
+    const parent = joints.find((j) => j.childId === ancestor && isJointConnected(j))?.parentId;
+    if (!parent) return false;
+    if (moving.has(parent)) return true;
+    ancestor = parent;
+  }
+  return false;
+}
+
 export function connectedPartIds(joints: Joint[], id: string): Set<string> {
   const ids = new Set([id]);
   const queue = [id];

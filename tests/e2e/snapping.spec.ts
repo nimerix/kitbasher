@@ -310,6 +310,24 @@ test('a snapped pivot offers rotation and protects Position and Move steps until
   expect((await snapshot(page)).rotation).toEqual(turned.rotation);
 });
 
+test('mixed selections name the held part and explain how to move it with the others', async ({
+  page,
+}) => {
+  await open(page);
+  await page.keyboard.press('g');
+  await enter(page, 'Position X', -7.5);
+  await page.getByRole('button', { name: 'Duplicate', exact: true }).click();
+  await page.locator('.part-select[title="Arm"]').click({ modifiers: ['ControlOrMeta'] });
+  const advice = page.locator('.transform-adjustments').getByText(/Arm.*Body.*release/i);
+  await expect(advice).toBeVisible();
+  await expect(page.getByText('Groups use world axes and move together.')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Move X positive', exact: true }).click();
+  await expect(page.locator('.toast').filter({ hasText: /Arm.*Body.*release/i })).toBeVisible();
+  expect((await snapshot(page)).arm[0]).toBeCloseTo(-7);
+  await page.locator('.part-select[title="Arm"]').click();
+  await expect(advice).toHaveCount(0);
+});
+
 test('No clip seats a reachable point on release, and a saved snap remains a pivot', async ({
   page,
 }) => {

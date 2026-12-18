@@ -11,6 +11,7 @@ import {
   Scaling,
 } from 'lucide-react';
 import { chooseTransformTool, stepSelection } from '../core/commands';
+import { snapMoveNotice } from '../core/snap-move';
 import { snapHoldsPosition, useEditor } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
 import { usePreferences, useShortcut, withShortcut } from '../core/preferences';
@@ -74,6 +75,10 @@ export function TransformAdjustments() {
   const rotating = tool === 'rotate',
     unit = rotating ? '°' : 'mm';
   const points = selection.kind === 'warp';
+  const moveNotice =
+    !points && selection.parts.length > 1
+      ? snapMoveNotice(scene, new Set(selection.parts.map((part) => part.id)))
+      : null;
   const pivotSnap =
     !points &&
     selection.parts.length === 1 &&
@@ -198,10 +203,10 @@ export function TransformAdjustments() {
         )}
       </div>
       {selection.parts.length > 1 ? (
-        <p className="transform-help">
+        <p className="transform-help" role={moveNotice ? 'status' : undefined}>
           {points
             ? 'Selected points move together in world axes.'
-            : 'Groups use world axes and move together.'}
+            : (moveNotice ?? 'Groups use world axes and move together.')}
         </p>
       ) : null}
       {active ? (

@@ -224,6 +224,50 @@ describe('snapping a moving part', () => {
     expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
   });
 
+  it('warns once when a mixed move leaves the snapped part behind, even with Alt', () => {
+    move([2.8, 0, 0]);
+    const loose = { ...child(), id: 'loose', name: 'Hat', position: [10, 0, 0] as Vec3 };
+    state().setScene({ ...scene(), parts: [...scene().parts, loose] });
+    const drag = { alt: true };
+    const mixed = (x: number) => [
+      ...patch([3 + x, 0, 0]),
+      { id: loose.id, patch: { position: [10 + x, 0, 0] as Vec3 } },
+    ];
+    state().transformMany(mixed(1), true, true, false, Infinity, undefined, false, drag);
+    const notice = state().toast;
+    expect(notice?.message).toMatch(/Arm.*Body.*release/i);
+    state().transformMany(mixed(2), false, true, false, Infinity, undefined, false, drag);
+    expect(state().toast).toBe(notice);
+    expect(scene().parts[2].position[0]).toBe(12);
+    expect(child().position[0]).toBe(3);
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+    expect(state().past).toHaveLength(1);
+  });
+
+  it('moves a complete assembly without a partial move warning, including through a grandparent', () => {
+    state().patchParts(['parent'], { locked: false });
+    move([2.8, 0, 0]);
+    const base = { ...parent(), id: 'base', name: 'Base' };
+    const mount = {
+      ...joint(),
+      id: 'mount',
+      snap: undefined,
+      childId: parent().id,
+      parentId: base.id,
+      childAnchor: [0, 0, 0] as Vec3,
+      parentAnchor: [0, 0, 0] as Vec3,
+    };
+    state().setScene({ ...scene(), parts: [...scene().parts, base], joints: [joint(), mount] });
+    useEditor.setState({ toast: null });
+    state().transformMany(
+      [...patch([13, 0, 0]), { id: 'base', patch: { position: [15, 0, 0] } }],
+      true,
+      true,
+    );
+    expect(scene().parts.map((p) => p.position[0])).toEqual([13, 15, 15]);
+    expect(state().toast).toBeNull();
+  });
+
   it('pulls free with Alt without jumping back to the original drag frame or snapping on release', () => {
     const drag: SnapDrag = {};
     move([2.75, 0, 0], drag);

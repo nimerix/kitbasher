@@ -35,6 +35,7 @@ import {
   connectedPartIds,
   constrainPart,
   isJointConnected,
+  movesWithAncestor,
   transformAssembly,
   validateJoint,
 } from './constraints';
@@ -82,7 +83,7 @@ import {
   warpMovesFromPatches,
   type WarpTransformSelection,
 } from './transform-selection';
-import { snapMove, finishSnapMove, type SnapDrag } from './snap-move';
+import { snapMove, finishSnapMove, snapMoveNotice, type SnapDrag } from './snap-move';
 import type { FreeTransformMode, TransformAxis, TransformPatch } from './free-transform';
 import type { GuidePoint } from './refine-band';
 import type { RefineBrush } from './refine-brush';
@@ -5663,17 +5664,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     set((state) => {
       const ids = new Set(patches.map((p) => p.id));
       const driven = patches.filter(({ id }) => {
-        let ancestor = id;
-        const checked = new Set<string>();
-        while (!checked.has(ancestor)) {
-          checked.add(ancestor);
-          const parent = state.scene.joints.find(
-            (j) => j.childId === ancestor && isJointConnected(j),
-          )?.parentId;
-          if (!parent) break;
-          if (ids.has(parent)) return false;
-          ancestor = parent;
-        }
+        if (movesWithAncestor(state.scene.joints, id, ids)) return false;
         const part = state.scene.parts.find((p) => p.id === id);
         return !!part && !part.locked;
       });
@@ -5740,11 +5731,21 @@ export const useEditor = create<EditorState>((set, get) => ({
         return {};
       }
       const placed = finishSnapMove(state.scene, move, parts);
-      return placed === state.scene
-        ? {}
-        : preview
-          ? { scene: placed }
-          : changed(state, placed, checkpoint);
+      if (placed === state.scene) return {};
+      const firstMove = checkpoint || (preview && state.scene === state.freeTransform?.baseline);
+      const notice =
+        firstMove &&
+        moveConnected &&
+        ids.size > 1 &&
+        driven.some(({ patch }) => patch.position && !patch.quaternion && !patch.scale)
+          ? snapMoveNotice(state.scene, ids)
+          : null;
+      return {
+        ...(preview ? { scene: placed } : changed(state, placed, checkpoint)),
+        ...(notice && state.toast?.message !== notice
+          ? { toast: { id: uid(), message: notice, kind: 'info' as const } }
+          : {}),
+      };
     }),
   patchParts: (ids, patch, checkpoint = true) => {
     if (afterReleasedSculpt(() => get().patchParts(ids, patch, checkpoint))) return;
