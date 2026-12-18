@@ -1,7 +1,8 @@
 import type { BufferGeometry } from 'three';
 import { liveSession } from './store';
 import { processMeshLocally } from './local-mesh';
-import { binaryGeometry, triangleCount } from './geometry';
+import { binaryGeometry } from './geometry';
+import { canPrepareMesh, workerMesh, workerMeshBytes } from './worker-mesh';
 import { geometryKey, restoreGeometry } from './geometry-transfer';
 import type { MeshProcessOptions } from './mesh-processing';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
@@ -67,23 +68,9 @@ export function prepareMeshWorker(source: BufferGeometry) {
   if (liveSession) return;
   let worker: Worker | undefined;
   try {
-    if (triangleCount(source) > 500_000) return;
+    if (!canPrepareMesh(source, 'process')) return;
     const key = geometryKey(source);
     if (idle?.key === key) return;
-    // Structured cloning sends entire buffers, including bytes outside a view.
-    let bytes = source.index?.array.buffer.byteLength ?? 0;
-    for (const name of ['position', 'normal', 'color']) {
-      const attribute = source.getAttribute(name);
-      if (!attribute) continue;
-      if (
-        'data' in attribute ||
-        !(attribute.array instanceof Float32Array) ||
-        attribute.itemSize !== 3
-      )
-        return;
-      bytes += attribute.array.buffer.byteLength;
-    }
-    if (bytes > 32 * 1024 * 1024) return;
     const mesh = binaryGeometry(source);
     const previous = idle;
     previous?.claim();
@@ -184,11 +171,8 @@ export function processMeshInWorker(
         worker.onerror = (event) => fail(new Error(event.message || 'Mesh processing failed.'));
         worker.onmessageerror = () =>
           fail(new Error('The mesh worker returned an unreadable result.'));
-        const mesh = reuse ? undefined : binaryGeometry(geometry);
-        const size = mesh
-          ? Object.values(mesh).reduce((sum, array) => sum + (array?.byteLength ?? 0), 0)
-          : 0;
-        reusable = size <= 128 * 1024 * 1024;
+        const mesh = reuse ? undefined : workerMesh(geometry, 'process');
+        reusable = !mesh || workerMeshBytes(mesh) <= 128 * 1024 * 1024;
         postMeshJob(worker, { mesh, key, retain: reusable, options });
       };
       if (liveSession) {

@@ -173,13 +173,18 @@ function vectorArray(geometry: BufferGeometry, name: string) {
 }
 
 /** Shares the live buffers, which never change once a mesh is in a scene. */
-export function binaryGeometry(geometry: BufferGeometry): BinaryGeometry {
+export function binarySurface(geometry: BufferGeometry): BinaryGeometry {
   return {
     positions: vectorArray(geometry, 'position')!,
     indices: geometry.index?.array as BinaryGeometry['indices'],
     colors: vectorArray(geometry, 'color'),
-    normals: vectorArray(geometry, 'normal'),
   };
+}
+
+export function binaryGeometry(geometry: BufferGeometry): BinaryGeometry {
+  const mesh = binarySurface(geometry);
+  mesh.normals = vectorArray(geometry, 'normal');
+  return mesh;
 }
 
 const isNumberList = (value: unknown): value is ArrayLike<number> =>

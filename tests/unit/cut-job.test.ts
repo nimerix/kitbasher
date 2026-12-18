@@ -276,3 +276,22 @@ it('prepares the tentative plane without a task and confirms the latest matrix',
   expect(worker.postMessage).toHaveBeenCalledTimes(3);
   job.dispose();
 });
+
+it('skips oversized backing stores on opening and copies only the requested view for cutting', async () => {
+  const { workers, job, geometry } = setup();
+  const backing = new ArrayBuffer(33 * 1024 * 1024);
+  const original = geometry.getAttribute('position').array;
+  const view = new Float32Array(backing, 128, original.length);
+  view.set(original);
+  geometry.setAttribute('position', new BufferAttribute(view, 3));
+  job.prepare();
+  expect(workers).toHaveLength(0);
+  const first = job.run(vi.fn());
+  const { mesh } = workers[0].postMessage.mock.calls[0][0].source;
+  expect(mesh.positions).toEqual(view);
+  expect(mesh.positions.buffer.byteLength).toBe(view.byteLength);
+  expect(mesh.normals).toBeUndefined();
+  workers[0].onmessage({ data: { face: [], sections: [] } });
+  await first;
+  job.dispose();
+});

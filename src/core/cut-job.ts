@@ -1,6 +1,13 @@
 import type { BufferGeometry, Matrix4Tuple } from 'three';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
-import { binaryGeometry, triangleCount } from './geometry';
+import { triangleCount } from './geometry';
+import {
+  canPrepareMesh,
+  prepareBytes,
+  prepareTriangles,
+  workerMesh,
+  workerMeshBytes,
+} from './worker-mesh';
 import { geometryKey, restoreGeometry, type GeometrySnapshot } from './geometry-transfer';
 import { idleWorker } from './idle-worker';
 import type { CutLayout, CutOptions } from './cut';
@@ -40,11 +47,10 @@ export class CutJob {
   ) {}
 
   private input() {
-    const { positions, indices, colors } = binaryGeometry(this.geometry);
+    const mesh = workerMesh(this.geometry, 'cut');
     const retain =
-      triangleCount(this.geometry) <= 500_000 &&
-      positions.byteLength + (indices?.byteLength ?? 0) + (colors?.byteLength ?? 0) <= 32 * 2 ** 20;
-    return { mesh: { positions, indices, colors }, retain };
+      triangleCount(this.geometry) <= prepareTriangles && workerMeshBytes(mesh) <= prepareBytes;
+    return { mesh, retain };
   }
 
   private start(stamp: string, retain: boolean) {
@@ -57,8 +63,9 @@ export class CutJob {
 
   /** Only prepare the immutable solid. The user is still choosing the plane. */
   prepare() {
-    if (this.worker || triangleCount(this.geometry) > 500_000) return;
+    if (this.worker) return;
     try {
+      if (!canPrepareMesh(this.geometry, 'cut')) return;
       const source = this.input();
       if (!source.retain) return;
       const worker = this.start(geometryKey(this.geometry), true);

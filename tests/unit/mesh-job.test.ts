@@ -88,13 +88,23 @@ describe('mesh workers', () => {
     expect(worker.terminate).toHaveBeenCalledOnce();
   });
 
-  it('skips a small view of an oversized buffer before cloning it', () => {
+  it('skips oversized buffers during preparation and packs small views on demand', async () => {
     const worker = mockWorker();
     const source = new BoxGeometry();
     const backing = new ArrayBuffer(33 * 1024 * 1024);
     source.setAttribute('position', new BufferAttribute(new Float32Array(backing, 0, 72), 3));
+    const indices = new Uint16Array(backing, 2048, 36);
+    source.setIndex(new BufferAttribute(indices, 1));
     prepareMeshWorker(source);
     expect(worker.postMessage).not.toHaveBeenCalled();
+    const job = processMeshInWorker(source, options);
+    const { mesh } = worker.postMessage.mock.calls[0][0];
+    expect(mesh.positions.buffer.byteLength).toBe(72 * 4);
+    expect(mesh.indices.buffer.byteLength).toBe(indices.byteLength);
+    expect(mesh.indices).toBeInstanceOf(Uint16Array);
+    worker.onmessage!({ data: { geometry: snapshotGeometry(new BoxGeometry()), error: 0 } });
+    (await job).geometry.dispose();
+    expect(backing.byteLength).toBe(33 * 1024 * 1024);
   });
 
   it('retries a failed warmup and resends a changed source', async () => {
