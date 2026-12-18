@@ -1,3 +1,4 @@
+import { smoothingKernel } from './refine-kernel';
 import type { RefineMesh, RefineTopology } from './refine-mesh';
 
 /** Smooth's reach in mm from the local edge length: the farthest along the surface a fit reads. */
@@ -71,12 +72,13 @@ class LocalFit {
   private readonly normal: Float64Array;
   private readonly longest: Float64Array;
   private readonly normalDone: Uint8Array;
-  private gathered = new Uint32Array(1024);
+  private gathered: Uint32Array;
   /** Per gathered vertex: its offset from the centre, and its distance from it along the surface. */
   private offset = new Float64Array(3072);
   private along = new Float64Array(1024);
-  private queue = new Uint32Array(1024);
+  private queue: Uint32Array;
   private readonly queued: Uint8Array;
+  private readonly search?: (v: number) => number;
   private readonly matrix = new Float64Array(36);
   private readonly rhs = new Float64Array(6);
   /** The last fit: its normal and tangent axes, and its quadric's coefficients in scale units. */
@@ -95,13 +97,10 @@ class LocalFit {
     // All anchor searches walk the same painted subgraph. Use local indices
     // throughout and preserve the mesh's neighbour order for reproducible fits.
     const count = vertices.length;
-    this.distance = new Float64Array(count).fill(radius);
-    this.queued = new Uint8Array(count);
     this.normal = new Float64Array(count * 3);
     this.longest = new Float64Array(count);
     this.normalDone = new Uint8Array(count);
-    this.barrier = new Uint8Array(count);
-    this.start = new Uint32Array(count + 1);
+
     if (!indexOf) {
       indexOf = new Int32Array(mesh.weldedCount).fill(-1);
       for (let i = 0; i < count; i++) indexOf[vertices[i]] = i;
@@ -110,20 +109,28 @@ class LocalFit {
     let edges = 0;
     for (let i = 0; i < count; i++) {
       const v = vertices[i];
-      this.barrier[i] = barrier[v];
       edges += neighbourStart[v + 1] - neighbourStart[v];
     }
-    this.neighbours = new Uint32Array(edges);
+    const kernel = smoothingKernel(count, edges, radius);
+    this.start = kernel?.start ?? new Uint32Array(count + 1);
+    this.barrier = kernel?.barrier ?? new Uint8Array(count);
+    this.neighbours = kernel?.neighbours ?? new Uint32Array(edges);
+    this.distance = kernel?.distance ?? new Float64Array(count).fill(radius);
+    this.queued = new Uint8Array(kernel ? 0 : count);
+    this.search = kernel?.search;
+    this.gathered = kernel?.gathered ?? new Uint32Array(1024);
+    this.queue = new Uint32Array(kernel ? 0 : 1024);
     let used = 0;
     for (let i = 0; i < count; i++) {
       const v = vertices[i];
+      this.barrier[i] = barrier[v];
       for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
         const k = indexOf[neighbours[j]];
         if (k >= 0) this.neighbours[used++] = k;
       }
       this.start[i + 1] = used;
     }
-    this.length = new Float64Array(used);
+    this.length = kernel?.length ?? new Float64Array(used);
   }
 
   reset(position: Float64Array) {
@@ -192,18 +199,14 @@ class LocalFit {
 
   /**
    * Walks out from `v` over the surface's edges to the vertices whose shortest path from it is
-   * under `radius`, not through a barrier vertex, into `gathered`, with their offsets from it in
-   * `offset` and their path lengths in `along`. Returns how many.
+   * under `radius`, stopping at barrier vertices. Returns the size of `gathered`.
    */
-  private gather(v: number) {
-    const { position, vertices, barrier, distance, start, neighbours, length, radius, queued } =
-      this;
+  private walk(v: number) {
+    const { barrier, distance, start, neighbours, length, radius, queued } = this;
     distance[v] = 0;
     let { gathered, queue } = this;
     gathered[0] = v;
     let count = 1;
-    // Unvisited distances start at the cutoff. Restore only the touched
-    // entries when copying the final distances out of the FIFO search.
     let head = 0,
       size = 1;
     queue[0] = v;
@@ -236,10 +239,18 @@ class LocalFit {
         queued[k] = 1;
       }
     }
+    return count;
+  }
+
+  /** Store offsets and path lengths in the order the search reached each vertex. */
+  private gather(v: number) {
+    const count = this.search ? this.search(v) : this.walk(v);
+    const { position, vertices, gathered, distance, radius } = this;
     if (this.offset.length < count * 3) {
-      this.offset = new Float64Array(gathered.length * 3);
-      this.along = new Float64Array(gathered.length);
+      this.offset = new Float64Array(count * 6);
+      this.along = new Float64Array(count * 2);
     }
+    // Restore only the touched distances to the cutoff for the next anchor.
     const { offset, along } = this;
     const at = vertices[v] * 3;
     const px = position[at],

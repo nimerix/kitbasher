@@ -96,3 +96,47 @@ export function curvatureKernel(
     return out;
   };
 }
+
+/**
+ * The local smoothing graph is built directly in the kernel's memory.
+ * Each anchor has at most one queue entry per local vertex and each
+ * gathered vertex is returned once, in first-discovery order.
+ */
+export function smoothingKernel(count: number, edges: number, radius: number) {
+  if (count < 4096) return null;
+  const kernel = createKernel(12 * edges + 22 * count + 4);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  const gather = kernel.exports.gather as (...params: number[]) => number;
+  const length = new Float64Array(buffer, page, edges);
+  const distance = new Float64Array(buffer, page + length.byteLength, count).fill(radius);
+  const neighbours = new Uint32Array(buffer, distance.byteOffset + distance.byteLength, edges);
+  const start = new Uint32Array(buffer, neighbours.byteOffset + neighbours.byteLength, count + 1);
+  const gathered = new Uint32Array(buffer, start.byteOffset + start.byteLength, count);
+  const queue = gathered.byteOffset + gathered.byteLength;
+  const barrier = new Uint8Array(buffer, queue + count * 4, count);
+  const queued = barrier.byteOffset + barrier.byteLength;
+  return {
+    length,
+    distance,
+    neighbours,
+    start,
+    gathered,
+    barrier,
+    search(v: number) {
+      return gather(
+        v,
+        radius,
+        count,
+        start.byteOffset,
+        neighbours.byteOffset,
+        length.byteOffset,
+        barrier.byteOffset,
+        queue,
+        queued,
+        distance.byteOffset,
+        gathered.byteOffset,
+      );
+    },
+  };
+}

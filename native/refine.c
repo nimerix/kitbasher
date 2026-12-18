@@ -50,3 +50,35 @@ void ring(u32 v, u32 mark, double limit,
     out[5] = sxw;
     out[6] = syw;
 }
+
+// Visit the weighted neighbourhood of one smoothing anchor. The host clears
+// distance entries back to the radius while reading the gathered vertices.
+u32 gather(u32 v, double radius, u32 capacity, const u32 *start,
+           const u32 *neighbours, const double *length, const unsigned char *barrier,
+           u32 *queue, unsigned char *queued, double *distance, u32 *gathered) {
+    u32 count = 1, head = 0, size = 1;
+    distance[v] = 0;
+    gathered[0] = queue[0] = v;
+    queued[v] = 1;
+    while (size) {
+        const u32 w = queue[head];
+        if (++head == capacity) head = 0;
+        --size;
+        queued[w] = 0;
+        if (w != v && barrier[w]) continue;
+        const double d = distance[w];
+        for (u32 j = start[w]; j < start[w+1]; j++) {
+            const u32 k = neighbours[j];
+            const double next = d + length[j];
+            if (next >= distance[k]) continue;
+            if (distance[k] == radius) gathered[count++] = k;
+            distance[k] = next;
+            if (queued[k]) continue;
+            u32 slot = head + size++;
+            if (slot >= capacity) slot -= capacity;
+            queue[slot] = k;
+            queued[k] = 1;
+        }
+    }
+    return count;
+}

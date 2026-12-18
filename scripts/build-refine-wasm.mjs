@@ -33,6 +33,7 @@ try {
       '--no-entry',
       '--strip-all',
       '--export=ring',
+      '--export=gather',
       '--import-memory',
       '--stack-first',
       '-z',

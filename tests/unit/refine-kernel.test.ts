@@ -1,7 +1,8 @@
 import { SphereGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature';
-import { curvatureKernel } from '../../src/core/refine-kernel';
+import { smoothTargets } from '../../src/core/refine-smooth';
+import { curvatureKernel, smoothingKernel } from '../../src/core/refine-kernel';
 import { modelOf } from '../helpers/refine';
 
 describe('Refine curvature kernel', () => {
@@ -41,5 +42,33 @@ describe('Refine curvature kernel', () => {
     expect(read.mock.calls.length).toBeLessThan(mesh.weldedCount);
     expect(result.k1[0]).toBe(result.k1[2]);
     expect(result.along.slice(0, 3)).toEqual(result.along.slice(6));
+  });
+});
+
+describe('Refine smoothing kernel', () => {
+  it('matches the JavaScript walk across anchors, barriers and changes of edge length', () => {
+    const { mesh, topology, step } = modelOf(new SphereGeometry(3, 96, 64));
+    const vertices = Uint32Array.from(
+      { length: mesh.weldedCount - 50 },
+      (_, i) => mesh.weldedCount - 1 - i,
+    );
+    const free = Uint8Array.from(vertices, (v) => Number(v % 7 === 0));
+    const barrier = Uint8Array.from(mesh.crease, (_, v) => Number(v % 103 === 0));
+    for (const v of vertices) mesh.position[v * 3] += Math.sin(v) * 0.01;
+    const radius = step * 7;
+    expect(smoothingKernel(vertices.length, topology.neighbours.length, radius)).not.toBeNull();
+    const solve = () => smoothTargets(mesh, topology, vertices, free, radius, 2, barrier);
+    const actual = solve();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(Buffer.from(actual.buffer).equals(Buffer.from(solve().buffer))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('leaves small and oversized searches to the portable path', () => {
+    expect(smoothingKernel(200, 1200, 1)).toBeNull();
+    expect(smoothingKernel(4096, 12_000_000, 1)).toBeNull();
   });
 });
