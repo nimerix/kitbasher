@@ -1,0 +1,149 @@
+// Compare production builds, alternating order to limit warmup and thermal bias.
+// Each trial gets a fresh origin's storage, an empty HTTP cache and the same model files.
+import { resolve } from 'node:path';
+import { chromium } from '@playwright/test';
+import { BoxGeometry, Mesh } from 'three';
+import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { preview } from 'vite';
+
+const runs = Number(process.env.KITBASHER_LOAD_RUNS ?? 7);
+const directories = process.argv.length > 2 ? process.argv.slice(2) : ['dist'];
+const builds = [];
+const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
+const box = new Mesh(new BoxGeometry(20, 20, 20, 10, 10, 10));
+const stl = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
+
+async function measure(url, shaped) {
+  const page = await browser.newPage({ viewport: { width: 1440, height: 1000 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  try {
+    if (shaped) {
+      const network = await page.context().newCDPSession(page);
+      await network.send('Network.enable');
+      await network.send('Network.emulateNetworkConditions', {
+        offline: false,
+        latency: 40,
+        downloadThroughput: 10e6 / 8,
+        uploadThroughput: 5e6 / 8,
+      });
+    }
+    await page.addInitScript(() => {
+      // The sample uses non-indexed meshes. Wait for a draw to the visible buffer
+      // and the following animation frame, then verify that the mesh can be picked.
+      const proto = WebGL2RenderingContext.prototype;
+      const draw = proto.drawArrays;
+      proto.drawArrays = function (mode, first, count) {
+        draw.call(this, mode, first, count);
+        if (
+          mode === this.TRIANGLES &&
+          count >= 900 &&
+          this.canvas.matches?.('.viewport canvas') &&
+          !this.getParameter(this.FRAMEBUFFER_BINDING)
+        ) {
+          proto.drawArrays = draw;
+          requestAnimationFrame(() => performance.mark('sample-frame'));
+        }
+      };
+      const observer = new MutationObserver(() => {
+        if (document.querySelector('.part-row[data-part-id=shoulder-R].selected')) {
+          performance.mark('selected');
+          observer.disconnect();
+        }
+      });
+      observer.observe(document, {
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['class'],
+      });
+    });
+    await page.goto(url, { waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => performance.getEntriesByName('sample-frame').length);
+    const canvas = await page.locator('.viewport canvas').boundingBox();
+    await page.mouse.click(canvas.x + canvas.width * 0.62, canvas.y + canvas.height * 0.37);
+    await page.waitForFunction(() => performance.getEntriesByName('selected').length, null, {
+      timeout: 3000,
+    });
+    const results = await page.evaluate(() => {
+      const assets = performance.getEntriesByType('resource').filter((e) => e.name.endsWith('.js'));
+      return {
+        frameMs: performance.getEntriesByName('sample-frame')[0].startTime,
+        pickMs: performance.getEntriesByName('selected')[0].startTime,
+        jsBytes: assets.reduce((n, e) => n + e.encodedBodySize, 0),
+        decodedJsBytes: assets.reduce((n, e) => n + e.decodedBodySize, 0),
+      };
+    });
+    for (const count of [1, 20]) {
+      await page.getByRole('button', { name: 'Import parts', exact: true }).click();
+      await page.getByLabel('Choose model files').setInputFiles(
+        Array.from({ length: count }, (_, i) => ({
+          name: 'box-' + i + '.stl',
+          mimeType: 'model/stl',
+          buffer: stl,
+        })),
+      );
+      const submit = page
+        .getByRole('dialog')
+        .getByRole('button', { name: 'Import parts', exact: true });
+      await submit.waitFor();
+      const ms = await submit.evaluate((button, count) => {
+        const rows = () => document.querySelectorAll('.part-row').length;
+        const expected = rows() + count;
+        const start = performance.now();
+        return new Promise((resolve, reject) => {
+          const timeout = setTimeout(() => reject(new Error('Import did not finish')), 15000);
+          const observer = new MutationObserver(() => {
+            if (rows() !== expected) return;
+            observer.disconnect();
+            clearTimeout(timeout);
+            resolve(performance.now() - start);
+          });
+          observer.observe(document.body, { childList: true, subtree: true });
+          button.click();
+        });
+      }, count);
+      results[count === 1 ? 'singleMs' : 'batchMs'] = ms;
+    }
+    if (errors.length) throw new Error(errors.join('\n'));
+    return results;
+  } finally {
+    await page.close();
+  }
+}
+
+try {
+  for (const directory of directories) {
+    const server = await preview({
+      configFile: false,
+      appType: 'mpa',
+      build: { outDir: resolve(directory) },
+      preview: { host: '127.0.0.1', port: 0 },
+    });
+    builds.push({ directory, server, url: server.resolvedUrls.local[0] + 'workbench/' });
+  }
+  for (const shaped of [false, true]) {
+    const network = shaped ? '10 Mbps, 40 ms latency' : 'loopback';
+    for (const build of builds) build.rows = [];
+    for (let i = 0; i < runs; i++) {
+      for (const build of i % 2 ? [...builds].reverse() : builds) {
+        const row = await measure(build.url, shaped);
+        build.rows.push(row);
+        console.error(build.directory, network, i + 1, JSON.stringify(row));
+      }
+    }
+    for (const { directory, rows } of builds) {
+      const medians = Object.fromEntries(
+        Object.keys(rows[0]).map((key) => {
+          const values = rows.map((row) => row[key]).sort((a, b) => a - b);
+          return [key, values[Math.floor(runs / 2)]];
+        }),
+      );
+      console.log(
+        JSON.stringify({ directory, network, chrome: browser.version(), runs, medians, rows }),
+      );
+    }
+  }
+} finally {
+  await browser.close();
+  for (const { server } of builds) await server.close();
+}
