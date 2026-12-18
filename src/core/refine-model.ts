@@ -10,6 +10,7 @@ import {
   type RefineMesh,
   type RefineTopology,
   buildRefineMesh,
+  rebuildTopology,
   buildTopology,
   cloneRefineMesh,
   medianEdgeLength,
@@ -100,7 +101,12 @@ export function buildRefineModel(input: RefineModelInput): RefineModel {
 
 /** After a cut: rebuilds the topology and keeps the noise and step of `previous`. */
 export function modelFromMesh(mesh: RefineMesh, previous: RefineModel): RefineModel {
-  return { mesh, topology: buildTopology(mesh), noise: previous.noise, step: previous.step };
+  return {
+    mesh,
+    topology: rebuildTopology(mesh, previous.mesh, previous.topology),
+    noise: previous.noise,
+    step: previous.step,
+  };
 }
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');

@@ -4,7 +4,7 @@ import { reconstruct } from './reconstruct';
 import {
   type RefineMesh,
   type RefineTopology,
-  buildTopology,
+  rebuildTopology,
   cloneRefineMesh,
   moveVertex,
   sharedNormalAxes,
@@ -570,7 +570,7 @@ function cleanPass(
         corners[t * 3 + k] = v;
       }
     }
-    result.topology = buildTopology({ ...mesh, corners });
+    result.topology = rebuildTopology({ ...mesh, corners }, mesh, topology);
   }
   onProgress(1);
   // The working set is in ascending welded order, so the moved list is too.

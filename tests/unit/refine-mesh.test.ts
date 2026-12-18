@@ -8,6 +8,7 @@ import {
   InterleavedBufferAttribute,
   Matrix4,
   Quaternion,
+  SphereGeometry,
   Vector3,
 } from 'three';
 import {
@@ -17,6 +18,7 @@ import {
   foldedTriangles,
   medianEdgeLength,
   moveVertex,
+  rebuildTopology,
   setTriangle,
   vertexNormal,
   writeRefinedGeometry,
@@ -87,6 +89,26 @@ it('builds sorted topology for a closed mesh with two 40,000-valence vertices', 
   // A pole shares every edge with two triangles. Only its distinct
   // neighbours should reach the sort.
   expect(sortedRows).toEqual([count, count]);
+});
+
+it('copies only complete unchanged neighbour lists after a local cut', () => {
+  const geometry = new SphereGeometry(2, 144, 96).toNonIndexed();
+  const mesh = buildRefineMesh(geometry, new Matrix4());
+  const next = cloneRefineMesh(mesh, true);
+  splitEdge(next, 2000);
+  // The same geometry corner can acquire a different welded endpoint.
+  next.weldOf[next.corners[30000]] = next.weldOf[next.corners[30001]];
+  const expected = buildTopology(next);
+  const mask = new Uint8Array(mesh.triangleCount).fill(1);
+  mask.fill(0, 7000, 7500);
+  for (const scope of [undefined, mask]) {
+    const old = buildTopology(mesh, scope);
+    const updated = rebuildTopology(next, mesh, old);
+    for (const key of Object.keys(old) as (keyof typeof old)[]) {
+      expect(updated[key].buffer).not.toBe(old[key].buffer);
+      expect(Buffer.from(updated[key].buffer).equals(Buffer.from(expected[key].buffer))).toBe(true);
+    }
+  }
 });
 
 it('keeps each incident triangle and neighbour once on repeated and collapsed faces', () => {

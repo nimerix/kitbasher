@@ -2,7 +2,7 @@ import { cutAlongField } from './refine-cut';
 import {
   type RefineMesh,
   type RefineTopology,
-  buildTopology,
+  rebuildTopology,
   cloneRefineMesh,
   moveVertex,
   trimRefineMesh,
@@ -168,7 +168,7 @@ export function squareCorners(
   const movers: number[] = [];
   for (let v = 0; v < n; v++) if (solve.K[v] && weight[v] > 0 && !onEdge.has(v)) movers.push(v);
   const grown = trimRefineMesh(mesh);
-  const grownTopology = cut ? buildTopology(grown) : topology;
+  const grownTopology = cut ? rebuildTopology(grown, source, topology) : topology;
   const held = moveHoldingFolds(source, grown, grownTopology, children, movers, solve, weight);
   // Edge vertices where the rounding moved most of the way become creases, so later steps hold
   // them and shading keeps the edge sharp.

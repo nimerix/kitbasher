@@ -251,7 +251,68 @@ export function medianEdgeLength(mesh: RefineMesh): number {
 
 /** Topology of the mesh or just the marked triangles, retaining global IDs. */
 export function buildTopology(mesh: RefineMesh, painted?: Uint8Array): RefineTopology {
-  const { triangleStart, trianglesOf } = trianglesAround(mesh, painted);
+  return connect(mesh, trianglesAround(mesh, painted));
+}
+
+/** A cut or an edge flip only changes the neighbourhoods at the
+ * endpoints of the triangles it rewrites. Compare welded IDs, since
+ * two geometry vertices may share the same position. */
+export function rebuildTopology(
+  mesh: RefineMesh,
+  source: RefineMesh,
+  topology: RefineTopology,
+): RefineTopology {
+  const { weldedCount, triangleCount, corners, weldOf } = mesh;
+  if (
+    triangleCount < 16384 ||
+    source === mesh ||
+    source.weldedCount > weldedCount ||
+    source.triangleCount > triangleCount ||
+    topology.neighbourStart.length !== source.weldedCount + 1
+  )
+    return buildTopology(mesh);
+
+  const dirty = new Uint8Array(weldedCount);
+  const last = source.triangleCount * 3;
+  const old = source.corners,
+    ids = source.weldOf;
+  // Comparing and copying rows only pays off for a local change.
+  const limit = triangleCount / 8;
+  let changed = triangleCount - source.triangleCount;
+  if (changed > limit) return buildTopology(mesh);
+  for (let i = 0; i < last; i += 3) {
+    const a = ids[old[i]],
+      b = ids[old[i + 1]],
+      c = ids[old[i + 2]];
+    const x = weldOf[corners[i]],
+      y = weldOf[corners[i + 1]],
+      z = weldOf[corners[i + 2]];
+    if (a === x && b === y && c === z) continue;
+    if (++changed > limit) return buildTopology(mesh);
+    dirty[a] = dirty[b] = dirty[c] = 1;
+    dirty[x] = dirty[y] = dirty[z] = 1;
+  }
+  for (let i = last; i < triangleCount * 3; i++) dirty[weldOf[corners[i]]] = 1;
+  dirty.fill(1, source.weldedCount);
+  const rows = trianglesAround(mesh);
+  if (topology.trianglesOf.length !== last) {
+    for (let v = 0; v < source.weldedCount; v++) {
+      // A scoped topology may have omitted triangles on an unchanged vertex.
+      if (
+        rows.triangleStart[v + 1] - rows.triangleStart[v] !==
+        topology.triangleStart[v + 1] - topology.triangleStart[v]
+      )
+        dirty[v] = 1;
+    }
+  }
+  return connect(mesh, rows, { dirty, topology });
+}
+
+function connect(
+  mesh: RefineMesh,
+  { triangleStart, trianglesOf }: Pick<RefineTopology, 'triangleStart' | 'trianglesOf'>,
+  reuse?: { dirty: Uint8Array; topology: RefineTopology },
+): RefineTopology {
   const { weldedCount, weldOf, corners } = mesh;
   // Each incident triangle contributes at most two neighbours. Remove
   // duplicates while gathering so only unique neighbours need sorting.
@@ -259,7 +320,23 @@ export function buildTopology(mesh: RefineMesh, painted?: Uint8Array): RefineTop
   const seen = new Uint32Array(weldedCount);
   const neighbourStart = new Uint32Array(weldedCount + 1);
   let written = 0;
-  for (let v = 0; v < weldedCount; v++) {
+  for (let v = 0; v < weldedCount;) {
+    if (reuse && !reuse.dirty[v]) {
+      // A whole run of clean rows shares the same shift in the new array.
+      const offsets = reuse.topology.neighbourStart;
+      const start = offsets[v];
+      const delta = written - start;
+      do {
+        neighbourStart[v] = offsets[v] + delta;
+        v++;
+      } while (v < weldedCount && !reuse.dirty[v]);
+      const end = offsets[v];
+      if (end - start < 64) {
+        for (let k = start; k < end; k++) raw[k + delta] = reuse.topology.neighbours[k];
+      } else raw.set(reuse.topology.neighbours.subarray(start, end), written);
+      written += end - start;
+      continue;
+    }
     const from = written;
     neighbourStart[v] = from;
     const mark = v + 1;
@@ -274,6 +351,7 @@ export function buildTopology(mesh: RefineMesh, painted?: Uint8Array): RefineTop
       }
     }
     sortNeighborList(raw, from, written);
+    v++;
   }
   neighbourStart[weldedCount] = written;
   return { triangleStart, trianglesOf, neighbourStart, neighbours: raw.slice(0, written) };
