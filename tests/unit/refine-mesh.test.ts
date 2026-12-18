@@ -83,8 +83,27 @@ it('builds sorted topology for a closed mesh with two 40,000-valence vertices', 
       `pole ${pole}`,
     ).toBe(true);
   }
-  expect(cornerReads).toBeLessThanOrEqual(mesh.triangleCount * 18);
-  expect(sortedRows).toEqual([2 * count, 2 * count]);
+  expect(cornerReads).toBeLessThanOrEqual(mesh.triangleCount * 15);
+  // A pole shares every edge with two triangles. Only its distinct
+  // neighbours should reach the sort.
+  expect(sortedRows).toEqual([count, count]);
+});
+
+it('keeps each incident triangle and neighbour once on repeated and collapsed faces', () => {
+  const mesh = buildRefineMesh(
+    new BufferGeometry()
+      .setAttribute(
+        'position',
+        new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 3, 3]), 3),
+      )
+      .setIndex([0, 1, 2, 0, 1, 2, 1, 1, 2, 3, 3, 3]),
+    new Matrix4(),
+  );
+  const topology = buildTopology(mesh);
+  expect([...topology.triangleStart]).toEqual([0, 2, 5, 8, 9]);
+  expect([...topology.trianglesOf]).toEqual([0, 1, 0, 1, 2, 0, 1, 2, 3]);
+  expect([...topology.neighbourStart]).toEqual([0, 2, 4, 6, 6]);
+  expect([...topology.neighbours]).toEqual([1, 2, 0, 2, 0, 1]);
 });
 
 const cases = [

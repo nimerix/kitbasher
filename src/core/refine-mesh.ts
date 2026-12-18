@@ -7,6 +7,7 @@ import {
   type TypedArray,
 } from 'three';
 import { weldedPositionIndex } from './mesh-topology';
+import { packedVectors, setMeshBounds } from './mesh-arrays';
 
 const unused = 0xffffffff;
 
@@ -55,9 +56,15 @@ export function buildRefineMesh(geometry: BufferGeometry, matrixWorld: Matrix4):
   const index = geometry.index;
   const { indices, vertices: weldedCount } = weldedPositionIndex(geometry);
   const vertexCount = position.count;
-  const corners = index ? Uint32Array.from(index.array) : Uint32Array.from(indices, (_, i) => i);
-  const weldOf = new Uint32Array(vertexCount).fill(unused);
-  for (let i = 0; i < indices.length; i++) weldOf[corners[i]] = indices[i];
+  // For triangle soup each corner is its own vertex, so welding has already
+  // produced the exact map needed by the editable mesh.
+  const corners = index ? new Uint32Array(index.array) : new Uint32Array(indices.length);
+  const weldOf = index ? new Uint32Array(vertexCount).fill(unused) : indices;
+  if (index) {
+    for (let i = 0; i < indices.length; i++) weldOf[corners[i]] = indices[i];
+  } else {
+    for (let i = 0; i < corners.length; i++) corners[i] = i;
+  }
   const world = new Float64Array(weldedCount * 3);
   const seen = new Uint8Array(weldedCount);
   const e = matrixWorld.elements;
@@ -65,20 +72,24 @@ export function buildRefineMesh(geometry: BufferGeometry, matrixWorld: Matrix4):
   // Each welded vertex takes the lowest geometry vertex's position, as write-back's representative.
   for (let vertex = 0; vertex < vertexCount; vertex++) {
     // Every stored vertex counts: an unreferenced one still sets the scale write-back rounds at.
-    for (let axis = 0; axis < 3; axis++)
-      largest = Math.max(largest, Math.abs(decoded(position, vertex, axis)));
+    const x = position.getX(vertex),
+      y = position.getY(vertex),
+      z = position.getZ(vertex);
+    largest = Math.max(largest, Math.abs(x), Math.abs(y), Math.abs(z));
     const welded = weldOf[vertex];
     if (welded === unused) continue;
     if (seen[welded]) continue;
     seen[welded] = 1;
-    worldOf(position, vertex, e, world, welded * 3);
+    transform(x, y, z, e, world, welded * 3);
   }
   let frobenius = 0;
   for (const k of [0, 1, 2, 4, 5, 6, 8, 9, 10]) frobenius += e[k] * e[k];
   const source = geometry.getAttribute('color');
   const colorSize = source ? source.itemSize : 0;
   let color: Float32Array | null = null;
-  if (source) {
+  const colors = packedVectors(geometry, 'color');
+  if (colors && colors.length === vertexCount * 3) color = colors.slice();
+  else if (source) {
     color = new Float32Array(vertexCount * colorSize);
     for (let v = 0; v < vertexCount; v++)
       for (let k = 0; k < colorSize; k++) color[v * colorSize + k] = decoded(source, v, k);
@@ -111,9 +122,17 @@ function worldOf(
   out: Float64Array,
   offset: number,
 ) {
-  const x = position.getX(vertex),
-    y = position.getY(vertex),
-    z = position.getZ(vertex);
+  transform(position.getX(vertex), position.getY(vertex), position.getZ(vertex), e, out, offset);
+}
+
+function transform(
+  x: number,
+  y: number,
+  z: number,
+  e: number[],
+  out: Float64Array,
+  offset: number,
+) {
   out[offset] = e[0] * x + e[4] * y + e[8] * z + e[12];
   out[offset + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
   out[offset + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
@@ -182,21 +201,26 @@ export function sliverTriangle(mesh: RefineMesh, t: number, twiceArea = 2 * tria
 function trianglesAround(mesh: RefineMesh) {
   const { weldedCount, triangleCount, weldOf, corners } = mesh;
   const start = new Uint32Array(weldedCount + 1);
-  const each = (visit: (welded: number, triangle: number) => void) => {
-    for (let t = 0; t < triangleCount; t++) {
-      const a = weldOf[corners[t * 3]],
-        b = weldOf[corners[t * 3 + 1]],
-        c = weldOf[corners[t * 3 + 2]];
-      visit(a, t);
-      if (b !== a) visit(b, t);
-      if (c !== a && c !== b) visit(c, t);
-    }
-  };
-  each((welded) => start[welded + 1]++);
-  for (let v = 0; v < weldedCount; v++) start[v + 1] += start[v];
+  for (let t = 0; t < triangleCount; t++) {
+    const a = weldOf[corners[t * 3]],
+      b = weldOf[corners[t * 3 + 1]],
+      c = weldOf[corners[t * 3 + 2]];
+    start[a]++;
+    if (b !== a) start[b]++;
+    if (c !== a && c !== b) start[c]++;
+  }
+  for (let v = 1; v <= weldedCount; v++) start[v] += start[v - 1];
   const triangles = new Uint32Array(start[weldedCount]);
-  const fill = start.slice(0, weldedCount);
-  each((welded, t) => (triangles[fill[welded]++] = t));
+  // Fill in reverse so each list stays in triangle order and the final
+  // write pointer is the start of that vertex's incidence list.
+  for (let t = triangleCount - 1; t >= 0; t--) {
+    const a = weldOf[corners[t * 3]],
+      b = weldOf[corners[t * 3 + 1]],
+      c = weldOf[corners[t * 3 + 2]];
+    triangles[--start[a]] = t;
+    if (b !== a) triangles[--start[b]] = t;
+    if (c !== a && c !== b) triangles[--start[c]] = t;
+  }
   return { triangleStart: start, trianglesOf: triangles };
 }
 
@@ -204,56 +228,53 @@ function trianglesAround(mesh: RefineMesh) {
 export function medianEdgeLength(mesh: RefineMesh): number {
   const { position, triangleCount } = mesh;
   const stride = Math.max(1, Math.ceil(triangleCount / 20000));
-  const lengths: number[] = [];
+  const lengths = new Float64Array(3 * Math.ceil(triangleCount / stride));
+  let at = 0;
   for (let t = 0; t < triangleCount; t += stride)
     for (let k = 0; k < 3; k++) {
       const a = weldedCorner(mesh, t, k as 0 | 1 | 2) * 3,
         b = weldedCorner(mesh, t, ((k + 1) % 3) as 0 | 1 | 2) * 3;
-      lengths.push(
-        Math.hypot(
-          position[a] - position[b],
-          position[a + 1] - position[b + 1],
-          position[a + 2] - position[b + 2],
-        ),
+      lengths[at++] = Math.hypot(
+        position[a] - position[b],
+        position[a + 1] - position[b + 1],
+        position[a + 2] - position[b + 2],
       );
     }
-  lengths.sort((x, y) => x - y);
+  lengths.sort();
   return lengths.length ? lengths[lengths.length >> 1] : 0;
 }
 
 export function buildTopology(mesh: RefineMesh): RefineTopology {
   const { triangleStart, trianglesOf } = trianglesAround(mesh);
-  const { weldedCount, triangleCount, weldOf, corners } = mesh;
-  // Each triangle edge is stored in both directions, then sorted and deduplicated per vertex.
-  const start = new Uint32Array(weldedCount + 1);
-  const each = (visit: (a: number, b: number) => void) => {
-    for (let c = 0; c < triangleCount * 3; c++) {
-      const a = weldOf[corners[c]],
-        b = weldOf[corners[c % 3 === 2 ? c - 2 : c + 1]];
-      if (a !== b) visit(a, b);
-    }
-  };
-  each((a, b) => (start[a + 1]++, start[b + 1]++));
-  for (let v = 0; v < weldedCount; v++) start[v + 1] += start[v];
-  const raw = new Uint32Array(start[weldedCount]);
-  const fill = start.slice(0, weldedCount);
-  each((a, b) => ((raw[fill[a]++] = b), (raw[fill[b]++] = a)));
+  const { weldedCount, weldOf, corners } = mesh;
+  // Each incident triangle contributes at most two neighbours. Remove
+  // duplicates while gathering so only unique neighbours need sorting.
+  const raw = new Uint32Array(trianglesOf.length * 2);
+  const seen = new Uint32Array(weldedCount);
   const neighbourStart = new Uint32Array(weldedCount + 1);
   let written = 0;
   for (let v = 0; v < weldedCount; v++) {
-    const from = start[v],
-      to = start[v + 1];
-    if (to - from >= 24) raw.subarray(from, to).sort();
+    const from = written;
+    neighbourStart[v] = from;
+    const mark = v + 1;
+    seen[v] = mark;
+    for (let j = triangleStart[v]; j < triangleStart[v + 1]; j++) {
+      const at = trianglesOf[j] * 3;
+      for (let k = at; k < at + 3; k++) {
+        const w = weldOf[corners[k]];
+        if (seen[w] === mark) continue;
+        seen[w] = mark;
+        raw[written++] = w;
+      }
+    }
+    if (written - from >= 24) raw.subarray(from, written).sort();
     else
-      for (let i = from + 1; i < to; i++) {
+      for (let i = from + 1; i < written; i++) {
         const value = raw[i];
         let j = i - 1;
         for (; j >= from && raw[j] > value; j--) raw[j + 1] = raw[j];
         raw[j + 1] = value;
       }
-    neighbourStart[v] = written;
-    for (let i = from; i < to; i++)
-      if (i === from || raw[i] !== raw[i - 1]) raw[written++] = raw[i];
   }
   neighbourStart[weldedCount] = written;
   return { triangleStart, trianglesOf, neighbourStart, neighbours: raw.slice(0, written) };
@@ -420,7 +441,8 @@ export function foldedTriangles(
  * `owner` is scratch space of -1 per welded vertex, left as found.
  */
 function fansAround(mesh: RefineMesh, welded: number, triangles: Uint32Array, owner: Int32Array) {
-  const fan = Int32Array.from(triangles, (_, i) => i);
+  const fan = new Int32Array(triangles.length);
+  for (let i = 0; i < fan.length; i++) fan[i] = i;
   const root = (i: number) => {
     while (fan[i] !== i) i = fan[i] = fan[fan[i]];
     return i;
@@ -435,7 +457,8 @@ function fansAround(mesh: RefineMesh, welded: number, triangles: Uint32Array, ow
     }
   for (const t of triangles)
     for (const k of [0, 1, 2] as const) owner[weldedCorner(mesh, t, k)] = -1;
-  return Int32Array.from(fan, (_, i) => root(i));
+  for (let i = 0; i < fan.length; i++) fan[i] = root(i);
+  return fan;
 }
 
 type Attribute = BufferAttribute | InterleavedBufferAttribute;
@@ -605,8 +628,12 @@ export function writeRefinedGeometry(
   const finish = () => {
     if (index) result.setIndex(new BufferAttribute(index, 1));
     if (omit?.length) omitDetached(result, omit);
-    result.computeBoundingBox();
-    result.computeBoundingSphere();
+    const positions = packedVectors(result, 'position');
+    if (positions) setMeshBounds(result, positions);
+    else {
+      result.computeBoundingBox();
+      result.computeBoundingSphere();
+    }
     return result;
   };
   if (unchanged(mesh)) {
@@ -661,39 +688,35 @@ export function writeRefinedGeometry(
     local[v * 3 + 2] = inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14];
   }
 
-  // Fan of each triangle around a moved vertex, aligned with `trianglesOf`, and of each corner.
   const { triangleStart, trianglesOf } = topology ?? trianglesAround(mesh);
-  const triangleFan = new Int32Array(trianglesOf.length);
-  const cornerFan = new Int32Array(cornerCount).fill(-1);
   const owner = new Int32Array(weldedCount).fill(-1);
-  for (let v = 0; v < weldedCount; v++) {
-    if (!touched[v]) continue;
-    const triangles = trianglesOf.subarray(triangleStart[v], triangleStart[v + 1]);
-    const fan = fansAround(mesh, v, triangles, owner);
-    triangleFan.set(fan, triangleStart[v]);
-    for (let i = 0; i < triangles.length; i++)
-      for (const k of [0, 1, 2] as const) {
-        const c = triangles[i] * 3 + k;
-        if (weldOf[corners[c]] === v) cornerFan[c] = fan[i];
-      }
-  }
-
-  // Output vertex of each corner, and the geometry vertex and corner each output vertex copies.
-  let from: Uint32Array, normalFrom: Int32Array;
-  if (index) {
+  // Indexed faces may need extra vertices where a crease splits a normal
+  // fan. On triangle soup each corner already has an independent normal.
+  let from: Uint32Array;
+  const triangleFan = index ? new Int32Array(trianglesOf.length) : null;
+  if (index && triangleFan) {
+    const cornerFan = new Int32Array(cornerCount).fill(-1);
+    for (let v = 0; v < weldedCount; v++) {
+      if (!touched[v]) continue;
+      const triangles = trianglesOf.subarray(triangleStart[v], triangleStart[v + 1]);
+      const fan = fansAround(mesh, v, triangles, owner);
+      triangleFan.set(fan, triangleStart[v]);
+      for (let i = 0; i < triangles.length; i++)
+        for (let k = 0; k < 3; k++) {
+          const c = triangles[i] * 3 + k;
+          if (weldOf[corners[c]] === v) cornerFan[c] = fan[i];
+        }
+    }
     const vertexOf = index;
-    normalFrom = new Int32Array(vertexCount).fill(-1);
     const claimed = new Int32Array(vertexCount).fill(-1);
     const appended = new Map<number, number>();
     const appendedFrom: number[] = [];
-    const appendedNormal: number[] = [];
     for (let c = 0; c < cornerCount; c++) {
       const g = corners[c];
       const fan = cornerFan[c];
       if (fan < 0 || claimed[g] === fan) continue;
       if (claimed[g] < 0) {
         claimed[g] = fan;
-        normalFrom[g] = c;
         continue;
       }
       const key = g * cornerCount + fan;
@@ -702,21 +725,15 @@ export function writeRefinedGeometry(
         vertex = vertexCount + appendedFrom.length;
         appended.set(key, vertex);
         appendedFrom.push(g);
-        appendedNormal.push(c);
       }
       vertexOf[c] = vertex;
     }
     from = new Uint32Array(vertexCount + appendedFrom.length);
     for (let g = 0; g < vertexCount; g++) from[g] = g;
     from.set(appendedFrom, vertexCount);
-    const normals = new Int32Array(from.length);
-    normals.set(normalFrom);
-    normals.set(appendedNormal, vertexCount);
-    normalFrom = normals;
   } else {
     // One output vertex per corner, so an unsplit source triangle keeps its own slots.
     from = corners.subarray(0, cornerCount);
-    normalFrom = Int32Array.from(cornerFan, (fan, c) => (fan >= 0 ? c : -1));
   }
 
   const count = from.length;
@@ -725,12 +742,15 @@ export function writeRefinedGeometry(
   for (let v = 0; v < weldedCount && !promote; v++) promote = touched[v] === 1;
   const position = vertexOutput(sourcePosition, count, promote);
   const outPosition = position.target;
+  const normal = vertexOutput(sourceNormal, count, promote);
   for (let i = 0; i < count; i++) {
     const g = from[i];
     const v = weldOf[g];
     if (copies[g] !== unused) position.copy(copies[g], i);
     else if (restored[v]) position.copy(g < sourceVertexCount ? g : representative[v], i);
     else outPosition.setXYZ(i, local[v * 3], local[v * 3 + 1], local[v * 3 + 2]);
+    const original = copies[g] !== unused ? copies[g] : g < sourceVertexCount ? g : unused;
+    if (original !== unused) normal.copy(original, i);
   }
 
   // Normal of each corner at a moved vertex: area-weighted over its fan, from positions as written.
@@ -739,41 +759,41 @@ export function writeRefinedGeometry(
     outPosition.array[(index ? index[c] : c) * stride + axis] as number;
   const cross = (t: number, out: Float64Array, offset: number) => {
     const a = t * 3;
-    const u = [0, 1, 2].map((axis) => at(a + 1, axis) - at(a, axis)),
-      w = [0, 1, 2].map((axis) => at(a + 2, axis) - at(a, axis));
-    out[offset] += u[1] * w[2] - u[2] * w[1];
-    out[offset + 1] += u[2] * w[0] - u[0] * w[2];
-    out[offset + 2] += u[0] * w[1] - u[1] * w[0];
+    const ux = at(a + 1, 0) - at(a, 0),
+      uy = at(a + 1, 1) - at(a, 1),
+      uz = at(a + 1, 2) - at(a, 2);
+    const wx = at(a + 2, 0) - at(a, 0),
+      wy = at(a + 2, 1) - at(a, 1),
+      wz = at(a + 2, 2) - at(a, 2);
+    out[offset] += uy * wz - uz * wy;
+    out[offset + 1] += uz * wx - ux * wz;
+    out[offset + 2] += ux * wy - uy * wx;
   };
-  const cornerNormal = new Float32Array(cornerCount * 3);
+  // Only moved vertices need new normals. Write them directly to the
+  // result, keeping the original float32 rounding even on promoted output.
+  const unit = new Float32Array(3);
+  let sum = new Float64Array(48);
   for (let v = 0; v < weldedCount; v++) {
     if (!touched[v]) continue;
     const begin = triangleStart[v],
       end = triangleStart[v + 1];
-    const sum = new Float64Array((end - begin) * 3);
-    for (let i = begin; i < end; i++) cross(trianglesOf[i], sum, triangleFan[i] * 3);
-    for (let i = begin; i < end; i++)
-      for (const k of [0, 1, 2] as const) {
-        const c = trianglesOf[i] * 3 + k;
+    const triangles = trianglesOf.subarray(begin, end);
+    const fan = triangleFan
+      ? triangleFan.subarray(begin, end)
+      : fansAround(mesh, v, triangles, owner);
+    const size = triangles.length * 3;
+    if (sum.length < size) sum = new Float64Array(size);
+    else sum.fill(0, 0, size);
+    for (let i = 0; i < triangles.length; i++) cross(triangles[i], sum, fan[i] * 3);
+    for (let i = 0; i < triangles.length; i++) {
+      const f = fan[i] * 3;
+      normalizeInto(sum[f], sum[f + 1], sum[f + 2], unit);
+      for (let k = 0; k < 3; k++) {
+        const c = triangles[i] * 3 + k;
         if (weldOf[corners[c]] !== v) continue;
-        const f = triangleFan[i] * 3;
-        normalizeInto(sum[f], sum[f + 1], sum[f + 2], cornerNormal.subarray(c * 3, c * 3 + 3));
+        normal.target.setXYZ(index ? index[c] : c, unit[0], unit[1], unit[2]);
       }
-  }
-
-  const normal = vertexOutput(sourceNormal, count, promote);
-  for (let i = 0; i < count; i++) {
-    const g = from[i];
-    const c = normalFrom[i];
-    const normalSource = copies[g] !== unused ? copies[g] : g < sourceVertexCount ? g : unused;
-    if (c >= 0)
-      normal.target.setXYZ(
-        i,
-        cornerNormal[c * 3],
-        cornerNormal[c * 3 + 1],
-        cornerNormal[c * 3 + 2],
-      );
-    else if (normalSource !== unused) normal.copy(normalSource, i);
+    }
   }
 
   result.setAttribute('position', outPosition);
