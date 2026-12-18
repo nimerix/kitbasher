@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
   refine: ['ring', 'gather'],
-  warp: ['solve', 'nearest'],
+  warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin'],
 })) {
   const dir = mkdtempSync(join(tmpdir(), `kitbasher-${name}-`));
   const object = join(dir, 'kernel.o');

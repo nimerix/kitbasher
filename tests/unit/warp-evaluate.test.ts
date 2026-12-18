@@ -3,6 +3,7 @@ import { BoxGeometry, BufferAttribute, BufferGeometry, Matrix4, SphereGeometry }
 import { bindPoint } from '../../src/core/warp-bind';
 import { weldedPositionIndex, hasClosedEdges } from '../../src/core/mesh-topology';
 import { buildWarpModelJob } from '../../src/core/warp-job';
+import { warpEvaluationKernels } from '../../src/core/warp-kernel';
 import { buildWarpModel, type WarpModel, type WarpModelInput } from '../../src/core/warp-model';
 import {
   createWarpOutput,
@@ -236,6 +237,47 @@ describe('evaluateWarp', () => {
 });
 
 describe('drag frames', () => {
+  it.each([false, true])(
+    'matches the portable path through drags and fold checks (indexed %s)',
+    async (indexed) => {
+      const g = new SphereGeometry(10, 128, 96);
+      const matrix = new Matrix4().makeScale(-1.7, 0.7, 2).setPosition(3, -4, 6);
+      const input = inputOf(
+        indexed ? g : g.toNonIndexed(),
+        Array.from({ length: 16000 }, (_, i) => 1000 + i),
+        matrix,
+      );
+      const model = await buildWarpModel({ ...input, feather: 0.7 });
+      const { compiled, sums, flat } = warpEvaluationKernels(model);
+      expect(compiled).not.toBeNull();
+      expect(indexed ? sums : flat).toBeTypeOf('function');
+      const state = warp(model, [2, 0.1, 0]);
+      const detail = {
+        vertices: model.region.interior.slice(3, 5),
+        delta: Float64Array.of(1.5, -0.2, 1, 0.3, -0.4, 0.1),
+      };
+      const actual = createWarpOutput(model);
+      const reference = { ...model };
+      vi.stubGlobal('WebAssembly', undefined);
+      try {
+        // The first output already owns its compiled kernels. This second
+        // model builds its own scratch space with only the portable path.
+        const expected = createWarpOutput(reference);
+        for (const folds of [false, true, false]) {
+          state.positions[0] += 0.05;
+          const flipped = evaluateWarp(model, state, actual, folds, detail);
+          expect(evaluateWarp(reference, state, expected, folds, detail)).toEqual(flipped);
+          for (const key of ['positions', 'normals', 'moved'] as const)
+            expect(
+              Buffer.from(actual[key]!.buffer).equals(Buffer.from(expected[key]!.buffer)),
+            ).toBe(true);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   const sources = () => [
     new SphereGeometry(10, 64, 48),
     new SphereGeometry(10, 64, 48).toNonIndexed(),

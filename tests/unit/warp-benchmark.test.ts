@@ -89,12 +89,14 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
 
       const frames: number[] = [],
         bytes: number[] = [];
+      let firstFrameMs = 0;
       for (let frame = 0; frame < 40; frame++) {
         const versions = attributes().map((attribute) => attribute.version);
         const target: Vec3 = [point[0] + 0.05 * (frame + 1), point[1], point[2]];
         const start = performance.now();
         editor().moveWarpPoints([{ id, target }], 'drag');
         const ms = performance.now() - start;
+        if (!frame) firstFrameMs = ms;
         if (frame >= 5) {
           frames.push(ms);
           bytes.push(uploaded(versions));
@@ -145,6 +147,7 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
         gridNodes: model.grid.nodes.length,
         gridMs,
         addPointMs,
+        firstFrameMs,
         frameMedianMs: median(frames),
         frameP95Ms: p95(frames),
         trailMm,
@@ -221,10 +224,12 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
       const handle = editor().warp!.points[0];
       const id = handle.id;
       const frames: number[] = [];
+      let firstFrameMs = 0;
       for (let frame = 0; frame < 60; frame++) {
         const target: Vec3 = [point[0], point[1] + 0.05 * (frame + 1), point[2]];
         const start = performance.now();
         editor().moveWarpPoints([{ id, target }], 'drag');
+        if (!frame) firstFrameMs = performance.now() - start;
         if (frame >= 10) frames.push(performance.now() - start);
       }
       const endStart = performance.now();
@@ -248,6 +253,7 @@ it.skipIf(!process.env.KITBASHER_WARP_BENCH)(
         guidedNodes: handle.reach && handle.reach.activation > 0 ? handle.reach.node.length : 0,
         gridMs,
         addPointMs,
+        firstFrameMs,
         frameMedianMs: frames[frames.length >> 1],
         frameP95Ms: frames[Math.floor(frames.length * 0.95)],
         endMs,

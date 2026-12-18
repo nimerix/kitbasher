@@ -1,3 +1,4 @@
+import type { WarpModel } from './warp-model';
 import { kernelFactory, page } from './geometry-kernel';
 import binary from './warp-wasm';
 
@@ -136,4 +137,170 @@ export function nearestWarpNodes(
   )
     ? { foundNode, foundDist, count }
     : null;
+}
+
+/** Dense indexed previews accumulate normals in face order. Copying a
+ * whole position buffer is only worthwhile for a large affected patch. */
+function normalKernel(model: WarpModel, used: number) {
+  const { index, region, positions } = model;
+  const { interiorVertices, faces } = region;
+  if (!index || positions.length % 3 || positions.length > 12 * interiorVertices.length)
+    return null;
+  const bytes = faces.length * 12 + positions.length * 8;
+  const kernel = createKernel(bytes, used);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  const corners = new Uint32Array(buffer, page, faces.length * 3);
+  for (let i = 0; i < faces.length; i++) {
+    for (let k = 0; k < 3; k++) {
+      const g = index[faces[i] * 3 + k];
+      if (!(3 * g + 2 < positions.length)) return null;
+      corners[i * 3 + k] = g;
+    }
+  }
+  const points = new Float32Array(buffer, page + corners.byteLength, positions.length);
+  const sums = new Float32Array(buffer, points.byteOffset + points.byteLength, positions.length);
+  const run = kernel.exports.normalSum as (...args: number[]) => void;
+  return (values: Float32Array) => {
+    if (values.length !== points.length) return null;
+    points.set(values);
+    run(
+      corners.length,
+      corners.byteOffset,
+      points.byteOffset,
+      sums.byteOffset,
+      positions.length / 3,
+    );
+    return sums;
+  };
+}
+
+/** For unindexed scans, pack just the consecutive runs of painted faces.
+ * Avoid a copy per triangle on sparse, fragmented selections. */
+function flatKernel(model: WarpModel, used: number) {
+  const { faces } = model.region;
+  if (model.index) return null;
+  const spans: { from: number; end: number; offset: number; normals: Float32Array }[] = [];
+  const pairs: number[] = [];
+  for (let i = 0; i < faces.length;) {
+    let j = i + 1;
+    while (j < faces.length && faces[j] === faces[j - 1] + 1) j++;
+    pairs.push(i, j);
+    if (pairs.length * 32 > faces.length || (faces[j - 1] + 1) * 9 > model.positions.length)
+      return null;
+    i = j;
+  }
+  const kernel = createKernel(faces.length * 2 * 9 * 4, used);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  const points = new Float32Array(buffer, page, faces.length * 9);
+  const normals = new Float32Array(buffer, page + points.byteLength, points.length);
+  for (let i = 0; i < pairs.length; i += 2) {
+    const a = pairs[i],
+      b = pairs[i + 1];
+    spans.push({
+      from: faces[a] * 9,
+      end: (faces[b - 1] + 1) * 9,
+      offset: a * 9,
+      normals: normals.subarray(a * 9, b * 9),
+    });
+  }
+  const run = kernel.exports.flat as (...args: number[]) => number;
+  return (positions: Float32Array, out: Float32Array) => {
+    if (positions.length !== model.positions.length || out.length !== model.positions.length)
+      return false;
+    for (const span of spans) points.set(positions.subarray(span.from, span.end), span.offset);
+    if (!run(points.length / 3, points.byteOffset, normals.byteOffset)) return false;
+    for (const span of spans) out.set(span.normals, span.from);
+    return true;
+  };
+}
+
+/** Compact only the immutable bindings used by the interior. Maps and
+ * shifts are written directly into the module on each drag frame. */
+function skinKernel(model: WarpModel) {
+  const { region, binding, restWorld } = model;
+  const n = model.grid.nodes.length,
+    v = region.interior.length;
+  if (
+    v < 4096 ||
+    binding.node.length !== 4 * region.weldedCount ||
+    binding.weight.length !== binding.node.length ||
+    restWorld.length !== 3 * region.weldedCount ||
+    binding.base.length !== restWorld.length ||
+    binding.half.length !== 3 * n
+  )
+    return null;
+  const bytes = restWorld.byteLength + 8 * (3 * v + 18 * n) + 4 * 9 * v;
+  const kernel = createKernel(bytes);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  let at = page;
+  const doubles = (count: number) => {
+    const view = new Float64Array(buffer, at, count);
+    at += view.byteLength;
+    return view;
+  };
+  const world = doubles(restWorld.length),
+    map = doubles(9 * n),
+    shift = doubles(3 * n),
+    nodePos = doubles(3 * n),
+    half = doubles(3 * n),
+    base = doubles(3 * v);
+  world.set(restWorld);
+  half.set(binding.half);
+  const vertices = new Uint32Array(buffer, at, v);
+  at += vertices.byteLength;
+  const node = new Uint32Array(buffer, at, v * 4);
+  at += node.byteLength;
+  const weight = new Float32Array(buffer, at, v * 4);
+  vertices.set(region.interior);
+  const moved = new Uint8Array(region.weldedCount);
+  for (let i = 0; i < v; i++) {
+    const g = vertices[i];
+    if (g >= region.weldedCount) return null;
+    moved[g] = 1;
+    for (let k = 0; k < 4; k++) {
+      const id = binding.node[4 * g + k];
+      if (id !== 0xffffffff && id >= n) return null;
+      node[4 * i + k] = id;
+      weight[4 * i + k] = binding.weight[4 * g + k];
+    }
+    for (let k = 0; k < 3; k++) base[3 * i + k] = binding.base[3 * g + k];
+  }
+  const run = kernel.exports.skin as (...args: number[]) => number;
+  return {
+    world,
+    map,
+    shift,
+    moved,
+    apply: (positions: Float64Array) => {
+      if (positions.length !== nodePos.length) return false;
+      nodePos.set(positions);
+      return run(
+        v,
+        vertices.byteOffset,
+        node.byteOffset,
+        weight.byteOffset,
+        base.byteOffset,
+        half.byteOffset,
+        map.byteOffset,
+        shift.byteOffset,
+        nodePos.byteOffset,
+        world.byteOffset,
+      );
+    },
+  };
+}
+
+/** Limit the combined module memory for each cached preview to 128 MiB. */
+export function warpEvaluationKernels(model: WarpModel) {
+  const compiled = skinKernel(model);
+  const used = compiled?.world.buffer.byteLength ?? 0;
+  const normals = model.normals && model.region.faces.length >= 8192;
+  return {
+    compiled,
+    sums: normals ? normalKernel(model, used) : null,
+    flat: normals ? flatKernel(model, used) : null,
+  };
 }

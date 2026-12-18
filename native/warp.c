@@ -148,3 +148,79 @@ u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
     }
     return 1;
 }
+
+// Area-weighted normals in triangle order. Each addition rounds to Float32,
+// as when accumulating directly into the render attribute.
+typedef struct { float x, y, z; } Vertex;
+void normalSum(u32 count, const u32 *corners, const Vertex *positions,
+               Vertex *normals, u32 vertexCount) {
+    for (u32 i = 0; i < vertexCount; i++) normals[i] = (Vertex){0,0,0};
+    for (u32 i = 0; i < count; i += 3) {
+        const Vertex a = positions[corners[i]];
+        const Vertex b = positions[corners[i+1]];
+        const Vertex c = positions[corners[i+2]];
+        const double ux = (double)b.x-a.x, uy = (double)b.y-a.y, uz = (double)b.z-a.z;
+        const double vx = (double)c.x-a.x, vy = (double)c.y-a.y, vz = (double)c.z-a.z;
+        const double x = uy*vz-uz*vy, y = uz*vx-ux*vz, z = ux*vy-uy*vx;
+        for (u32 j = i; j < i+3; j++) {
+            Vertex *v = normals + corners[j];
+            v->x += x; v->y += y; v->z += z;
+        }
+    }
+}
+
+u32 flat(u32 count, const Vertex *positions, Vertex *normals) {
+    for (u32 i = 0; i < count; i += 3) {
+        const Vertex a = positions[i], b = positions[i+1], c = positions[i+2];
+        const double ux = (double)b.x-a.x, uy = (double)b.y-a.y, uz = (double)b.z-a.z;
+        const double vx = (double)c.x-a.x, vy = (double)c.y-a.y, vz = (double)c.z-a.z;
+        const double x = uy*vz-uz*vy, y = uz*vx-ux*vz, z = ux*vy-uy*vx;
+        const double length = __builtin_sqrt(x*x+y*y+z*z);
+        if (!(length > 0)) return 0;
+        normals[i] = normals[i+1] = normals[i+2] = (Vertex){x/length, y/length, z/length};
+    }
+    return 1;
+}
+
+// Four-node blend in binding order. The one-node case uses the exact
+// displacement from the pivot so a handle's own vertex lands on it.
+u32 skin(u32 count, const u32 *vertices, const u32 *nodes,
+         const float *weights, const Point *base, const Point *half,
+         const double *maps, const Point *shifts, const Point *positions,
+         Point *world) {
+    const u32 none = 0xffffffffu;
+    for (u32 i = 0; i < count; i++) {
+        const u32 j = i*4, n = nodes[j];
+        const Point a = base[i];
+        if (nodes[j+1] == none && n != none && weights[j] > 0) {
+            const double *r = maps + n*9;
+            const Point h = half[n], b = positions[n];
+            const double x = a.x-h.x, y = a.y-h.y, z = a.z-h.z;
+            world[vertices[i]] = (Point){
+                r[0]*x+r[1]*y+r[2]*z+b.x,
+                r[3]*x+r[4]*y+r[5]*z+b.y,
+                r[6]*x+r[7]*y+r[8]*z+b.z
+            };
+            continue;
+        }
+        double sum = 0;
+        Point m0 = {0,0,0}, m1 = {0,0,0}, m2 = {0,0,0}, shift = {0,0,0};
+        for (u32 k = j; k < j+4; k++) {
+            const u32 u = nodes[k];
+            if (u == none) continue;
+            const double w = weights[k];
+            const Point *r = (const Point *)(maps + u*9);
+            m0.xy += w*r[0].xy; m0.z += w*r[0].z;
+            m1.xy += w*r[1].xy; m1.z += w*r[1].z;
+            m2.xy += w*r[2].xy; m2.z += w*r[2].z;
+            shift.xy += w*shifts[u].xy; shift.z += w*shifts[u].z;
+            sum += w;
+        }
+        const double x = m0.x*a.x+m0.y*a.y+m0.z*a.z+shift.x;
+        const double y = m1.x*a.x+m1.y*a.y+m1.z*a.z+shift.y;
+        const double z = m2.x*a.x+m2.y*a.y+m2.z*a.z+shift.z;
+        if (!(sum > 0) || !__builtin_isfinite(x+y+z+sum)) return 0;
+        world[vertices[i]] = (Point){x/sum, y/sum, z/sum};
+    }
+    return 1;
+}

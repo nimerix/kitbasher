@@ -4,9 +4,9 @@ export function kernelFactory(binary: string) {
   let compiled: WebAssembly.Module | undefined;
 
   /** Share only the compiled code. Release each job's private memory with the job. */
-  return function createKernel(bytes: number) {
+  return function createKernel(bytes: number, usedBytes = 0) {
     // Page zero holds the kernel stack. The build checks that it fits.
-    if (bytes + page > maxBytes || typeof WebAssembly === 'undefined') return null;
+    if (bytes + page + usedBytes > maxBytes || typeof WebAssembly === 'undefined') return null;
     try {
       if (!compiled) {
         const source = atob(binary);

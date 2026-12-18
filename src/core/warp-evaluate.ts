@@ -1,3 +1,4 @@
+import { warpEvaluationKernels } from './warp-kernel';
 import type { Vec3 } from './types';
 import type { WarpDetail } from './warp-handles';
 import type { WarpModel } from './warp-model';
@@ -19,12 +20,13 @@ export interface WarpOutput {
 
 const none = 0xffffffff;
 
-interface Scratch {
+interface Scratch extends ReturnType<typeof warpEvaluationKernels> {
   rotation: Float64Array;
   skin: Float64Array;
   /** Per node, its position less its skin map applied to its half rest position. */
   shift: Float64Array;
-  /** Deformed world position per welded vertex; rest for vertices that do not move. */
+  /** World positions through fold detection. Interior slots can then
+   * hold rounded local coordinates until the next evaluation. */
   world: Float64Array;
   moved: Uint8Array;
   /** Unnormalized rest world normal per region triangle, made by the first fold check. */
@@ -35,12 +37,15 @@ const scratches = new WeakMap<WarpModel, Scratch>();
 function scratchFor(model: WarpModel): Scratch {
   let s = scratches.get(model);
   if (!s) {
+    const kernels = warpEvaluationKernels(model);
+    const { compiled } = kernels;
     s = {
+      ...kernels,
       rotation: new Float64Array(model.grid.nodes.length * 9),
-      skin: new Float64Array(model.grid.nodes.length * 9),
-      shift: new Float64Array(model.grid.nodes.length * 3),
-      world: model.restWorld.slice(),
-      moved: new Uint8Array(model.region.weldedCount),
+      skin: compiled?.map ?? new Float64Array(model.grid.nodes.length * 9),
+      shift: compiled?.shift ?? new Float64Array(model.grid.nodes.length * 3),
+      world: compiled?.world ?? model.restWorld.slice(),
+      moved: compiled?.moved ?? new Uint8Array(model.region.weldedCount),
       restNormals: null,
     };
     scratches.set(model, s);
@@ -49,6 +54,9 @@ function scratchFor(model: WarpModel): Scratch {
 }
 
 export function createWarpOutput(model: WarpModel): WarpOutput {
+  // Allocate and pack the preview buffers while laying out the grid. Doing
+  // this on the first pointer movement stalls the start of a dense drag.
+  scratchFor(model);
   return {
     positions: model.positions.slice(),
     normals: model.normals?.slice() ?? null,
@@ -312,16 +320,21 @@ export function evaluateWarp(
 ): Uint32Array | null {
   const { region } = model;
   const { weldOf, interior, interiorVertices } = region;
-  const { rotation, skin: maps, shift, world, moved } = scratchFor(model);
+  const scratch = scratchFor(model);
+  const { rotation, skin: maps, shift, world, moved } = scratch;
   writeNodeMaps(model, state, rotation, maps);
 
   const { restWorld, blend } = model;
   const skin = skinOf(model),
     nodePos = state.positions;
   writeShifts(skin, nodePos, maps, shift);
-  for (let i = 0; i < interior.length; i++) {
-    const v = interior[i];
-    moved[v] = skinVertex(skin, nodePos, maps, shift, v, world, v * 3) ? 1 : 0;
+  if (!scratch.compiled?.apply(nodePos)) {
+    // An unbound or invalid sample needs the portable per-vertex fallback.
+    scratch.compiled = null;
+    for (let i = 0; i < interior.length; i++) {
+      const v = interior[i];
+      moved[v] = skinVertex(skin, nodePos, maps, shift, v, world, v * 3) ? 1 : 0;
+    }
   }
   if (detail) {
     const { vertices, delta } = detail;
@@ -344,6 +357,12 @@ export function evaluateWarp(
     }
   }
 
+  // Folds need unrounded world positions. Once checked, the interior
+  // scratch slots are free until the next skin pass. Transform each weld
+  // just once on scans where many corners share the same position.
+  const folded = folds ? foldedTriangles(model) : null;
+  const localize = interiorVertices.length > interior.length * 2;
+  const vertices = localize ? interior : interiorVertices;
   const inv = model.inverse;
   const { positions, moved: box } = out;
   let minX = Infinity,
@@ -352,9 +371,10 @@ export function evaluateWarp(
     maxX = -Infinity,
     maxY = -Infinity,
     maxZ = -Infinity;
-  for (let i = 0; i < interiorVertices.length; i++) {
-    const g = interiorVertices[i],
-      v = weldOf[g];
+  const target = localize ? world : positions;
+  for (let i = 0; i < vertices.length; i++) {
+    const g = vertices[i],
+      v = localize ? g : weldOf[g];
     if (!moved[v]) continue;
     const x = world[v * 3],
       y = world[v * 3 + 1],
@@ -362,9 +382,9 @@ export function evaluateWarp(
     const lx = Math.fround(inv[0] * x + inv[4] * y + inv[8] * z + inv[12]),
       ly = Math.fround(inv[1] * x + inv[5] * y + inv[9] * z + inv[13]),
       lz = Math.fround(inv[2] * x + inv[6] * y + inv[10] * z + inv[14]);
-    positions[g * 3] = lx;
-    positions[g * 3 + 1] = ly;
-    positions[g * 3 + 2] = lz;
+    target[g * 3] = lx;
+    target[g * 3 + 1] = ly;
+    target[g * 3 + 2] = lz;
     if (lx < minX) minX = lx;
     if (lx > maxX) maxX = lx;
     if (ly < minY) minY = ly;
@@ -379,8 +399,18 @@ export function evaluateWarp(
   box[4] = maxY;
   box[5] = maxZ;
 
-  if (out.normals && model.normals) writeNormals(model, positions, out.normals);
-  return folds ? foldedTriangles(model) : null;
+  if (localize) {
+    for (let i = 0; i < interiorVertices.length; i++) {
+      const g = interiorVertices[i],
+        v = weldOf[g];
+      if (!moved[v]) continue;
+      positions[g * 3] = world[v * 3];
+      positions[g * 3 + 1] = world[v * 3 + 1];
+      positions[g * 3 + 2] = world[v * 3 + 2];
+    }
+  }
+  if (out.normals && model.normals) writeNormals(model, positions, out.normals, scratch);
+  return folded;
 }
 
 function foldedTriangles(model: WarpModel): Uint32Array {
@@ -448,34 +478,36 @@ function featherOf(model: WarpModel) {
   return feather;
 }
 
-function writeNormals(model: WarpModel, positions: Float32Array, normals: Float32Array) {
+function writeNormals(
+  model: WarpModel,
+  positions: Float32Array,
+  normals: Float32Array,
+  scratch: Scratch,
+) {
   const { region, index } = model;
   const { weldOf, role, faces, interiorVertices } = region;
   const original = model.normals!;
 
   if (!index) {
-    for (let t = 0; t < faces.length; t++) {
-      const o = faces[t] * 9;
-      const ux = positions[o + 3] - positions[o],
-        uy = positions[o + 4] - positions[o + 1],
-        uz = positions[o + 5] - positions[o + 2];
-      const vx = positions[o + 6] - positions[o],
-        vy = positions[o + 7] - positions[o + 1],
-        vz = positions[o + 8] - positions[o + 2];
-      const nx = uy * vz - uz * vy,
-        ny = uz * vx - ux * vz,
-        nz = ux * vy - uy * vx;
-      const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
-      for (let c = o; c < o + 9; c += 3)
+    if (!scratch.flat?.(positions, normals)) {
+      for (let t = 0; t < faces.length; t++) {
+        const o = faces[t] * 9;
+        const ux = positions[o + 3] - positions[o],
+          uy = positions[o + 4] - positions[o + 1],
+          uz = positions[o + 5] - positions[o + 2];
+        const vx = positions[o + 6] - positions[o],
+          vy = positions[o + 7] - positions[o + 1],
+          vz = positions[o + 8] - positions[o + 2];
+        const nx = uy * vz - uz * vy,
+          ny = uz * vx - ux * vz,
+          nz = ux * vy - uy * vx;
+        const length = Math.sqrt(nx * nx + ny * ny + nz * nz);
         if (length > 0) {
-          normals[c] = nx / length;
-          normals[c + 1] = ny / length;
-          normals[c + 2] = nz / length;
-        } else {
-          normals[c] = original[c];
-          normals[c + 1] = original[c + 1];
-          normals[c + 2] = original[c + 2];
-        }
+          normals[o] = normals[o + 3] = normals[o + 6] = nx / length;
+          normals[o + 1] = normals[o + 4] = normals[o + 7] = ny / length;
+          normals[o + 2] = normals[o + 5] = normals[o + 8] = nz / length;
+        } else for (let c = o; c < o + 9; c++) normals[c] = original[c];
+      }
     }
     // A feathered outer border keeps its corners' normal bits, as an indexed border vertex does.
     if (model.blend)
@@ -487,40 +519,47 @@ function writeNormals(model: WarpModel, positions: Float32Array, normals: Float3
     return;
   }
 
-  // Interior vertices take the area-weighted normal of their faces, which are all in the region.
-  for (let i = 0; i < interiorVertices.length; i++) {
-    const o = interiorVertices[i] * 3;
-    normals[o] = normals[o + 1] = normals[o + 2] = 0;
-  }
-  for (let t = 0; t < faces.length; t++) {
-    const f = faces[t] * 3;
-    const a = index[f] * 3,
-      b = index[f + 1] * 3,
-      c = index[f + 2] * 3;
-    const ux = positions[b] - positions[a],
-      uy = positions[b + 1] - positions[a + 1],
-      uz = positions[b + 2] - positions[a + 2];
-    const vx = positions[c] - positions[a],
-      vy = positions[c + 1] - positions[a + 1],
-      vz = positions[c + 2] - positions[a + 2];
-    const nx = uy * vz - uz * vy,
-      ny = uz * vx - ux * vz,
-      nz = ux * vy - uy * vx;
-    for (let k = 0; k < 3; k++) {
-      const g = index[f + k];
-      if (role[weldOf[g]] !== WarpRole.Interior) continue;
-      normals[g * 3] += nx;
-      normals[g * 3 + 1] += ny;
-      normals[g * 3 + 2] += nz;
+  const sums = scratch.sums?.(positions);
+  if (!sums) {
+    // Interior vertices take the area-weighted normal of their faces, which are all in the region.
+    for (let i = 0; i < interiorVertices.length; i++) {
+      const o = interiorVertices[i] * 3;
+      normals[o] = normals[o + 1] = normals[o + 2] = 0;
+    }
+    for (let t = 0; t < faces.length; t++) {
+      const f = faces[t] * 3;
+      const a = index[f] * 3,
+        b = index[f + 1] * 3,
+        c = index[f + 2] * 3;
+      const ux = positions[b] - positions[a],
+        uy = positions[b + 1] - positions[a + 1],
+        uz = positions[b + 2] - positions[a + 2];
+      const vx = positions[c] - positions[a],
+        vy = positions[c + 1] - positions[a + 1],
+        vz = positions[c + 2] - positions[a + 2];
+      const nx = uy * vz - uz * vy,
+        ny = uz * vx - ux * vz,
+        nz = ux * vy - uy * vx;
+      for (let k = 0; k < 3; k++) {
+        const g = index[f + k];
+        if (role[weldOf[g]] !== WarpRole.Interior) continue;
+        normals[g * 3] += nx;
+        normals[g * 3 + 1] += ny;
+        normals[g * 3 + 2] += nz;
+      }
     }
   }
+  const src = sums ?? normals;
   for (let i = 0; i < interiorVertices.length; i++) {
     const o = interiorVertices[i] * 3;
-    const length = Math.sqrt(normals[o] ** 2 + normals[o + 1] ** 2 + normals[o + 2] ** 2);
+    const x = src[o],
+      y = src[o + 1],
+      z = src[o + 2];
+    const length = Math.sqrt(x * x + y * y + z * z);
     if (length > 0) {
-      normals[o] /= length;
-      normals[o + 1] /= length;
-      normals[o + 2] /= length;
+      normals[o] = x / length;
+      normals[o + 1] = y / length;
+      normals[o + 2] = z / length;
     } else {
       normals[o] = original[o];
       normals[o + 1] = original[o + 1];
