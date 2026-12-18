@@ -32,10 +32,12 @@ export default mergeConfig(
           if (!id.endsWith('/src/main.tsx')) return;
           const workflows = process.env.KITBASHER_WORKFLOWS
             ? `
+          import { Matrix4 } from 'three';
+          import { bakeProximityInWorker } from './core/proximity-job';
           import { saveRecovery, readRecovery } from './core/recovery';
           import { sceneFileBlob, readSceneFile } from './core/scene-file';
           import { export3mf, exportGlb, importModels } from './core/files';
-          window.__workflows = { saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
+          window.__workflows = { Matrix4, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
             export3mf, exportGlb, importModels };
           `
             : '';

@@ -131,3 +131,44 @@ test('saves, restores and exchanges full models in Chrome', async ({ page }) => 
   console.log(JSON.stringify(result.sizes));
   report(result.samples);
 });
+
+test('bakes proximity previews through worker transfer and readback', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async () => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const {
+      Matrix4,
+      bakeProximityInWorker,
+    }: typeof import('three') & typeof import('../../src/core/proximity-job') = (window as any)
+      .__workflows;
+    const samples: Record<string, number[]> = {};
+    const fields: Record<string, string> = {};
+    for (const segments of [1, 128]) {
+      const geometry = new BoxGeometry(60, 40, 30, segments, segments, segments);
+      const sources = [{ geometry, matrix: new Matrix4() }];
+      for (const gpu of [false, true]) {
+        const name = (segments === 1 ? 'coarse' : 'dense') + (gpu ? 'Gpu' : 'Cpu');
+        for (let run = 0; run <= 7; run++) {
+          const start = performance.now();
+          const { backend, field } = await bakeProximityInWorker(sources, 2, undefined, undefined, {
+            gpu,
+          });
+          (samples[name + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          if (!field || !field.data.length) throw Error('Missing distance field');
+          const digest = await crypto.subtle.digest('SHA-256', field.data.slice());
+          const hash =
+            backend +
+            ':' +
+            Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+          if (run && fields[name] !== hash) throw Error('Distance field changed between runs');
+          fields[name] = hash;
+        }
+      }
+      geometry.dispose();
+    }
+    return { fields, samples };
+  });
+  console.log(JSON.stringify(result.fields));
+  report(result.samples);
+});
