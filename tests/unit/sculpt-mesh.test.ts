@@ -274,6 +274,28 @@ describe('sculpt mesh', () => {
     expect(draft.finish()).toBeNull();
   });
 
+  it.each([
+    { faces: [0, 1, 3], mean: 0.5 },
+    { faces: [1, 0, 3], mean: (1 + 0.5 + 0.25) / 3 },
+    { faces: [1, 0, 3, 1, 0, 4], mean: (0.5 + 0.25 + 0.125) / 3 },
+    { faces: [1, 0, 0], mean: 0.5 },
+  ])('softens a mask only along valid edges with neighbors $faces', ({ faces, mean }) => {
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, -1, 1], [0, 1, 2, ...faces]);
+    const draft = new SculptMesh(source, identity, Float32Array.of(0, 1, 0.5, 0.25, 0.125));
+    draft.dab(dab(new Vector3(), { brush: 'mask', minEdge: 100, softenMask: true }));
+    expect(draft.getMask()[0]).toBe(Math.fround(mean));
+  });
+
+  it('keeps visiting vertices as the brush crosses the mesh on a long stroke', () => {
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]);
+    const draft = new SculptMesh(source, identity);
+    for (let i = 0; i < 300; i++) {
+      const point = new Vector3(i % 2, 0, 0);
+      draft.dab(dab(point, { brush: 'mask', minEdge: 100, strength: 1 / 256 }));
+    }
+    expect(draft.getMask()).toEqual(Float32Array.of(150 / 256, 150 / 256, 0));
+  });
+
   it('can refine and sculpt a previously subdivided mask commit', () => {
     const source = mesh([-4, -3, 0, 4, -3, 0, 0, 4, 0], [0, 1, 2]);
     const paint = new SculptMesh(source, identity);
