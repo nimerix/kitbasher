@@ -32,6 +32,11 @@ can reuse these files for a year. Keep the explicit list so HTML, missing files 
 unversioned downloads still revalidate. The live host uses a private cache for the
 same versioned assets and keeps shared meshes out of the browser cache.
 
+The home page waits for 80 ms of pointer hover or keyboard focus on the launch
+link before suggesting the workbench scripts and stylesheet for prefetch. The
+browser can ignore the hints. Data Saver skips them. The home page never
+executes the editor or fetches model data to prepare the link.
+
 ## Check the build
 
 Run these commands from the repository root. The Worker check uses local assets.

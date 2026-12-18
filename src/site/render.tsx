@@ -68,9 +68,20 @@ export async function writeSite(directory: string) {
     await write(guideAsset(id) + '.html', renderPage(template, '/docs/', id));
   }
   await write('docs/index.html', renderPage(template, '/docs/'));
+  const workbench = renderPage(await load('workbench/index.html'), '/workbench/');
+  await write('workbench/index.html', workbench);
+
+  // Use the entry's actual dependencies, including CSS. The home page can
+  // then request these without executing the editor or its optional tools.
+  const files = [
+    ...parseHTML(workbench).document.querySelectorAll(
+      'script[type="module"][src], link[rel="modulepreload"], link[rel="stylesheet"]',
+    ),
+  ].map((node) => node.getAttribute('src') ?? node.getAttribute('href'));
+  const home = parseHTML(renderPage(await load('index.html'), '/')).document;
+  home.querySelector('a.launch')!.setAttribute('data-prefetch', files.join(' '));
+  await write('index.html', home.toString());
   for (const [file, path] of [
-    ['index.html', '/'],
-    ['workbench/index.html', '/workbench/'],
     ['privacy.html', '/privacy'],
     ['404.html', '/404'],
   ]) {

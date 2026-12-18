@@ -1,5 +1,32 @@
 import { currentScene, databaseName, scenes } from '../core/recovery-keys';
 
+// Start warming the HTTP cache only after the user pauses on the launch link.
+const launch = document.querySelector<HTMLAnchorElement>('a.launch');
+if (launch) {
+  let pending: number;
+  const prepare = () => {
+    const connection = (navigator as Navigator & { connection?: { saveData?: boolean } })
+      .connection;
+    if (connection?.saveData || !launch.dataset.prefetch) return;
+    for (const file of launch.dataset.prefetch.split(' ')) {
+      const hint = document.createElement('link');
+      hint.rel = 'prefetch';
+      hint.href = new URL(file, launch.href).href;
+      document.head.append(hint);
+    }
+    delete launch.dataset.prefetch;
+  };
+  const cancel = () => window.clearTimeout(pending);
+  const queue = () => {
+    cancel();
+    pending = window.setTimeout(prepare, 80);
+  };
+  launch.addEventListener('pointerenter', queue);
+  launch.addEventListener('pointerleave', cancel);
+  launch.addEventListener('focus', queue);
+  launch.addEventListener('blur', cancel);
+}
+
 // Check for a key only. Never create a database, read model bytes, start the
 // editor or request a Drive session just to show the resume link.
 async function offerResume() {

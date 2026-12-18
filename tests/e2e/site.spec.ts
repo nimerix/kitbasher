@@ -122,6 +122,42 @@ test('keeps malformed and private URLs out of search and preserves old links', a
   }
 });
 
+test('warms workbench files on intent without launching the editor', async ({ page }) => {
+  await page.goto('/');
+  const launch = page.getByRole('link', { name: 'Open workbench' });
+  const hints = page.locator('link[rel="prefetch"]');
+  await expect(hints).toHaveCount(0);
+  // In development Vite has no hashed bundles. Use a same-origin stand-in for the manifest.
+  const files = await launch.evaluate((element) => {
+    const link = element as HTMLAnchorElement;
+    link.dataset.prefetch ??= '../favicon-96.png';
+    return link.dataset.prefetch.split(' ').map((file) => new URL(file, link.href).href);
+  });
+  await page.clock.install();
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true,
+      value: { saveData: true },
+    }),
+  );
+  await launch.focus();
+  await page.clock.fastForward(120);
+  await expect(hints).toHaveCount(0);
+  await page.evaluate(() => Reflect.deleteProperty(navigator, 'connection'));
+  await launch.blur();
+  await launch.focus();
+  await page.clock.fastForward(120);
+  await expect(hints).toHaveCount(files.length);
+  expect(
+    await hints.evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href)),
+  ).toEqual(files);
+  await launch.hover();
+  await page.clock.fastForward(120);
+  await expect(hints).toHaveCount(files.length);
+  await expect(page.locator('canvas')).toHaveCount(0);
+  expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
+});
+
 test('shows the miniature without the editor and reopens a locally saved pose', async ({
   page,
 }) => {
