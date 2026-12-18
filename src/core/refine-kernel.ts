@@ -250,3 +250,33 @@ export function filterKernel(count: number, capacity: number) {
   const geometry = { normal: normals, centre: centres, area: areas };
   return { values, bias, start, ids, first, geometry, filter, fit, scratch: kernel };
 }
+
+/** On dense reconstruction passes, keep all rounds in the same private memory.
+ * A partial selection or a collapsed face omits corners from the incidence
+ * list, so those must still gather normals from the individual rows. */
+export function relaxKernel(
+  mesh: RefineMesh,
+  topology: RefineTopology,
+  index: Uint32Array,
+  gain: Float64Array,
+  pin: Float32Array,
+  rounds: number,
+  check: () => void,
+) {
+  const count = mesh.weldedCount;
+  if (count < 4096 || topology.trianglesOf.length !== index.length) return false;
+  const position = mesh.position.subarray(0, count * 3);
+  const inputs = [position, gain, index, topology.neighbourStart, topology.neighbours, pin];
+  // Store double sums first and float normals last to keep the doubles aligned.
+  const kernel = createKernel(inputs.reduce((n, a) => n + a.byteLength, 36 * count));
+  if (!kernel) return false;
+  const { buffer, exports } = kernel;
+  const [p, g, idx, start, nb, anchors, normals] = copyArrays(buffer, page + 24 * count, inputs);
+  const relax = exports.relax as (...args: number[]) => void;
+  for (let t = 0; t < rounds; t++) {
+    check();
+    relax(count, index.length, mesh.flipped ? -1 : 1, p, idx, start, nb, anchors, g, page, normals);
+  }
+  position.set(new Float64Array(buffer, p, position.length));
+  return true;
+}

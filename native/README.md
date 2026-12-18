@@ -41,7 +41,10 @@ after editing any of the following sources.
   own comparison rules. More than 2.5 million distinct positions or a quantized
   value outside the signed 32-bit range falls back to JavaScript.
 - `proximity.c` sweeps distances through a preview grid.
-- `refine.c` computes curvature, gathers weighted neighborhoods and sharpens bends.
+- `refine.c` computes curvature, gathers weighted neighborhoods, filters face
+  normals and sharpens bends. Dense reconstruction passes accumulate each
+  face in triangle order and use the host's `Math.hypot` to normalize the
+  results. Sparse edits and partial topologies retain the local calculation.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
 

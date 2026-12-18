@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
   packing: ['search', 'matches', 'faces', 'sequence', 'vertices'],
   proximity: ['sweep'],
-  refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit'],
+  refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit', 'relax'],
   spatial: ['build'],
   topology: ['weld', 'fits'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
@@ -56,7 +56,7 @@ for (const [name, exports] of Object.entries({
     const bytes = readFileSync(wasm);
     const memory = new WebAssembly.Memory({ initial: 2 });
     const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
-      env: { memory, exp: Math.exp },
+      env: { memory, exp: Math.exp, hypot: Math.hypot },
     });
     if (instance.exports.__heap_base.value > 65536)
       throw new Error(name + ' kernel exceeds its reserved page');

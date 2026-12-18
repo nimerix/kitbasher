@@ -1,4 +1,5 @@
 import { VertexNormals } from '../refine-curvature';
+import { relaxKernel } from '../refine-kernel';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
 import { along, dot, ease, rings, withPositions, type Field, type Scan } from './scan';
@@ -217,22 +218,30 @@ export function settlePatchBorders(
  * violations from uneven sampling. The correction vanishes on a plane,
  * sphere or cylinder with exact normals. Stop at supported edges. */
 function relaxNormals(
-  { mesh, topology, check }: Scan,
+  { mesh, topology, check, index }: Scan,
   pin: Float32Array,
   influence: (v: number) => number,
 ) {
   const { position: p, weldedCount: n } = mesh;
   const { neighbourStart: start, neighbours: nb } = topology;
-  const offset = new Float64Array(n);
+  const rounds = 7;
   const gain = new Float64Array(n);
-  const free: number[] = [];
+  let active = 0;
   for (let v = 0; v < n; v++) {
     if (pin[v] > 0.46) continue;
-    gain[v] = influence(v);
-    if (gain[v] > 0.001) free.push(v);
+    const strength = influence(v);
+    if (strength > 0.001) {
+      gain[v] = 0.66 * strength * (1 - pin[v]);
+      active++;
+    }
   }
-  if (!free.length) return;
-  for (let t = 0; t < 7; t++) {
+  if (!active) return;
+  // Small patches touch only a few rows. Keep their normals lazy.
+  if (active > n / 4 && relaxKernel(mesh, topology, index, gain, pin, rounds, check)) return;
+  const free: number[] = [];
+  for (let v = 0; v < n; v++) if (gain[v]) free.push(v);
+  const offset = new Float64Array(n);
+  for (let t = 0; t < rounds; t++) {
     check();
     const field = new VertexNormals(mesh, topology);
     for (const v of free) {
@@ -250,7 +259,7 @@ function relaxNormals(
         sum += (w * (along(p, j, p, i, ns, j) + along(p, j, p, i, ns, i))) / (1 + cosine);
         total += w;
       }
-      offset[v] = (0.66 * gain[v] * (1 - pin[v]) * sum) / Math.max(3, total);
+      offset[v] = (gain[v] * sum) / Math.max(3, total);
     }
     for (const v of free)
       for (let i = 3 * v; i < 3 * v + 3; i++) p[i] += offset[v] * field.normals[i];

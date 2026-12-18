@@ -1,5 +1,8 @@
-import { SphereGeometry } from 'three';
+import { Matrix4, SphereGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
+import { settleNormals } from '../../src/core/reconstruct/fair';
+import { scanOf, withPositions } from '../../src/core/reconstruct/scan';
+import { buildTopology } from '../../src/core/refine-mesh';
 import { cleanSurface, cleanDefaults } from '../../src/core/refine-clean';
 import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature';
 import { smoothTargets } from '../../src/core/refine-smooth';
@@ -140,5 +143,60 @@ describe('Clean sharpen kernel', () => {
         vi.unstubAllGlobals();
       }
     }
+  });
+});
+
+describe('Reconstruction normal relaxation', () => {
+  it('preserves each position bit on a mirrored mesh with pinned and reserved vertices', () => {
+    const { mesh, topology, step } = modelOf(
+      new SphereGeometry(3, 96, 64),
+      new Matrix4().makeScale(-1, 0.7, 1),
+    );
+    const n = mesh.weldedCount,
+      check = vi.fn();
+    for (let i = 0; i < 3 * n; i++) mesh.position[i] += 0.01 * Math.sin(i);
+    const scan = scanOf(mesh, topology, step, check);
+    const pin = Float32Array.from({ length: n }, (_, v) => (v % 12) / 21);
+    const weight = Float32Array.from({ length: n }, (_, v) => (v % 13) / 13);
+    const run = () => {
+      const s = withPositions(scan, mesh.position.slice());
+      settleNormals(s, pin, new Set([7, 25, 129]), weight);
+      return Buffer.from(s.mesh.position.buffer);
+    };
+    const kernel = vi.spyOn(kernels, 'relaxKernel');
+    try {
+      const actual = run();
+      expect(kernel).toHaveReturnedWith(true);
+      expect(check).toHaveBeenCalledTimes(7);
+      expect(actual.equals(Buffer.from(mesh.position.buffer))).toBe(false);
+      vi.stubGlobal('WebAssembly', undefined);
+      expect(actual.equals(run())).toBe(true);
+      expect(kernel).toHaveLastReturnedWith(false);
+      expect(check).toHaveBeenCalledTimes(14);
+    } finally {
+      kernel.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps paint boundaries local and checks cancellation between rounds', () => {
+    const { mesh, topology, step } = modelOf(new SphereGeometry(1, 4096, 2));
+    const pin = new Float32Array(mesh.weldedCount);
+    const paint = new Uint8Array(mesh.triangleCount).fill(1);
+    paint[4] = 0;
+    const local = buildTopology(mesh, paint);
+    const check = vi.fn();
+    const partial = scanOf(mesh, local, step, check);
+    const gain = new Float64Array(mesh.weldedCount).fill(0.66);
+    expect(kernels.relaxKernel(mesh, local, partial.index, gain, pin, 7, check)).toBe(false);
+    expect(check).not.toHaveBeenCalled();
+    check
+      .mockImplementationOnce(() => {})
+      .mockImplementationOnce(() => {
+        throw new Error('cancelled');
+      });
+    const full = scanOf(mesh, topology, step, check);
+    expect(() => settleNormals(full, pin, new Set(), pin)).toThrow('cancelled');
+    expect(check).toHaveBeenCalledTimes(2);
   });
 });

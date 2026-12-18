@@ -280,3 +280,66 @@ void fit(u32 n, u32 vertices, u32 rounds, double *restrict p,
         }
     }
 }
+
+// Normalize through the host to preserve Math.hypot's scaling and rounding.
+__attribute__((import_module("env"), import_name("hypot"))) extern double host_hypot(double, double,
+                                                                                     double);
+
+// A complete incidence list visits all three corners of every face in
+// triangle order. Scatter each cross product once in that same order.
+void relax(u32 count, u32 corners, double sign, double *restrict p, const u32 *restrict index,
+           const u32 *restrict start, const u32 *restrict neighbours, const float *restrict pin,
+           const double *restrict gain, double *restrict sums, float *restrict normal) {
+    for (u32 j = 0; j < 3 * count; j++)
+        sums[j] = 0;
+    for (u32 t = 0; t < corners; t += 3) {
+        const u32 a = 3 * index[t], b = 3 * index[t + 1], c = 3 * index[t + 2];
+        const double ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+        const double vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+        const double dx = sign * (uy * vz - uz * vy), dy = sign * (uz * vx - ux * vz),
+                     dz = sign * (ux * vy - uy * vx);
+        sums[a] += dx;
+        sums[a + 1] += dy;
+        sums[a + 2] += dz;
+        sums[b] += dx;
+        sums[b + 1] += dy;
+        sums[b + 2] += dz;
+        sums[c] += dx;
+        sums[c + 1] += dy;
+        sums[c + 2] += dz;
+    }
+    for (u32 i = 0; i < 3 * count; i += 3) {
+        if (pin[i / 3] > 0.46) continue;
+        const double x = sums[i], y = sums[i + 1], z = sums[i + 2], d = host_hypot(x, y, z);
+        normal[i] = d > 0 ? x / d : 0;
+        normal[i + 1] = d > 0 ? y / d : 0;
+        normal[i + 2] = d > 0 ? z / d : 0;
+    }
+    // The area sums are dead once every normal is known. Reuse the first
+    // third for scalar offsets, then update positions simultaneously.
+    for (u32 v = 0; v < count; v++) {
+        if (!gain[v]) continue;
+        const u32 i = v * 3;
+        const double nx = normal[i], ny = normal[i + 1], nz = normal[i + 2];
+        const double x = p[i], y = p[i + 1], z = p[i + 2];
+        double sum = 0, total = 0;
+        for (u32 k = start[v]; k < start[v + 1]; k++) {
+            const u32 u = neighbours[k], j = 3 * u;
+            if (pin[u] > 0.46) continue;
+            const double mx = normal[j], my = normal[j + 1], mz = normal[j + 2];
+            const double cosine = nx * mx + ny * my + nz * mz;
+            if (cosine <= 0.78) continue;
+            const double t = (cosine - 0.78) / 0.215, w = t >= 1 ? 1 : t * t * (3 - 2 * t);
+            const double dx = p[j] - x, dy = p[j + 1] - y, dz = p[j + 2] - z;
+            const double here = dx * nx + dy * ny + dz * nz, there = dx * mx + dy * my + dz * mz;
+            sum += w * (there + here) / (1 + cosine);
+            total += w;
+        }
+        sums[v] = gain[v] * sum / max(3, total);
+    }
+    for (u32 v = 0; v < count; v++) {
+        if (!gain[v]) continue;
+        for (u32 i = 3 * v; i < 3 * v + 3; i++)
+            p[i] += sums[v] * normal[i];
+    }
+}

@@ -49,10 +49,8 @@ export function scanOf(
   check: () => void,
 ): Scan {
   const { triangleStart, trianglesOf } = topology;
-  const index = Uint32Array.from(
-    mesh.corners.subarray(0, mesh.triangleCount * 3),
-    (v) => mesh.weldOf[v],
-  );
+  const index = new Uint32Array(mesh.triangleCount * 3);
+  for (let i = 0; i < index.length; i++) index[i] = mesh.weldOf[mesh.corners[i]];
   const opposite = new Int32Array(index.length).fill(-1),
     incoming = new Int32Array(mesh.weldedCount).fill(-1);
   const outgoing = (v: number, i: number) => {

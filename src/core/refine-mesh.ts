@@ -324,8 +324,8 @@ export function vertexNormal(
   topology: RefineTopology,
   welded: number,
   out: Float32Array,
+  cross = new Float64Array(3),
 ): void {
-  const cross = new Float64Array(3);
   let x = 0,
     y = 0,
     z = 0;

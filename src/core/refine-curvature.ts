@@ -13,6 +13,7 @@ export interface Curvature {
 export class VertexNormals {
   readonly normals: Float32Array;
   private readonly done: Uint8Array;
+  private readonly cross = new Float64Array(3);
   private readonly scratch = new Float32Array(3);
 
   constructor(
@@ -26,8 +27,10 @@ export class VertexNormals {
   /** Makes sure the normal of `v` is in `normals`, and returns `normals`. */
   of(v: number): Float32Array {
     if (!this.done[v]) {
-      vertexNormal(this.mesh, this.topology, v, this.scratch);
-      this.normals.set(this.scratch, v * 3);
+      vertexNormal(this.mesh, this.topology, v, this.scratch, this.cross);
+      this.normals[3 * v] = this.scratch[0];
+      this.normals[3 * v + 1] = this.scratch[1];
+      this.normals[3 * v + 2] = this.scratch[2];
       this.done[v] = 1;
     }
     return this.normals;

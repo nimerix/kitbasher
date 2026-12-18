@@ -13,7 +13,9 @@ export function kernelFactory(binary: string) {
         compiled = new WebAssembly.Module(Uint8Array.from(source, (c) => c.charCodeAt(0)));
       }
       const memory = new WebAssembly.Memory({ initial: 1 + Math.ceil(bytes / page) });
-      const instance = new WebAssembly.Instance(compiled, { env: { memory, exp: Math.exp } });
+      const instance = new WebAssembly.Instance(compiled, {
+        env: { memory, exp: Math.exp, hypot: Math.hypot },
+      });
       return { buffer: memory.buffer, exports: instance.exports };
     } catch {
       // Content policy or memory pressure can preclude WebAssembly.
