@@ -7,7 +7,9 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { preview } from 'vite';
 
 const runs = Number(process.env.KITBASHER_LOAD_RUNS ?? 7);
+const resume = process.env.KITBASHER_RESUME_LOAD === '1';
 const live = process.env.KITBASHER_LIVE_LOAD === '1';
+if (resume && live) throw Error('A shared scene has no local recovery.');
 // Add 185 independent meshes inside the Scout's bounds to expose request
 // latency. Keep the opening camera, mesh pick and 20 model imports the same.
 const details = live && process.env.KITBASHER_LIVE_MANY === '1' ? 185 : 0;
@@ -55,7 +57,7 @@ async function startLive(directory) {
   }
 }
 
-async function measure(context, url, shaped, counts) {
+async function measure(context, url, shaped, counts, reopening = false) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -84,7 +86,7 @@ async function measure(context, url, shaped, counts) {
           }
         };
       });
-    await page.addInitScript(() => {
+    await page.addInitScript((reopening) => {
       // The sample uses non-indexed meshes. Wait for a draw to the visible buffer
       // and the following animation frame, then verify that the mesh can be picked.
       performance.setResourceTimingBufferSize(1024);
@@ -94,7 +96,11 @@ async function measure(context, url, shaped, counts) {
         draw.call(this, mode, first, count);
         if (
           mode === this.TRIANGLES &&
-          count >= 900 &&
+          // On a return visit, require the imported 1,200-triangle box.
+          // The bundled sample may appear while IndexedDB is still loading.
+          (reopening
+            ? count === 3600 && document.querySelector('.part-select[title="box-0"]')
+            : count >= 900) &&
           this.canvas.matches?.('.viewport canvas') &&
           !this.getParameter(this.FRAMEBUFFER_BINDING)
         ) {
@@ -113,7 +119,7 @@ async function measure(context, url, shaped, counts) {
         attributes: true,
         attributeFilter: ['class'],
       });
-    });
+    }, reopening);
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => performance.getEntriesByName('sample-frame').length);
     const canvas = await page.locator('.viewport canvas').boundingBox();
@@ -204,6 +210,10 @@ async function measure(context, url, shaped, counts) {
         );
       }
     }
+    if (resume) {
+      await page.locator('.part-select[title="box-0"]').waitFor();
+      if (!reopening) await page.getByText('Saved locally', { exact: true }).waitFor();
+    }
     if (errors.length) throw new Error(errors.join('\n'));
     return results;
   } finally {
@@ -232,7 +242,14 @@ try {
       for (const build of i % 2 ? [...builds].reverse() : builds) {
         const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
         try {
-          const row = await measure(context, build.url, shaped, live ? [] : [1, 20]);
+          if (resume) await measure(context, build.url, shaped, [1]);
+          const row = await measure(
+            context,
+            build.url,
+            shaped,
+            live || resume ? [] : [1, 20],
+            resume,
+          );
           if (live) {
             const repeat = await measure(context, build.url, shaped, [20]);
             row.repeatFrameMs = repeat.frameMs;

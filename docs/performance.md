@@ -26,6 +26,7 @@ or remote service can change the results.
 npm ci
 npm run build
 node scripts/benchmark-load.mjs
+KITBASHER_RESUME_LOAD=1 node scripts/benchmark-load.mjs
 KITBASHER_LIVE_LOAD=1 node scripts/benchmark-load.mjs
 npm run test:e2e:workflows
 npm run test:e2e:lighting
@@ -47,6 +48,10 @@ at another source tree with the same dependencies.
   right shoulder. The pick time includes automation overhead. The network
   simulation uses 10 Mbps down, 5 Mbps up and 40 ms latency. It does not model
   DNS, CDN routing or the whole Internet.
+- **Resume** imports one STL into Scout in a fresh context, waits for the
+  local save and closes the tab. Time the next tab from navigation through
+  drawing the imported box and picking the right shoulder. A frame containing
+  only the default sample cannot satisfy the check.
 - **Import** starts at the dialog's final Import button. It ends when all rows
   appear. The files each have 1,200 binary STL triangles. A live trial also
   opens the session in a second tab and times transfer from the first mesh
