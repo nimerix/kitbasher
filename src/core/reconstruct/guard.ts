@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane } from 'three';
 import { ExtendedTriangle } from 'three-mesh-bvh';
+import { boxQuery } from '../box-query';
 import { buildSpatialIndex } from '../spatial-index';
 import { sliverTriangle, vertexNormal } from '../refine-mesh';
 import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
@@ -205,7 +206,9 @@ function crossingTest({ mesh, index, step, check }: Scan, p: Float64Array) {
   geometry.setAttribute('position', new BufferAttribute(p, 3));
   geometry.setIndex(new BufferAttribute(index, 1));
   const tree = buildSpatialIndex(geometry, { targetLeafSize: 6, setBoundingBox: false });
+  const query = boxQuery(tree);
   const face = new ExtendedTriangle(),
+    tri = new ExtendedTriangle(),
     before = new ExtendedTriangle(),
     otherBefore = new ExtendedTriangle();
   const primary = new Plane(),
@@ -243,20 +246,18 @@ function crossingTest({ mesh, index, step, check }: Scan, p: Float64Array) {
       read(face, p, t);
       face.getPlane(primary);
       box.makeEmpty().expandByPoint(face.a).expandByPoint(face.b).expandByPoint(face.c);
-      tree.shapecast({
-        intersectsBounds: (bounds) => box.intersectsBox(bounds),
-        intersectsTriangle: (tri, j) => {
-          if (j <= t && active[j]) return false;
-          for (let k = 3 * j; k < 3 * j + 3; k++)
-            if (index[k] === x || index[k] === y || index[k] === z) return false;
-          if (!spans(primary, tri)) return false;
-          tri.getPlane(secondary);
-          if (spans(secondary, face) && face.intersectsTriangle(tri) && !existed(t, j)) {
-            flag(t);
-            flag(j);
-          }
-          return false;
-        },
+      query(box, (j) => {
+        if (j <= t && active[j]) return false;
+        for (let k = 3 * j; k < 3 * j + 3; k++)
+          if (index[k] === x || index[k] === y || index[k] === z) return false;
+        read(tri, p, j);
+        if (!spans(primary, tri)) return false;
+        tri.getPlane(secondary);
+        if (spans(secondary, face) && face.intersectsTriangle(tri) && !existed(t, j)) {
+          flag(t);
+          flag(j);
+        }
+        return false;
       });
     }
   };

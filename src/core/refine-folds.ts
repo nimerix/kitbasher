@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane, Vector3 } from 'three';
 import { ExtendedTriangle } from 'three-mesh-bvh';
+import { boxQuery } from './box-query';
 import { buildSpatialIndex } from './spatial-index';
 import {
   sliverTriangle,
@@ -89,16 +90,18 @@ export function repairScanFolds(
   geometry.setIndex(new BufferAttribute(index, 1));
   check();
   const tree = buildSpatialIndex(geometry, { setBoundingBox: false });
+  const query = boxQuery(tree);
   const box = new Box3(),
+    other = new ExtendedTriangle(),
     face = new ExtendedTriangle(),
     plane = new Plane();
   const vertices = (t: number) => index.subarray(t * 3, t * 3 + 3);
-  const read = (t: number) => {
-    face.a.fromArray(p, index[3 * t] * 3);
-    face.b.fromArray(p, index[3 * t + 1] * 3);
-    face.c.fromArray(p, index[3 * t + 2] * 3);
-    face.needsUpdate = true;
-    return face;
+  const read = (t: number, target = face) => {
+    target.a.fromArray(p, index[3 * t] * 3);
+    target.b.fromArray(p, index[3 * t + 1] * 3);
+    target.c.fromArray(p, index[3 * t + 2] * 3);
+    target.needsUpdate = true;
+    return target;
   };
   const maxMove = 1.5 * step;
   const epsilon = step * 1e-7;
@@ -110,24 +113,22 @@ export function repairScanFolds(
     const a = index[3 * t],
       b = index[3 * t + 1],
       c = index[3 * t + 2];
-    return tree.shapecast({
-      intersectsBounds: (bounds) => bounds.intersectsBox(box),
-      intersectsTriangle: (other, u) => {
-        if (visit && u < t && suspect[u]) return false;
-        for (let k = u * 3; k < u * 3 + 3; k++)
-          if (index[k] === a || index[k] === b || index[k] === c) return false;
-        if (visit) {
-          // Only repair actual crossings. Coincident surfaces and point contacts are ambiguous.
-          const x = plane.distanceToPoint(other.a),
-            y = plane.distanceToPoint(other.b),
-            z = plane.distanceToPoint(other.c);
-          if (Math.min(x, y, z) >= -epsilon || Math.max(x, y, z) <= epsilon) return false;
-        }
-        if (!face.intersectsTriangle(other)) return false;
-        if (!visit) return true;
-        visit(u);
-        return false;
-      },
+    return query(box, (u) => {
+      if (visit && u < t && suspect[u]) return false;
+      for (let k = u * 3; k < u * 3 + 3; k++)
+        if (index[k] === a || index[k] === b || index[k] === c) return false;
+      read(u, other);
+      if (visit) {
+        // Only repair actual crossings. Coincident surfaces and point contacts are ambiguous.
+        const x = plane.distanceToPoint(other.a),
+          y = plane.distanceToPoint(other.b),
+          z = plane.distanceToPoint(other.c);
+        if (Math.min(x, y, z) >= -epsilon || Math.max(x, y, z) <= epsilon) return false;
+      }
+      if (!face.intersectsTriangle(other)) return false;
+      if (!visit) return true;
+      visit(u);
+      return false;
     });
   };
 

@@ -1,4 +1,5 @@
 import {
+  Box3,
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
@@ -9,6 +10,7 @@ import {
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { afterEach, expect, it, vi } from 'vitest';
+import { boxQuery } from '../../src/core/box-query';
 import { buildSpatialIndex } from '../../src/core/spatial-index';
 
 afterEach(() => {
@@ -30,6 +32,43 @@ function sameTree(expected: MeshBVH, actual: MeshBVH) {
   const ray = new Ray(new Vector3(0.5, 0.5, 10), new Vector3(0, 0, -1));
   expect(actual.raycastFirst(ray)).toEqual(expected.raycastFirst(ray));
 }
+
+it('visits box candidates in shapecast order across refits and early exits', () => {
+  const sphere = new SphereGeometry(1, 80, 56);
+  const one = new PlaneGeometry();
+  const grouped = new BoxGeometry(1, 1, 1, 5, 5, 5);
+  for (const tree of [
+    buildSpatialIndex(sphere),
+    buildSpatialIndex(one),
+    new MeshBVH(grouped),
+    new MeshBVH(sphere.clone()),
+  ]) {
+    const query = boxQuery(tree);
+    const box = new Box3();
+    for (let k = 0; k < 20; k++) {
+      if (k === 10) {
+        tree.geometry.translate(0.25, -0.09, 0);
+        tree.refit();
+      }
+      const x = (k % 10) * 0.3 - 1.5;
+      box.min.set(x, -0.37, -0.2);
+      box.max.set(x + 0.27, 0.56, 1.1);
+      const expected: number[] = [];
+      tree.shapecast({
+        intersectsBounds: (bounds) => bounds.intersectsBox(box),
+        intersectsTriangle: (_, i) => {
+          expected.push(i);
+          return false;
+        },
+      });
+      for (const limit of [5, Infinity]) {
+        const hits: number[] = [];
+        expect(query(box, (i) => hits.push(i) >= limit)).toBe(expected.length >= limit);
+        expect(hits).toEqual(expected.slice(0, limit));
+      }
+    }
+  }
+});
 
 it('matches serialized nodes, tie order and picking for both face index widths', () => {
   const deserialize = vi.spyOn(MeshBVH, 'deserialize');
