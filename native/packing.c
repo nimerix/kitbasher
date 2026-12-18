@@ -33,6 +33,14 @@ u32 matches(const float *positions, const float *normals, u32 count, double drif
         float n[3];
         if (triangleNormal(positions + i, n) == 0.0)
             continue;
+        // Flat shading usually matches exactly at all three corners. Compare
+        // each component without branching, keeping the distance test for
+        // imported or edited normals that differ even at a single corner.
+        const float *q = normals + i;
+        if ((q[0] == n[0]) & (q[0] == q[3]) & (q[0] == q[6]) &
+            (q[1] == n[1]) & (q[1] == q[4]) & (q[1] == q[7]) &
+            (q[2] == n[2]) & (q[2] == q[5]) & (q[2] == q[8]))
+            continue;
         for (u32 k = i; k < i + 9; k += 3) {
             double dx = (double)normals[k] - n[0], dy = (double)normals[k + 1] - n[1],
                    dz = (double)normals[k + 2] - n[2];

@@ -426,6 +426,28 @@ describe('packed meshes', () => {
     expect(indicesInRange(new Float32Array([NaN]), 3)).toBe(false);
   });
 
+  it('checks every stored normal component across the last partial tile', () => {
+    const faces = 8193;
+    const points = new Float32Array(9 * faces);
+    for (let face = 0; face < faces; face++) {
+      points.set([0, 0, 0, 1, 0, 0, 0, 1, 0], face * 9);
+    }
+    const normals = computedNormals(points);
+    expect(matchesFlatNormals(points, normals, 0)).toBe(true);
+    for (let i = normals.length - 9; i < normals.length; i++) {
+      const original = normals[i];
+      normals[i] = original + 0.00099;
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBe(true);
+      normals[i] = original + 0.00101;
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBe(false);
+      normals[i] = NaN;
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBe(false);
+      normals[i] = original;
+    }
+    normals[0] = normals[1] = 0.0008;
+    expect(matchesFlatNormals(points, normals, 1e-3)).toBe(false);
+  });
+
   it('keeps packed bytes identical with the compiled path and the portable fallback', async () => {
     const dense = scan(192);
     const points = values(dense, 'position');
