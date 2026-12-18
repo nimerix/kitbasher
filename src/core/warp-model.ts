@@ -54,10 +54,10 @@ export interface WarpModel {
   restNodes: Float64Array;
   matrix: number[];
   inverse: number[];
-  /** Original local positions, never mutated. */
-  positions: Float32Array;
-  index: Uint32Array | null;
-  normals: Float32Array | null;
+  /** Original local arrays can belong to the scene. Never write or transfer them. */
+  readonly positions: Readonly<Float32Array>;
+  readonly index: Readonly<Uint32Array> | null;
+  readonly normals: Readonly<Float32Array> | null;
   indexed: boolean;
   /** How the feathered edge was built, or null when feathering was off. */
   feather: WarpFeather | null;

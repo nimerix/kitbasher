@@ -53,13 +53,17 @@ function scratchFor(model: WarpModel): Scratch {
   return s;
 }
 
-export function createWarpOutput(model: WarpModel): WarpOutput {
+export function createWarpOutput(
+  model: WarpModel,
+  /** Exclusive writable copies of the rest buffers, when already available. */
+  editable?: Pick<WarpOutput, 'positions' | 'normals'>,
+): WarpOutput {
   // Allocate and pack the preview buffers while laying out the grid. Doing
   // this on the first pointer movement stalls the start of a dense drag.
   scratchFor(model);
   return {
-    positions: model.positions.slice(),
-    normals: model.normals?.slice() ?? null,
+    positions: editable?.positions ?? model.positions.slice(),
+    normals: editable ? editable.normals : (model.normals?.slice() ?? null),
     moved: new Float64Array([Infinity, Infinity, Infinity, -Infinity, -Infinity, -Infinity]),
   };
 }

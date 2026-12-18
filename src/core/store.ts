@@ -199,7 +199,7 @@ import {
 } from './warp-handles';
 import { buildWarpModelJob } from './warp-job';
 import { planarPointDetail } from './warp-point-surface';
-import { isPaintedFace, type WarpModel, type WarpModelInput } from './warp-model';
+import { isPaintedFace, type WarpModel } from './warp-model';
 import {
   areaSamples,
   lineSamples,
@@ -1157,25 +1157,6 @@ function warpPreview(source: BufferGeometry, output: WarpOutput) {
 /** Frees a warp preview's own buffers. Its index and color are the source's. */
 function disposeWarpPreview(preview: BufferGeometry | null) {
   if (preview) releaseGeometries([preview], useEditor.getState());
-}
-
-/** Copies, because the build job transfers its input arrays to a worker. */
-function warpModelInput(
-  part: Part,
-  faces: number[] | null,
-  density: number,
-  feather = 0,
-): WarpModelInput {
-  const mesh = binaryGeometry(part.geometry);
-  return {
-    positions: mesh.positions.slice(),
-    index: mesh.indices ? new Uint32Array(mesh.indices) : null,
-    normals: mesh.normals?.slice() ?? null,
-    matrix: partMatrix(part).elements,
-    faces,
-    density,
-    feather,
-  };
 }
 
 /** The binding and rest world position of a point on one of the region's triangles. */
@@ -6529,12 +6510,25 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
     painting: false,
     warp: { ...warp, stage: 'building', feather, density },
   });
-  let model: WarpModel;
+  let model: WarpModel, editable: Pick<WarpOutput, 'positions' | 'normals'>;
   try {
-    model = await buildWarpModelJob(
-      warpModelInput(part, faces, density, feather),
+    const source = binaryGeometry(part.geometry);
+    // The worker returns the private copies we transferred. Use them for the
+    // preview and read rest coordinates directly from the immutable scene.
+    const built = await buildWarpModelJob(
+      {
+        positions: source.positions.slice(),
+        index: source.indices ? new Uint32Array(source.indices) : null,
+        normals: source.normals?.slice() ?? null,
+        matrix: partMatrix(part).elements,
+        faces,
+        density,
+        feather,
+      },
       controller.signal,
     );
+    model = { ...built, positions: source.positions, normals: source.normals ?? null };
+    editable = built;
   } catch (error) {
     // A newer build or a cancelled session has already taken over.
     if (warpBuild !== build) return;
@@ -6554,7 +6548,7 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
 
   if (restore) {
     forgetWarpSettle();
-    const output = createWarpOutput(model);
+    const output = createWarpOutput(model, editable);
     disposeWarpPreview(current.preview);
     const same = warpFingerprint(model) === restore.fingerprint;
     const rest = { ...snapshotOf(model.grid, createWarpState(model.restNodes)), settled: false };
@@ -6684,7 +6678,7 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
     });
   // The idle steps would otherwise go on holding the session on the old grid.
   forgetWarpSettle();
-  const output = createWarpOutput(model);
+  const output = createWarpOutput(model, editable);
   disposeWarpPreview(current.preview);
   let next: WarpSession = {
     ...current,

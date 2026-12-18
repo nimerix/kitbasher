@@ -673,8 +673,8 @@ describe('warp session', () => {
     await editor().setWarpDensity(1);
 
     const { model, output, preview } = session();
-    expect(model!.positions).not.toBe(arrays[0]);
-    expect(model!.normals).not.toBe(arrays[1]);
+    expect(output!.positions.buffer).not.toBe(arrays[0].buffer);
+    expect(output!.normals!.buffer).not.toBe(arrays[1].buffer);
     expect(model!.index).not.toBe(a.geometry.index!.array);
     output!.positions.fill(7);
     output!.normals!.fill(0);
@@ -2430,6 +2430,29 @@ describe('warp handles', () => {
     }
     // Undoing the radius change leaves the next new point at the old radius.
     expect(session().pointRadius).toBe(5);
+  });
+
+  it('shares immutable rest coordinates and edits only the private preview buffers', async () => {
+    const a = plate('a', 0, 32);
+    const { position, normal } = a.geometry.attributes;
+    const positions = position.array.slice(),
+      normals = normal.array.slice();
+    setup([a], ['a']);
+    await warpDisc(a, 0, 0, 14);
+    const { model, output, preview } = session();
+    expect(model!.positions).toBe(position.array);
+    expect(model!.normals).toBe(normal.array);
+    expect(output!.positions.buffer).not.toBe(position.array.buffer);
+    expect(output!.normals!.buffer).not.toBe(normal.array.buffer);
+    expect(preview!.attributes.position.array).toBe(output!.positions);
+    expect(preview!.attributes.normal.array).toBe(output!.normals);
+    move(addAt(a, 0, 0).id, [0, 0, 2]);
+    finishWarpSettling();
+    expect(output!.positions).not.toEqual(positions);
+    expect(output!.normals).not.toEqual(normals);
+    editor().cancelWarp();
+    expect(position.array).toEqual(positions);
+    expect(normal.array).toEqual(normals);
   });
 
   it('laying the same region at the same density keeps the grid and moves nothing', async () => {
