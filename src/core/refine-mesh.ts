@@ -543,10 +543,11 @@ const isFloat = (array: TypedArray) =>
  * it, a plain float attribute keeps its array type and any other becomes a plain float attribute
  * wide enough that no two distinct source values round together.
  */
-function vertexOutput(attribute: Attribute, count: number, promote: boolean) {
+function vertexOutput(attribute: Attribute, count: number, promote: boolean, existing?: Attribute) {
   const size = attribute.itemSize;
   let target: Attribute;
-  if (!promote) target = blankLike(attribute, count);
+  if (existing) target = existing;
+  else if (!promote) target = blankLike(attribute, count);
   else {
     const array = attribute.array;
     const Array = isFloat(array)
@@ -645,26 +646,12 @@ export function writeRefinedGeometry(
   topology?: Pick<RefineTopology, 'triangleStart' | 'trianglesOf'>,
   omit?: Uint32Array,
 ): BufferGeometry {
-  const sourcePosition = source.getAttribute('position');
-  const sourceNormal = source.getAttribute('normal');
-  const sourceColor = mesh.color ? source.getAttribute('color') : undefined;
-  const { weldOf, corners, touched, triangleCount, vertexCount, weldedCount } = mesh;
-  const sourceVertexCount = mesh.sourceVertexCount;
-  const cornerCount = triangleCount * 3;
   const result = new BufferGeometry();
-  const index: Uint32Array | null = mesh.indexed ? corners.slice(0, cornerCount) : null;
-  const finish = () => {
-    if (index) result.setIndex(new BufferAttribute(index, 1));
-    if (omit?.length) omitDetached(result, omit);
-    const positions = packedVectors(result, 'position');
-    if (positions) setMeshBounds(result, positions);
-    else {
-      result.computeBoundingBox();
-      result.computeBoundingSphere();
-    }
-    return result;
-  };
+  const index = mesh.indexed ? mesh.corners.slice(0, mesh.triangleCount * 3) : null;
   if (unchanged(mesh)) {
+    const sourcePosition = source.getAttribute('position');
+    const sourceNormal = source.getAttribute('normal');
+    const sourceColor = mesh.color ? source.getAttribute('color') : undefined;
     // Shared so attributes interleaved in one buffer stay together in the clone.
     const data = {};
     const clone = (attribute: Attribute) =>
@@ -672,8 +659,63 @@ export function writeRefinedGeometry(
     result.setAttribute('position', clone(sourcePosition));
     result.setAttribute('normal', clone(sourceNormal));
     if (sourceColor) result.setAttribute('color', clone(sourceColor));
-    return finish();
+  } else fillRefinedGeometry(result, source, matrixWorld, mesh, index, topology);
+  if (index) result.setIndex(new BufferAttribute(index, 1));
+  if (omit?.length) omitDetached(result, omit);
+  const positions = packedVectors(result, 'position');
+  if (positions) setMeshBounds(result, positions);
+  else {
+    result.computeBoundingBox();
+    result.computeBoundingSphere();
   }
+  return result;
+}
+
+/** Reuse the preview's position and normal arrays for a large edit that
+ * preserves its layout. A different fan split can change the index, so the
+ * writer checks it before touching either array. The caller refits picking. */
+export function refillRefinedGeometry(
+  preview: BufferGeometry,
+  source: BufferGeometry,
+  matrixWorld: Matrix4,
+  mesh: RefineMesh,
+  topology: RefineTopology,
+) {
+  const positions = packedVectors(preview, 'position');
+  if (
+    !positions ||
+    !packedVectors(preview, 'normal') ||
+    !packedVectors(source, 'position') ||
+    !packedVectors(source, 'normal')
+  )
+    return false;
+  const index = mesh.indexed ? mesh.corners.slice(0, mesh.triangleCount * 3) : null;
+  if (!fillRefinedGeometry(preview, source, matrixWorld, mesh, index, topology, true)) return false;
+  for (const name of ['position', 'normal']) {
+    const attribute = preview.getAttribute(name) as BufferAttribute;
+    attribute.clearUpdateRanges();
+    attribute.addUpdateRange(0, attribute.array.length);
+    attribute.needsUpdate = true;
+  }
+  setMeshBounds(preview, positions);
+  return true;
+}
+
+function fillRefinedGeometry(
+  result: BufferGeometry,
+  source: BufferGeometry,
+  matrixWorld: Matrix4,
+  mesh: RefineMesh,
+  index: Uint32Array | null,
+  topology?: Pick<RefineTopology, 'triangleStart' | 'trianglesOf'>,
+  refill = false,
+) {
+  const sourcePosition = source.getAttribute('position');
+  const sourceNormal = source.getAttribute('normal');
+  const sourceColor = mesh.color ? source.getAttribute('color') : undefined;
+  const { weldOf, corners, touched, triangleCount, vertexCount, weldedCount } = mesh;
+  const sourceVertexCount = mesh.sourceVertexCount;
+  const cornerCount = triangleCount * 3;
 
   // The source vertex whose position and normal each geometry vertex copies, or unused when moved.
   const representative = new Uint32Array(weldedCount).fill(unused);
@@ -765,12 +807,31 @@ export function writeRefinedGeometry(
   }
 
   const count = from.length;
+  if (refill) {
+    const current = result.index?.array;
+    if (index) {
+      if (!current || current.length !== index.length) return false;
+      for (let i = 0; i < index.length; i++) if (current[i] !== index[i]) return false;
+    } else if (current) return false;
+    if (result.attributes.position.count !== count || result.attributes.normal.count !== count)
+      return false;
+  }
   // Promoted only when a moved or created vertex must be written; otherwise storage stays as is.
   let promote = false;
   for (let v = 0; v < weldedCount && !promote; v++) promote = touched[v] === 1;
-  const position = vertexOutput(sourcePosition, count, promote);
+  const position = vertexOutput(
+    sourcePosition,
+    count,
+    promote,
+    refill ? result.attributes.position : undefined,
+  );
   const outPosition = position.target;
-  const normal = vertexOutput(sourceNormal, count, promote);
+  const normal = vertexOutput(
+    sourceNormal,
+    count,
+    promote,
+    refill ? result.attributes.normal : undefined,
+  );
   for (let i = 0; i < count; i++) {
     const g = from[i];
     const v = weldOf[g];
@@ -779,6 +840,7 @@ export function writeRefinedGeometry(
     else outPosition.setXYZ(i, local[v * 3], local[v * 3 + 1], local[v * 3 + 2]);
     const original = copies[g] !== unused ? copies[g] : g < sourceVertexCount ? g : unused;
     if (original !== unused) normal.copy(original, i);
+    else if (refill) normal.target.setXYZ(i, 0, 0, 0);
   }
 
   // Normal of each corner at a moved vertex: area-weighted over its fan, from positions as written.
@@ -824,6 +886,7 @@ export function writeRefinedGeometry(
     }
   }
 
+  if (refill) return true;
   result.setAttribute('position', outPosition);
   result.setAttribute('normal', normal.target);
   if (mesh.color && sourceColor) {
@@ -839,7 +902,7 @@ export function writeRefinedGeometry(
     }
     result.setAttribute('color', color);
   }
-  return finish();
+  return true;
 }
 
 /** The region's triangles split into edge-connected patches, ordered by smallest triangle. */

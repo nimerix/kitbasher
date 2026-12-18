@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { Box3, BufferGeometry, DoubleSide, Matrix4, PlaneGeometry, Ray, Vector3 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
@@ -48,6 +49,60 @@ const lift = (mesh: RefineMesh, vertices: number[], by: number) => {
       mesh.position[v * 3 + 2] + by,
     );
 };
+
+describe('whole-surface preview changes', () => {
+  it.each([true, false])(
+    'updates arrays and picking in place through undo, indexed %s',
+    (indexed) => {
+      const plane = new PlaneGeometry(8, 8, 48, 48);
+      const source = indexed ? plane : plane.toNonIndexed();
+      const mesh = buildRefineMesh(source, identity);
+      const topology = buildTopology(mesh);
+      const preview = writeRefinedGeometry(source, identity, mesh);
+      const tree = new MeshBVH(preview, { indirect: true });
+      preview.boundsTree = tree;
+      const { position, normal } = preview.attributes;
+      const next = cloneRefineMesh(mesh, false);
+      for (let v = 0; v < mesh.weldedCount; v++) if (v % 3) lift(next, [v], Math.sin(v) * 0.3);
+      for (const [before, after] of [
+        [mesh, next],
+        [next, mesh],
+      ]) {
+        expect(patchRefinedGeometry(preview, source, identity, before, after, topology)).toBe(true);
+        const fresh = writeRefinedGeometry(source, identity, after, topology);
+        expect(preview.attributes.position).toBe(position);
+        expect(preview.attributes.normal).toBe(normal);
+        for (const name of ['position', 'normal'])
+          expect(
+            isDeepStrictEqual(preview.attributes[name].array, fresh.attributes[name].array),
+          ).toBe(true);
+        expect(preview.boundingBox).toEqual(fresh.boundingBox);
+        expect(preview.boundingSphere).toEqual(fresh.boundingSphere);
+        const patched = nodes(tree);
+        tree.refit();
+        expect(isDeepStrictEqual(patched, nodes(tree))).toBe(true);
+      }
+    },
+  );
+
+  it('leaves the preview intact when a new crease requires extra indexed vertices', () => {
+    const source = new PlaneGeometry(8, 8, 24, 24);
+    const mesh = buildRefineMesh(source, identity);
+    const topology = buildTopology(mesh);
+    const preview = writeRefinedGeometry(source, identity, mesh);
+    const next = cloneRefineMesh(mesh, false);
+    for (let v = 0; v < mesh.weldedCount; v++) {
+      lift(next, [v], 0.1);
+      if (mesh.position[v * 3 + 1] === 0) next.crease[v] = 1;
+    }
+    const changed = writeRefinedGeometry(source, identity, next, topology);
+    expect(changed.attributes.position.count).toBeGreaterThan(source.attributes.position.count);
+    expect(patchRefinedGeometry(preview, source, identity, mesh, next, topology)).toBe(false);
+    expect(preview.attributes.position.array).toEqual(source.attributes.position.array);
+    expect(preview.attributes.normal.array).toEqual(source.attributes.normal.array);
+    expect(preview.index!.array).toEqual(Uint32Array.from(source.index!.array));
+  });
+});
 
 describe('patchRefinedVertices', () => {
   it('refits the picking tree where triangles moved, as a whole refit would', () => {
