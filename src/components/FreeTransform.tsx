@@ -132,6 +132,8 @@ export function FreeTransformController() {
           state.notify('That joint axis is locked. Free it in Connections first.', 'info');
           return;
         }
+        if (session.mode === 'translate' && selection.parts.length === 1)
+          session.snapDrag.reprojectFrom = selection.parts[0].position;
         useEditor.setState({
           freeTransform: { ...current, axis: current.axis === axis ? null : (axis as 0 | 1 | 2) },
         });

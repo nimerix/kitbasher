@@ -533,14 +533,18 @@ describe('snapping a moving part', () => {
     ['settle', -0.999, null, 'parent'],
     ['continue briskly', -0.822, [-0.294, 0.46, 0], 'parent'],
     ['cross beyond range', -0.65, [-0.294, 0.46, 0], 'parent'],
+    ['overshoot slightly off axis', -0.65, [-0.296, 0.482, 0], 'parent'],
     ['cross both guides', -0.65, [0.058, 0.46, 0], 'parent'],
     ['continue forward', -0.65, [-0.55, 0.46, 0], 'parent'],
     ['continue in small steps', -1.262, [-1.174, 0.46, 0], 'parent'],
     ['continue diagonally in range', -0.65, [-1.3, 0.46, 0.25], 'parent'],
+    ['ease back after overshooting', -0.294, [-0.3, 0.46, 0], 'parent'],
     ['ease back', -0.999, [-1.021, 0.46, 0], 'parent'],
     ['retreat past start', -0.65, [-1.4, 0.46, 0], undefined],
     ['switch axis', -0.65, [-1.35, 0.46, 0.1], undefined],
-    ['move beyond the first contact', -0.65, [-0.55, 0.95, 0], 'plate'],
+    ['turn away from both faces', -0.65, [-0.55, 0.95, 0], undefined],
+    ['continue toward both plates', -0.65, [0.15, 0.36, 0], 'parent'],
+    ['turn toward the nearer plate', -0.65, [-0.7, -0.19, 1], 'plate'],
   ] as const)('handles an interrupted No clip approach (%s)', (_action, x, next, expected) => {
     competingPlates();
     const before = scene();
@@ -553,7 +557,7 @@ describe('snapping a moving part', () => {
     state().finishFreeTransform(true);
     expect(joint()?.parentId).toBe(expected);
     if (expected) {
-      expect(child().position[0]).toBeCloseTo(expected === 'plate' ? -0.8 : -1);
+      expect(child().position[0]).toBeCloseTo(expected === 'plate' ? -0.7 : -1);
       expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
     } else {
       expect(child().position).toEqual(next);
@@ -563,26 +567,79 @@ describe('snapping a moving part', () => {
     expect(scene()).toBe(before);
   });
 
+  function pinAndSocket(position: Vec3, plates: boolean) {
+    const other: Part = {
+      ...parent(),
+      id: 'third',
+      position,
+      scale: [0.01, 0.01, 0.01],
+      snaps: [{ id: 'socket', kind: 'point', point: [0, 1, 0] }],
+    };
+    competingPlates(other);
+    if (plates) return;
+    // Keep the pin near unmarked geometry so even a clear move needs several collision checks.
+    state().setScene({
+      ...scene(),
+      parts: [child(), { ...parent(), position: [0, 0.1, 0], scale: [1, 0.01, 1] }, other],
+    });
+    state().setView({ snapToSurface: false });
+    state().select('child');
+  }
+
+  const approach: Vec3 = [-0.65, 0.46, 0];
+  const turn: Vec3 = [-1.35, 4.46, 0];
+  const end: Vec3 = [2.65, 4.46, 0];
+  const sideways: Vec3 = [-0.64, 0.46, 4];
   it.each([
-    [-2.32, true, false],
-    [-0.303, false, false],
-    [-0.303, false, true],
+    ['inside the corner', [approach, turn, end], [0.65, 2.44, 0], false],
+    ['on the final leg', [approach, turn, end], [0.65, 4.44, 0], true],
+    ['outside the turn', [approach, turn, end], [0.65, 6.44, 0], false],
+    ['inside a clear turn', [turn, end], [0.65, 2.44, 0], false],
+    ['on a clear turn', [turn, end], [0.65, 4.44, 0], true],
+    ['outside a clear turn', [turn, end], [0.65, 6.44, 0], false],
+    ['off the diagonal', [approach, turn], [-2.32, 2.44, 0], false],
+    ['along the diagonal', [approach, turn], [-0.303, 2.44, 0], true],
+    ['nearly perpendicular', [approach, sideways], [-0.645, 0.44, 2], true],
   ] as const)(
-    'checks the new axis through release after two interrupted previews (socket X %f, catch %s, continue %s)',
-    (x, catchPoint, extend) => {
+    'follows the requested segments of a free drag (%s)',
+    (_label, path, position, catches) => {
+      pinAndSocket([...position], path[0] === approach);
+      const before = scene();
+      expect(state().beginFreeTransform('translate')).toBe(true);
+      for (const request of path) {
+        interruptPreview(request);
+        if (request !== path.at(-1)) {
+          expect(joint()).toBeUndefined();
+          expect(child().position).not.toEqual(request);
+        }
+      }
+      state().finishFreeTransform(true);
+      expect(joint()?.parentId).toBe(catches ? 'third' : undefined);
+      if (catches) expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+      else expect(child().position).toEqual(path.at(-1));
+      expect(state().past).toEqual([before]);
+      state().undo();
+      expect(scene()).toBe(before);
+    },
+  );
+
+  it.each([
+    [-2.32, true, false, true],
+    [-0.303, false, false, true],
+    [-0.303, false, true, true],
+    [-2.32, true, false, false],
+    [-0.303, false, false, false],
+  ] as const)(
+    'checks the new axis through release (socket X %f, catch %s, continue %s, plates %s)',
+    (x, catchPoint, extend, plates) => {
       // Changing from X to Z reprojects the drag from x = -1.35. The two sockets are
       // 0.97 and 1.047 from this line. A sweep from the partial pose reverses the answers.
-      competingPlates({
-        ...parent(),
-        id: 'third',
-        position: [x, 0.44, 1.3],
-        scale: [0.01, 0.01, 0.01],
-        snaps: [{ id: 'socket', kind: 'point', point: [0, 1, 0] }],
-      });
+      pinAndSocket([x, 0.44, 1.3], plates);
       const before = scene();
       expect(state().beginFreeTransform('translate')).toBe(true);
       interruptPreview([-0.65, 0.46, 0]);
       expect(child().position[0]).toBeGreaterThan(-1.35);
+      state().freeTransform!.snapDrag.reprojectFrom = before.parts[0].position;
       interruptPreview([-1.35, 0.46, 3]);
       expect(joint()).toBeUndefined();
       expect(child().position[2]).toBeLessThan(1.3);

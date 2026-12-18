@@ -407,6 +407,36 @@ test('No clip seats a reachable point on release, and a saved snap remains a piv
   expect(restored.body).toEqual(snapped.body);
 });
 
+test('changing the free move axis projects the entire stroke from the selection', async ({
+  page,
+}) => {
+  await open(page);
+  const {
+    center: { x, y },
+    px,
+  } = await snapshot(page);
+  await page.mouse.move(x, y);
+  await page.keyboard.press('Shift+g');
+  const prompt = page.locator('.free-transform-prompt');
+  await expect(prompt).toBeVisible();
+  await page.keyboard.press('y');
+  await page.mouse.move(x + 9 * px, y - 6 * px);
+  const first = await snapshot(page);
+  expect(first.arm[1]).toBeGreaterThan(15);
+  expect(first.joints).toHaveLength(0);
+
+  // The X axis passes through the socket. A diagonal from the Y preview misses it.
+  await page.keyboard.press('x');
+  await expect(prompt).toContainText('Pivot on point');
+  await page.keyboard.press('Enter');
+  const seated = await snapshot(page);
+  expect(seated.joints[0].parentId).toBe('body');
+  expect(seated.gap).toBeLessThan(1e-6);
+  expect(seated.past).toBe(1);
+  await page.keyboard.press('Control+z');
+  expect((await snapshot(page)).arm).toEqual([-13, 10, 0]);
+});
+
 test('a single fast pointer move through a point snaps before the next event pivots', async ({
   page,
 }) => {

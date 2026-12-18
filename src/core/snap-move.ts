@@ -1,4 +1,4 @@
-import { Quaternion, Vector3 } from 'three';
+import { Line3, Quaternion, Vector3 } from 'three';
 import {
   anchorError,
   carriedPartIds,
@@ -14,7 +14,7 @@ import type { Joint, Part, SceneDocument, Vec3, ViewSettings } from './types';
 interface Approach {
   from: Vec3;
   to: Vec3;
-  interrupted: boolean;
+  status: 'pending' | 'clear' | 'blocked';
 }
 
 /** Handle positions are absolute from pointer-down. After contact use only the new motion. */
@@ -22,6 +22,8 @@ export interface SnapDrag {
   eye?: Vector3;
   alt?: boolean;
   previous?: Vec3;
+  /** An axis key reprojects the entire free move from the selection's original position. */
+  reprojectFrom?: Vec3;
   detached?: Vector3;
   /** The unseated pointer segment, consumed by the next drag sample. */
   approach?: Approach;
@@ -120,10 +122,29 @@ function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 
   );
 }
 
+/** Check only the contact already reached on the first leg, never new targets inside a turn. */
+function continuesApproach(approach: Approach, position: Vec3, offset: Vector3, range: number) {
+  const stroke = new Line3(vec(approach.from), vec(position));
+  const initial = vec(approach.to).sub(stroke.start);
+  const progress = stroke.delta(new Vector3()).dot(initial);
+  if (progress <= 0) return false;
+  if (offset.lengthSq() <= range ** 2) return true;
+  // Fast input may pass the contact by more than the capture range. It still
+  // counts if the stroke passes within reach, even after easing back.
+  // A sideways turn can have a small forward component. Once outside the
+  // same capture radius of the old direction it starts a new segment.
+  const projected = initial.multiplyScalar(progress / initial.lengthSq()).add(stroke.start);
+  if (projected.distanceToSquared(stroke.end) > range ** 2) return false;
+  const seat = stroke.end.clone().add(offset);
+  const t = stroke.closestPointToPointParameter(seat, true);
+  return t > 0 && stroke.at(t, new Vector3()).distanceToSquared(seat) <= range ** 2;
+}
+
 export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move {
   const drag = gesture ?? {};
-  let retry = drag.approach;
-  if (retry) drag.approach = undefined;
+  const { approach, reprojectFrom } = drag;
+  drag.approach = undefined;
+  drag.reprojectFrom = undefined;
   const { scene, view } = state;
   const original = scene.parts.find((part) => part.id === pose.id)!;
   if (
@@ -135,7 +156,8 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
     return { scene, pose };
   const parentJoint = scene.joints.find((j) => j.childId === pose.id);
   if (parentJoint && (!parentJoint.snap || !isJointConnected(parentJoint))) return { scene, pose };
-  const delta = vec(pose.position).sub(vec(drag.previous ?? original.position));
+  const previous = drag.previous ?? original.position;
+  const delta = vec(pose.position).sub(vec(previous));
   drag.previous = pose.position;
   if (drag.alt || drag.detached || !view.modelSnap) {
     // Rebase when Alt is pressed mid-drag. Keep the remainder of this gesture free, including
@@ -167,37 +189,44 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
       seat: { ...parentJoint, parentAnchor: point.applyMatrix4(matrix.invert()).toArray() },
     };
   }
-  // An interrupted collision preview is not a position the pointer requested.
-  // Even if the next sample overshoots the contact, sweep from the real start.
-  const changed = delta.lengthSq() > 0;
-  if (changed && !retry?.interrupted) retry = undefined;
-  const from = retry ? { ...original, position: retry.from } : original;
   const excluded = excludedTargets(state, pose.id);
-  const search = (to: Part) => {
-    const hit = nearestSnap(to, scene.parts, view.snapRange, view.snapToSurface, excluded, {
-      from,
-      continuous: !!gesture,
-    });
+  const search = (from: Vec3, to: Vec3) => {
+    const hit = nearestSnap(
+      { ...pose, position: to },
+      scene.parts,
+      view.snapRange,
+      view.snapToSurface,
+      excluded,
+      {
+        from: { ...original, position: from },
+        continuous: !!gesture,
+      },
+    );
     if (!hit) return null;
     const source = vec(hit.source.point).applyMatrix4(partMatrix(pose));
     return { hit, offset: hit.point.clone().sub(source) };
   };
-  if (retry && changed) {
-    // Retreat past the start or a switch to a perpendicular axis redirects the stroke.
-    const start = vec(retry.from);
-    if (vec(pose.position).sub(start).dot(vec(retry.to).sub(start)) <= 0) retry = undefined;
+  // A collision preview can stop between pointer samples. Replay the same
+  // request on release, but start a new leg at the last requested endpoint.
+  let from = reprojectFrom ?? original.position;
+  let to = pose.position;
+  let candidate = null;
+  if (approach && !reprojectFrom) {
+    if (delta.lengthSq() === 0) {
+      ({ from, to } = approach);
+    } else if (approach.status !== 'blocked') {
+      from = previous;
+      if (approach.status === 'pending') {
+        const pending = search(approach.from, approach.to);
+        if (pending && continuesApproach(approach, to, pending.offset, view.snapRange)) {
+          ({ from, to } = approach);
+          candidate = pending;
+        }
+      }
+    }
   }
-  let candidate = search(retry ? { ...pose, position: retry.to } : pose);
-  if (retry && changed && (!candidate || candidate.offset.lengthSq() > view.snapRange ** 2)) {
-    retry = undefined;
-    candidate = search(pose);
-  }
-  // Even a clear redirected stroke can stop midway through a collision preview.
-  // Continue checking from the real start until it finishes or is blocked.
-  const replay =
-    gesture && view.clip.enabled && (candidate || from !== original)
-      ? { drag, from: from.position, to: retry?.to ?? pose.position }
-      : undefined;
+  candidate ??= search(from, to);
+  const replay = gesture && view.clip.enabled ? { drag, from, to } : undefined;
   if (!candidate) return { scene, pose, retry: replay };
   const { hit, offset } = candidate;
   const seat: Joint = {
@@ -245,7 +274,7 @@ export function finishSnapMove(
   }
   if (move?.retry && (seat || interrupted)) {
     const { drag, from, to } = move.retry;
-    drag.approach = { from, to, interrupted };
+    drag.approach = { from, to, status: !seat ? 'clear' : interrupted ? 'pending' : 'blocked' };
   }
   return parts === scene.parts ? scene : { ...scene, parts };
 }
