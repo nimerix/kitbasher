@@ -161,4 +161,10 @@ test('a long list scrolls to a distant selection and keeps ranges and keyboard f
   await page.keyboard.press('Enter');
   expect(await selectedNames(page)).toEqual(['Copy 149']);
   await expect(last).toBeFocused();
+  const action = page.getByRole('button', { name: 'Lock Copy 76', exact: true });
+  await action.focus();
+  await expect(action).toBeFocused();
+  await expect(action.locator('svg')).toBeVisible();
+  await action.press('Enter');
+  await expect(page.getByRole('button', { name: 'Unlock Copy 76', exact: true })).toBeFocused();
 });

@@ -41,6 +41,37 @@ const icons = {
   isolated: <ScanEye className="part-isolated-icon" size={11} aria-label="Isolated" />,
 };
 
+// Keep row text and every button in the DOM for search and keyboard
+// navigation. Only build the icons and thumbnail observers near the scroll
+// position. Keep them once visited so scrolling back costs no extra work.
+type Row = (decorate: boolean) => ReactElement;
+function PartRows({ items, initial }: { items: Row[]; initial: boolean }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [ready, setReady] = useState(initial);
+  useEffect(() => {
+    if (ready) return;
+    const group = ref.current!;
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) setReady(true);
+      },
+      { root: group.parentElement, rootMargin: '720px 0px' },
+    );
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, [ready]);
+  return (
+    <div
+      ref={ref}
+      className="part-rows"
+      onFocusCapture={ready ? undefined : () => setReady(true)}
+      style={{ '--rows': items.length } as CSSProperties}
+    >
+      {items.map((render) => render(ready))}
+    </div>
+  );
+}
+
 export function PartsPanel({ onClose }: { onClose: () => void }) {
   return <PartBrowser scene={useAssembly()} onClose={onClose} />;
 }
@@ -147,7 +178,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
     [view.partColors, scene.parts],
   );
   const triangles = scene.parts.reduce((sum, p) => sum + triangleCount(p.geometry), 0);
-  const partRow = (part: Part, inGroup: boolean) => {
+  const partRow = (part: Part, inGroup: boolean, decorate: boolean) => {
     // On a row of a larger selection, the eye shows or hides the selection.
     const selectedRow = selected.length > 1 && chosen.has(part.id);
     return (
@@ -164,7 +195,11 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
           title={part.name}
         >
           <span className="tree-branch" />
-          <PartPreview part={part} mode={view.partColors} distinct={distinct?.get(part.id)} />
+          {decorate ? (
+            <PartPreview part={part} mode={view.partColors} distinct={distinct?.get(part.id)} />
+          ) : (
+            <span className="part-preview" aria-hidden="true" />
+          )}
           {part.displayColor ||
           view.partColors === 'distinct' ||
           triangleCount(part.geometry) > previewLimit ? (
@@ -196,7 +231,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
               patchParts(selectedRow ? selected : [part.id], { visible: !part.visible })
             }
           >
-            {part.visible ? icons.show : icons.hide}
+            {decorate && (part.visible ? icons.show : icons.hide)}
           </button>
           <button
             title={part.locked ? 'Unlock part' : 'Lock part'}
@@ -204,7 +239,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
             className={part.locked ? 'always-visible' : ''}
             onClick={() => patchParts([part.id], { locked: !part.locked })}
           >
-            {part.locked ? icons.locked : icons.unlocked}
+            {decorate && (part.locked ? icons.locked : icons.unlocked)}
           </button>
         </div>
       </div>
@@ -286,26 +321,19 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
     );
   };
   const rows = () => {
-    const items: ReactElement[] = [];
+    const items: Row[] = [];
     for (const entry of tree) {
-      if (entry.kind === 'part') items.push(partRow(entry.part, false));
+      if (entry.kind === 'part') items.push((ready) => partRow(entry.part, false, ready));
       else {
-        items.push(groupRow(entry));
+        items.push(() => groupRow(entry));
         if (!collapsed.has(entry.group.id)) {
-          for (const part of entry.shown) items.push(partRow(part, true));
+          for (const part of entry.shown) items.push((ready) => partRow(part, true, ready));
         }
       }
     }
-    // Let the browser skip layout of offscreen groups of rows. The buttons
-    // remain in DOM order for keyboard focus, search and scrollIntoView.
     const batches = [];
     for (let i = 0; i < items.length; i += 24) {
-      const batch = items.slice(i, i + 24);
-      batches.push(
-        <div key={i} className="part-rows" style={{ '--rows': batch.length } as CSSProperties}>
-          {batch}
-        </div>,
-      );
+      batches.push(<PartRows key={i} items={items.slice(i, i + 24)} initial={i < 48} />);
     }
     return batches;
   };
