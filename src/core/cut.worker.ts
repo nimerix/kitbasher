@@ -5,22 +5,35 @@ import { CutMesh, CutSource } from './cut-mesh';
 import type { CutRequest } from './cut-job';
 import { snapshotGeometry, snapshotBuffers } from './geometry-transfer';
 
-let api: Awaited<ReturnType<typeof Module>>;
+let ready: ReturnType<typeof prepare> | undefined;
 let source: CutSource | undefined;
 let cut: CutMesh | undefined;
 const progress = (detail: string) => self.postMessage({ detail });
 
+async function prepare({ mesh, retain }: NonNullable<CutRequest['source']>) {
+  progress('Loading the solid cutter');
+  const api = await Module({ locateFile: () => wasmUrl });
+  api.setup();
+  if (retain) {
+    progress('Checking the solid');
+    source = new CutSource(api, mesh);
+  }
+  return api;
+}
+
 self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
   try {
     if (data.source) {
-      progress('Loading the solid cutter');
-      api = await Module({ locateFile: () => wasmUrl });
-      api.setup();
-      if (data.source.retain) {
-        progress('Checking the solid');
-        source = new CutSource(api, data.source.mesh);
+      ready = prepare(data.source);
+      if (!data.localToCut) {
+        // A click can arrive before loading completes. Both share the same
+        // promise and only the explicit request publishes a result or error.
+        void ready.catch(() => {});
+        return;
       }
     }
+    if (!ready) throw new Error('Set the cut plane again.');
+    const api = await ready;
     if (data.localToCut) {
       cut?.dispose();
       cut = undefined;
@@ -42,6 +55,7 @@ self.onmessage = async ({ data }: MessageEvent<CutRequest>) => {
     }
   } catch (error) {
     self.postMessage({
+      discard: !source && !cut,
       error: (error as Error).message || 'The cut failed. Check that the model is a closed solid.',
     });
   }

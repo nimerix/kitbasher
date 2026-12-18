@@ -154,3 +154,24 @@ it('releases large solids before recutting them', async () => {
   await second;
   job.dispose();
 });
+
+it('shares preparation with an immediate click and cancels a preloaded worker on close', async () => {
+  const { workers, job } = setup();
+  job.prepare();
+  job.prepare();
+  expect(workers).toHaveLength(1);
+  expect(workers[0].postMessage.mock.calls[0][0].localToCut).toBeUndefined();
+  expect(workers[0].postMessage.mock.calls[0][0].source.retain).toBe(true);
+  expect(useActivity.getState().tasks).toHaveLength(0);
+  const chosen = new Matrix4().makeTranslation(0, 0, 1).toArray();
+  job.setPlane(chosen);
+  const request = job.run(vi.fn());
+  expect(workers[0].postMessage.mock.calls[1][0]).toEqual({ localToCut: chosen, keys: undefined });
+  workers[0].onmessage({ data: { error: 'Invalid solid', discard: true } });
+  await expect(request).rejects.toThrow('Invalid solid');
+  expect(workers[0].terminate).toHaveBeenCalledOnce();
+  job.prepare();
+  expect(workers).toHaveLength(2);
+  job.dispose();
+  expect(workers[1].terminate).toHaveBeenCalledOnce();
+});

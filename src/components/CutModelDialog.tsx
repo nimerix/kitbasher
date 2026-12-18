@@ -281,14 +281,16 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     owned.current?.forEach((g) => g.dispose());
     owned.current = null;
   };
-  useEffect(
-    () => () => {
-      job.current?.dispose();
+  useEffect(() => {
+    const current = (job.current ??= new CutJob(part.geometry, frame.localToCut.toArray()));
+    const timer = setTimeout(() => current.prepare(), 0);
+    return () => {
+      clearTimeout(timer);
+      current.dispose();
       job.current = null;
       release();
-    },
-    [],
-  );
+    };
+  }, [part.geometry]);
   const updatePlane = (next: CutPlane) => {
     if (busy) return;
     const limit = cutFrame(part, next).size.z / 2;

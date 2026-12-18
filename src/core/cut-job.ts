@@ -15,7 +15,7 @@ export type CutPieces = readonly [BufferGeometry, BufferGeometry];
 
 type Reply =
   | { detail: string }
-  | { error: string }
+  | { error: string; discard?: boolean }
   | CutLayout
   | { pieces: [GeometrySnapshot, GeometrySnapshot] };
 
@@ -32,6 +32,38 @@ export class CutJob {
     private readonly geometry: BufferGeometry,
     private localToCut: Matrix4Tuple,
   ) {}
+
+  private input() {
+    const { positions, indices, colors } = binaryGeometry(this.geometry);
+    const retain =
+      triangleCount(this.geometry) <= 500_000 &&
+      positions.byteLength + (indices?.byteLength ?? 0) + (colors?.byteLength ?? 0) <= 32 * 2 ** 20;
+    return { mesh: { positions, indices, colors }, retain };
+  }
+
+  private start(stamp: string, retain: boolean) {
+    this.stamp = stamp;
+    this.retain = retain;
+    this.worker = new Worker(new URL('./cut.worker.ts', import.meta.url), { type: 'module' });
+    return this.worker;
+  }
+
+  /** Only prepare the immutable solid. The user is still choosing the plane. */
+  prepare() {
+    if (this.worker || triangleCount(this.geometry) > 500_000) return;
+    try {
+      const source = this.input();
+      if (!source.retain) return;
+      const worker = this.start(geometryKey(this.geometry), true);
+      worker.onerror = worker.onmessageerror = () => {
+        if (this.worker === worker) this.terminate();
+      };
+      worker.postMessage({ source } satisfies CutRequest);
+    } catch {
+      // Retry on the user's request, where any failure is shown in the dialog.
+      this.terminate();
+    }
+  }
 
   setPlane(matrix: Matrix4Tuple) {
     if (this.cancel) throw new Error('A cut is already in progress.');
@@ -87,17 +119,8 @@ export class CutJob {
           request.localToCut = this.localToCut;
           this.appliedPlane = undefined;
         }
-        if (!this.worker) {
-          this.worker = new Worker(new URL('./cut.worker.ts', import.meta.url), { type: 'module' });
-          const { positions, indices, colors } = binaryGeometry(this.geometry);
-          this.stamp = stamp;
-          this.retain =
-            triangleCount(this.geometry) <= 500_000 &&
-            positions.byteLength + (indices?.byteLength ?? 0) + (colors?.byteLength ?? 0) <=
-              32 * 2 ** 20;
-          request.source = { mesh: { positions, indices, colors }, retain: this.retain };
-        }
-        const worker = this.worker;
+        if (!this.worker) request.source = this.input();
+        const worker = this.worker ?? this.start(stamp, request.source!.retain);
         worker.onerror = (event) =>
           fail(new Error(event.message || 'The cut worker stopped. Try a smaller mesh.'));
         worker.onmessageerror = () =>
@@ -109,7 +132,7 @@ export class CutJob {
             updateTask(task, { detail: data.detail });
             return;
           }
-          if ('error' in data) return fail(new Error(data.error), !request.source);
+          if ('error' in data) return fail(new Error(data.error), !data.discard && !request.source);
           try {
             this.appliedPlane = [...this.localToCut];
             if ('face' in data) resolve(data);

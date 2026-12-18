@@ -572,6 +572,30 @@ test('changes the cut plane and previews keyed pieces in the solid worker', asyn
           if (run && digests[name] !== signature) throw Error('Cut result varied across runs');
           digests[name] = signature;
         }
+        job.dispose();
+        // Include a same-task click and a simulated 250 ms of plane adjustment.
+        // Keep total elapsed time separate from time after the button press.
+        for (const delay of [0, 250]) {
+          const begin = performance.now();
+          job = new CutJob(geometry, plane(0));
+          job.prepare?.();
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          const since = performance.now();
+          if (job.setPlane) job.setPlane(plane(2.1));
+          else {
+            job.dispose();
+            job = new CutJob(geometry, plane(2.1));
+          }
+          const confirmed = await job.run(() => {});
+          record(delay ? 'adjustedClick' : 'immediateClick', since);
+          record(delay ? 'adjustedTotal' : 'immediateTotal', begin);
+          if (
+            !('face' in confirmed) ||
+            JSON.stringify(layout.face) !== JSON.stringify(confirmed.face)
+          )
+            throw Error('Prepared cut used an old plane');
+          if (!delay) job.dispose();
+        }
       } finally {
         job.dispose();
       }
