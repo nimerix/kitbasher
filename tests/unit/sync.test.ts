@@ -7,6 +7,8 @@ import {
   keepUnchanged,
   mergeScenes,
   meshBatches,
+  meshDownloads,
+  meshGroupLimit,
   reconcile,
   same,
   sharedScene,
@@ -16,6 +18,7 @@ import { anchorError } from '../../src/core/constraints';
 import { addLight, presetLighting, removeLight, updateLight } from '../../src/core/lighting';
 import { parseSceneDocument } from '../../src/core/scene-file';
 import type {
+  GeometryLayout,
   Joint,
   Part,
   PlaneConstraint,
@@ -33,6 +36,45 @@ it('limits parallel mesh requests by both count and bytes, keeping large scans s
     [8],
     [16],
     [2, 3],
+  ]);
+});
+
+it('groups small downloads on supporting hosts and keeps large meshes separate', () => {
+  const layout = (vertices: number): GeometryLayout => ({
+    vertices,
+    positions: { offset: 0, length: vertices * 12 },
+  });
+  const small: [string, GeometryLayout][] = Array.from({ length: meshGroupLimit + 1 }, (_, i) => [
+    String(i),
+    layout(3),
+  ]);
+  const old = [...meshDownloads(small)];
+  expect(old[0].map((group) => group.length)).toEqual([1, 1, 1, 1]);
+  expect(old.flat()).toHaveLength(small.length);
+  const grouped = [
+    ...meshDownloads(
+      [
+        ...small,
+        ['half-a', layout(50001)],
+        ['half-b', layout(50001)],
+        ['large', layout(800001)],
+        ['last', layout(3)],
+      ],
+      true,
+    ),
+  ];
+  expect(grouped.map((batch) => batch.map((group) => group.length))).toEqual([
+    [meshGroupLimit, 2, 1],
+    [1],
+    [1],
+  ]);
+  expect(grouped[1][0][0].key).toBe('large');
+  expect(grouped.flat(2).map((mesh) => mesh.key)).toEqual([
+    ...small.map(([key]) => key),
+    'half-a',
+    'half-b',
+    'large',
+    'last',
   ]);
 });
 

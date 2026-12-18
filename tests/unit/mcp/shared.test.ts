@@ -11,8 +11,8 @@ import { sharedDocument } from '../../../mcp/document';
 import { LiveView } from '../../../mcp/live';
 import { Session } from '../../../mcp/session';
 import { createServer } from '../../../mcp/tools';
-import { appendGeometry, readGeometry } from '../../../src/core/scene-file';
-import { gzipMeshLimit } from '../../../src/core/sync';
+import { appendGeometry, geometryLength, readGeometry } from '../../../src/core/scene-file';
+import { gzipMeshLimit, meshGroupLimit } from '../../../src/core/sync';
 import { releaseComputeWorkers } from '../../../mcp/compute';
 
 interface SharedPart {
@@ -303,6 +303,47 @@ describe('meshes from a tab', () => {
     expect(imported.triangles).toBe(12);
     expect(imported.size).toEqual([4, 4, 4]);
     expect((await fetch(`${base}live/geometry/tab-mesh-1`)).status).toBe(200);
+  });
+
+  it('preserves request order and section padding in a group, with or without gzip', async () => {
+    const box = new BoxGeometry(2, 3, 4);
+    box.setIndex([0, 2, 1]);
+    const parts: BlobPart[] = [];
+    const { layout, end } = appendGeometry(box, parts, 0);
+    const single = new Blob(parts);
+    expect(layout.indices!.length).toBe(6);
+    expect(geometryLength(layout)).toBe(end);
+    expect(end).toBe(layout.indices!.offset + 8);
+    const other = mesh();
+    expect(await upload('first', other.layout, other.body)).toBe(204);
+    expect(await upload('second', layout, single)).toBe(204);
+    const url = base + 'live/geometry/second,first';
+    const expected = Buffer.from(await new Blob([single, other.body]).arrayBuffer());
+    for (const encoding of ['identity', 'gzip']) {
+      const response = await fetch(url, { headers: { 'Accept-Encoding': encoding } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('Content-Encoding')).toBe(encoding === 'gzip' ? 'gzip' : null);
+      expect(Buffer.from(await response.arrayBuffer()).equals(expected)).toBe(true);
+    }
+  });
+
+  it('bounds group size and refuses partial responses for unknown keys', async () => {
+    const get = (keys: string) => fetch(base + 'live/geometry/' + keys);
+    const { layout, body } = mesh();
+    expect(await upload('tiny', layout, body)).toBe(204);
+    expect((await get('tiny,unknown')).status).toBe(404);
+    for (const list of [
+      'tiny,tiny',
+      'tiny,',
+      Array.from({ length: meshGroupLimit + 1 }, (_, i) => String(i)).join(','),
+    ])
+      expect((await get(list)).status).toBe(400);
+    sharedDocument.addMesh('large', new BoxGeometry(1, 1, 1, 90, 90, 90));
+    expect((await get('tiny,large')).status).toBe(413);
+    const large = await get('large');
+    expect(large.status).toBe(200);
+    expect((await large.arrayBuffer()).byteLength).toBeGreaterThan(gzipMeshLimit);
   });
 
   it('accepts equivalent compressed meshes and bounds the expanded data', async () => {

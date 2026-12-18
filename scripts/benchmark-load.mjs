@@ -8,11 +8,27 @@ import { preview } from 'vite';
 
 const runs = Number(process.env.KITBASHER_LOAD_RUNS ?? 7);
 const live = process.env.KITBASHER_LIVE_LOAD === '1';
+// Add 185 independent meshes inside the Scout's bounds to expose request
+// latency. Keep the opening camera, mesh pick and 20 model imports the same.
+const details = live && process.env.KITBASHER_LIVE_MANY === '1' ? 185 : 0;
 const directories = process.argv.length > 2 ? process.argv.slice(2) : ['dist'];
 const builds = [];
 const browser = await chromium.launch({ channel: 'chrome', args: ['--enable-unsafe-swiftshader'] });
 const box = new Mesh(new BoxGeometry(20, 20, 20, 10, 10, 10));
 const stl = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
+
+async function resetScene(call) {
+  await call('new_scene', { sample: true, discard_unsaved: true });
+  if (details)
+    await call('add_parts', {
+      parts: Array.from({ length: details }, (_, i) => ({
+        id: 'detail-' + i,
+        name: 'Detail ' + i,
+        position: [((i % 15) - 7) * 0.4, 4 + Math.floor(i / 15) * 0.4, 0],
+        shapes: [{ type: 'box', size: [0.3, 0.3, 0.3] }],
+      })),
+    });
+}
 
 async function startLive(directory) {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
@@ -30,7 +46,7 @@ async function startLive(directory) {
       if (result.isError) throw Error(result.content[0].text);
       return JSON.parse(result.content[0].text);
     };
-    await call('new_scene', { sample: true });
+    await resetScene(call);
     const { url } = await call('open_live_view', { open_browser: false });
     return { directory, server, url, call };
   } catch (error) {
@@ -57,6 +73,7 @@ async function measure(context, url, shaped, counts) {
     await page.addInitScript(() => {
       // The sample uses non-indexed meshes. Wait for a draw to the visible buffer
       // and the following animation frame, then verify that the mesh can be picked.
+      performance.setResourceTimingBufferSize(1024);
       const proto = WebGL2RenderingContext.prototype;
       const draw = proto.drawArrays;
       proto.drawArrays = function (mode, first, count) {
@@ -101,6 +118,7 @@ async function measure(context, url, shaped, counts) {
         decodedJsBytes: assets.reduce((n, e) => n + e.decodedBodySize, 0),
         jsTransferBytes: assets.reduce((n, e) => n + e.transferSize, 0),
         ...(meshes.length && {
+          meshRequests: meshes.length,
           meshBytes: meshes.reduce((n, e) => n + e.encodedBodySize, 0),
           decodedMeshBytes: meshes.reduce((n, e) => n + e.decodedBodySize, 0),
         }),
@@ -188,9 +206,10 @@ try {
             row.repeatJsTransferBytes = repeat.jsTransferBytes;
             row.uploadMs = repeat.uploadMs;
             const scene = await build.call('get_scene', {});
-            if (scene.part_count !== 35) throw Error('The host did not receive all 20 imports');
+            if (scene.part_count !== 35 + details)
+              throw Error('The host did not receive all 20 imports');
             // Reset only the disposable MCP server started by this script.
-            await build.call('new_scene', { sample: true, discard_unsaved: true });
+            await resetScene(build.call);
           }
           build.rows.push(row);
           console.error(build.directory, network, i + 1, JSON.stringify(row));

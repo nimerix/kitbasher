@@ -14,7 +14,14 @@ import {
 } from './store';
 import { useXR } from './xr-session';
 import { matchesSculptTarget, sculptHistoryBytes, type SculptTarget } from './sculpt-session';
-import { gzipMeshLimit, keepUnchanged, mergeScenes, meshBatches, sharedScene } from './sync';
+import {
+  gzipMeshLimit,
+  keepUnchanged,
+  mergeScenes,
+  meshBatches,
+  meshDownloads,
+  sharedScene,
+} from './sync';
 import type { GeometryLayout, SceneDocument } from './types';
 
 interface OrdinaryEdit {
@@ -65,6 +72,7 @@ interface Message {
   version: number;
   epoch: number;
   gzipUploads?: boolean;
+  meshGroups?: boolean;
   replacementId?: string;
   scene: unknown;
   geometries: Record<string, GeometryLayout>;
@@ -238,26 +246,32 @@ export function joinLiveSession() {
 
   const load = async (message: Message, signal: AbortSignal) => {
     const pending = Object.entries(message.geometries).filter(([key]) => !meshes.has(key));
-    const download = async ([key, layout]: [string, GeometryLayout]) => {
-      const response = await fetch(`live/geometry/${encodeURIComponent(key)}`, { signal }).catch(
-        () => null,
+    for (const batch of meshDownloads(pending, message.meshGroups)) {
+      const results = await Promise.all(
+        batch.map(async (group) => {
+          const keys = group.map(({ key }) => encodeURIComponent(key)).join(',');
+          const response = await fetch(`live/geometry/${keys}`, { signal }).catch(() => null);
+          // The mesh may be temporarily unavailable or gone from the latest scene.
+          if (!response || response.status === 404 || response.status >= 500) return false;
+          if (!response.ok) throw new Error(`${host} did not send a mesh.`);
+          const body = await response.blob().catch(() => null);
+          if (!body || signal.aborted) return false;
+          // Each layout starts at zero in its own aligned section.
+          if (group.length > 1 && body.size !== group.reduce((sum, mesh) => sum + mesh.bytes, 0))
+            throw new Error(`${host} sent an incomplete group of meshes.`);
+          let offset = 0;
+          for (const { key, layout, bytes } of group) {
+            const source = group.length === 1 ? body : body.slice(offset, offset + bytes);
+            validateLayout(layout, 0, source.size);
+            const geometry = await readGeometry(source, layout);
+            if (signal.aborted) return false;
+            geometry.uuid = key;
+            meshes.set(key, geometry);
+            offset += bytes;
+          }
+          return true;
+        }),
       );
-      // The mesh may be temporarily unavailable or gone from the latest scene.
-      if (!response || response.status === 404 || response.status >= 500) return false;
-      if (!response.ok) throw new Error(`${host} did not send a mesh.`);
-      const body = await response.blob().catch(() => null);
-      if (!body || signal.aborted) return false;
-      validateLayout(layout, 0, body.size);
-      const geometry = await readGeometry(body, layout);
-      if (signal.aborted) return false;
-      geometry.uuid = key;
-      meshes.set(key, geometry);
-      return true;
-    };
-    for (const batch of meshBatches(pending, ([, layout]) =>
-      validateLayout(layout, 0, Number.MAX_SAFE_INTEGER),
-    )) {
-      const results = await Promise.all(batch.map(download));
       if (results.includes(false)) return false;
     }
     return true;

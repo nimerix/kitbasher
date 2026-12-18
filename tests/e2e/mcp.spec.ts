@@ -708,11 +708,14 @@ test('retries only unconfirmed meshes after a partial batch upload', async ({ pa
   await expect(page.locator('.part-row')).toHaveCount(5);
 });
 
-test('recovers a shared scene after a mesh download fails during initial sync', async ({
+test('recovers a shared scene after a grouped mesh download fails during initial sync', async ({
   page,
 }) => {
   await call('add_parts', {
-    parts: [{ id: 'block', name: 'Shared block', shapes: [{ type: 'box', size: [8, 6, 4] }] }],
+    parts: [
+      { id: 'block', name: 'Shared block', shapes: [{ type: 'box', size: [8, 6, 4] }] },
+      { id: 'cap', name: 'Cap', shapes: [{ type: 'box', size: [10, 2, 5] }] },
+    ],
   });
   const { url } = await call('open_live_view', { open_browser: false });
   const attempts: string[] = [];
@@ -730,6 +733,8 @@ test('recovers a shared scene after a mesh download fails during initial sync', 
   await page.goto(url);
   await expect(page.locator(part('Shared block'))).toBeVisible();
   await expect(page.getByText('Shared with agent')).toBeVisible();
+  await expect(page.locator(part('Cap'))).toBeVisible();
+  expect(attempts[0].split(',')).toHaveLength(2);
   expect(attempts).toEqual([attempts[0], attempts[0]]);
   expect(streams).toBe(3);
 });

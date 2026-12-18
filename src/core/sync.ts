@@ -1,10 +1,11 @@
 import { constrainPart, isJointConnected, JointForest, validSnapReferences } from './constraints';
 import { partMatrix, triangleCount } from './geometry';
 import { solvePlaneConstraints, validatePlaneConstraints } from './plane-constraints';
-import { sceneMetadata } from './scene-file';
+import { geometryLength, sceneMetadata } from './scene-file';
 import { hardPinsSatisfied } from './pins';
 import { liveGroups } from './part-tree';
 import type {
+  GeometryLayout,
   Joint,
   Part,
   PartGroup,
@@ -19,15 +20,22 @@ import type {
 
 // Limit both packed and expanded bytes for uploads that use a second buffer.
 export const gzipMeshLimit = 2 ** 20;
+// Limit grouped downloads to the same size and bound their request URL.
+export const meshGroupLimit = 32;
 
 // Leave connections for the event stream and edits. A scan larger than the
 // in-flight budget travels alone, in the same order as the smaller meshes.
-export function* meshBatches<T>(items: Iterable<T>, sizeOf: (item: T) => number) {
+export function* meshBatches<T>(
+  items: Iterable<T>,
+  sizeOf: (item: T) => number,
+  maxCount = 4,
+  maxBytes = 8 * 2 ** 20,
+) {
   let batch: T[] = [];
   let bytes = 0;
   for (const item of items) {
     const size = sizeOf(item);
-    if (batch.length === 4 || (batch.length && bytes + size > 8 * 2 ** 20)) {
+    if (batch.length === maxCount || (batch.length && bytes + size > maxBytes)) {
       yield batch;
       batch = [];
       bytes = 0;
@@ -36,6 +44,19 @@ export function* meshBatches<T>(items: Iterable<T>, sizeOf: (item: T) => number)
     bytes += size;
   }
   if (batch.length) yield batch;
+}
+
+/** Only group downloads when the host advertises support. Each group
+ * is one request and counts against the original in-flight byte limit. */
+export function meshDownloads(pending: [string, GeometryLayout][], grouped?: boolean) {
+  const entries = pending.map(([key, layout]) => ({ key, layout, bytes: geometryLength(layout) }));
+  const groups = meshBatches(
+    entries,
+    (mesh) => mesh.bytes,
+    grouped === true ? meshGroupLimit : 1,
+    gzipMeshLimit,
+  );
+  return meshBatches(groups, (group) => group.reduce((sum, mesh) => sum + mesh.bytes, 0));
 }
 
 /** A scene as it travels between the agent's server and its tabs, with meshes named by key. */

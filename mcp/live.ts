@@ -18,7 +18,7 @@ import {
   readGeometry,
   validateLayout,
 } from '../src/core/scene-file';
-import { gzipMeshLimit, sharedScene } from '../src/core/sync';
+import { gzipMeshLimit, meshGroupLimit, sharedScene } from '../src/core/sync';
 import { versionedAsset } from '../src/site/routes';
 import type { GeometryLayout } from '../src/core/types';
 import { EditConflict, agent, sharedDocument } from './document';
@@ -334,6 +334,7 @@ export class LiveView {
       version,
       epoch,
       gzipUploads: true,
+      meshGroups: true,
       replacementId,
       scene: sharedScene(scene),
       geometries,
@@ -587,14 +588,32 @@ export class LiveView {
     response: ServerResponse,
     network: boolean,
   ) {
-    const geometry = this.document.mesh(key);
-    if (!geometry) {
-      response.writeHead(404).end();
-      return;
+    // Preserve the raw single-mesh response. A grouped request receives
+    // exactly those same padded bytes in the requested order.
+    const keys = key.split(',');
+    if (
+      keys.length > 1 &&
+      (keys.length > meshGroupLimit ||
+        keys.some((k) => !meshKey.test(k)) ||
+        new Set(keys).size !== keys.length)
+    )
+      throw new RequestError(400, 'Invalid mesh list.');
+    const parts: BlobPart[] = [];
+    let bytes = 0;
+    for (const id of keys) {
+      const geometry = this.document.mesh(id);
+      if (!geometry) {
+        response.writeHead(404).end();
+        return;
+      }
+      bytes += appendGeometry(geometry, parts, 0).end;
+      if (keys.length > 1 && bytes > gzipMeshLimit)
+        throw new RequestError(413, 'The mesh group is too large.');
     }
-    const data = new Blob(bodyOf(geometry).parts);
+    const data = new Blob(parts);
     // Bound compression work on loopback, where large scans can be read at memory speed.
-    const gzip = data.size >= 1024 && (network || data.size <= 2 ** 20) && acceptsGzip(request);
+    const gzip =
+      data.size >= 1024 && (network || data.size <= gzipMeshLimit) && acceptsGzip(request);
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
       'Cache-Control': 'no-store',

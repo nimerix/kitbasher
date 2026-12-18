@@ -186,6 +186,14 @@ export function validateLayout(value: unknown, start: number, end: number) {
   return cursor;
 }
 
+/** Length including the trailing padding written by appendGeometry. */
+export function geometryLength(layout: GeometryLayout) {
+  return (
+    Math.ceil(validateLayout(layout, 0, Number.MAX_SAFE_INTEGER) / sectionAlignment) *
+    sectionAlignment
+  );
+}
+
 /** Chrome fails to read 2.2 GiB in one call, and can read any size in pieces. */
 export async function readBytes(
   source: Blob,
