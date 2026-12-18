@@ -7,7 +7,7 @@ import { applyPatch, diffScenes, mergeScenes } from '../../src/core/sync';
 import { committedScene, useEditor } from '../../src/core/store';
 import { transformSelection } from '../../src/core/transform-selection';
 import { projectSnap } from '../../src/core/snapping';
-import { snapSources, type SnapDrag } from '../../src/core/snap-move';
+import { snapMoveNotice, snapSources, type SnapDrag } from '../../src/core/snap-move';
 import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
 import { xrAdjust } from '../../src/xr/editor-tools';
@@ -243,6 +243,42 @@ describe('snapping a moving part', () => {
     expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
     expect(state().past).toHaveLength(1);
   });
+
+  it.each([true, false])(
+    'only suppresses the warning when an ordinary joint carries the snapped part (connected %s)',
+    (keepConnected) => {
+      state().patchParts(['parent'], { locked: false });
+      move([2.8, 0, 0]);
+      const head = { ...parent(), id: 'head', name: 'Head', position: [7, 0, 0] as Vec3 };
+      const neck = {
+        ...joint(),
+        id: 'neck',
+        childId: head.id,
+        snap: undefined,
+        keepConnected,
+        childAnchor: [-1, 0, 0] as Vec3,
+        parentAnchor: [1, 0, 0] as Vec3,
+      };
+      state().setScene({ ...scene(), parts: [...scene().parts, head], joints: [joint(), neck] });
+      useEditor.setState({ toast: null });
+      const notice = snapMoveNotice(scene(), new Set(['child', head.id]));
+      state().transformMany(
+        [...patch([13, 0, 0]), { id: head.id, patch: { position: [17, 0, 0] } }],
+        true,
+        true,
+      );
+      expect(scene().parts.map((p) => p.position[0])).toEqual(
+        keepConnected ? [13, 15, 17] : [3, 5, 17],
+      );
+      if (keepConnected) {
+        expect(notice).toBeNull();
+        expect(state().toast).toBeNull();
+      } else {
+        expect(notice).toMatch(/Arm.*Body.*release/i);
+        expect(state().toast?.message).toBe(notice);
+      }
+    },
+  );
 
   it('moves a complete assembly without a partial move warning, including through a grandparent', () => {
     state().patchParts(['parent'], { locked: false });

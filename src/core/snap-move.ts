@@ -1,6 +1,7 @@
 import { Quaternion, Vector3 } from 'three';
 import {
   anchorError,
+  carriedPartIds,
   isJointConnected,
   movesWithAncestor,
   translationIsPinned,
@@ -65,19 +66,23 @@ export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
 
 /** A group translation preserves existing snap joints and moves the other parts freely. */
 export function snapMoveNotice(scene: SceneDocument, moving: ReadonlySet<string>) {
-  if (moving.size < 2) return null;
-  const held = scene.joints.filter(
+  const { parts, joints } = scene;
+  if (moving.size < 2 || !joints.some((j) => j.snap && moving.has(j.childId))) return null;
+  const drivers = joints.filter(
     (j) =>
-      j.snap &&
-      isJointConnected(j) &&
-      moving.has(j.childId) &&
-      !movesWithAncestor(scene.joints, j.childId, moving),
+      isJointConnected(j) && moving.has(j.childId) && !movesWithAncestor(joints, j.childId, moving),
   );
+  let held = drivers.filter((j) => j.snap);
+  for (const joint of drivers) {
+    if (!held.length) return null;
+    const carried = carriedPartIds(parts, joints, joint);
+    if (carried) held = held.filter((j) => !carried.has(j.childId));
+  }
   if (!held.length) return null;
-  const part = scene.parts.find((p) => p.id === held[0].childId)!;
+  const part = parts.find((p) => p.id === held[0].childId)!;
   if (held.length > 1)
     return `${part.name} and ${held.length - 1} more stay snapped. Include their parents or release their snaps.`;
-  const parent = scene.parts.find((p) => p.id === held[0].parentId)!;
+  const parent = parts.find((p) => p.id === held[0].parentId)!;
   const remedy = parent.locked
     ? 'Unlock and include'
     : !parent.visible
