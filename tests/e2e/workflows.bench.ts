@@ -948,3 +948,96 @@ test('reduces and remeshes original geometry through the mesh worker', async ({ 
   console.log(JSON.stringify({ digests: result.digests }));
   report(result.samples);
 });
+
+test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl }) => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const { useEditor } = (window as any).__lightingTest as {
+      useEditor: typeof import('../../src/core/store').useEditor;
+    };
+    const indexed = new SphereGeometry(15, 640, 401);
+    indexed.deleteAttribute('uv');
+    const geometry = indexed.toNonIndexed();
+    indexed.dispose();
+    const part: Part = {
+      ...editor().scene.parts[0],
+      id: 'scan',
+      name: 'Scan',
+      geometry,
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      visible: true,
+      locked: false,
+    };
+    const faces = Array.from({ length: 76_800 }, (_, i) => i + 217_600);
+    const samples: Record<string, number[]> = {};
+    const digests: Record<string, string> = {};
+    const pixel = new Uint8Array(4);
+    const original = geometry.attributes.position.array;
+    editor().setScene({ name: 'Scan', joints: [], parts: [part] });
+    editor().select('scan');
+    await commit();
+    for (let run = 0; run <= 7; run++) {
+      editor().setTool('warp');
+      useEditor.setState({
+        warp: { ...editor().warp!, region: 'painted', faces, density: 3, densityChosen: true },
+      });
+      await commit();
+      for (const [key, density] of [
+        ['lay', 3],
+        ['resize', 4],
+      ] as const) {
+        const start = performance.now();
+        if (key === 'lay') await editor().layWarpGrid();
+        else await editor().setWarpDensity(density);
+        const ready = performance.now();
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const add = (label: string, elapsed: number) =>
+          (samples[label + (run ? '' : 'First')] ??= []).push(elapsed);
+        add(key + 'Frame', performance.now() - start);
+        add(key + 'Worker', ready - start);
+        const { model, output, stage, laid } = editor().warp!;
+        if (
+          !model ||
+          !output ||
+          stage !== 'warp' ||
+          laid?.density !== density ||
+          model.region.faces.length !== faces.length ||
+          !original.byteLength ||
+          original.buffer === output.positions.buffer ||
+          model.positions.buffer === output.positions.buffer
+        )
+          throw Error('Warp source or output invalid');
+        const hash = async (values: Uint32Array | Float32Array) => {
+          const digest = await crypto.subtle.digest('SHA-256', values.slice().buffer);
+          return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join(
+            '',
+          );
+        };
+        const signature = (
+          await Promise.all(
+            [
+              model.grid.nodes,
+              model.grid.triangles,
+              model.binding.weight,
+              output.positions,
+              output.normals!,
+            ].map(hash),
+          )
+        ).join(':');
+        if (digests[key] && digests[key] !== signature) throw Error('Warp grid changed');
+        digests[key] = signature;
+      }
+      editor().cancelWarp();
+      editor().setTool('select');
+      await commit();
+    }
+    return { samples, digests };
+  });
+  console.log(JSON.stringify({ digests: result.digests }));
+  report(result.samples);
+});
