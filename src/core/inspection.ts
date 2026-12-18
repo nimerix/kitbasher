@@ -2,6 +2,8 @@ import { Box3, BufferAttribute, BufferGeometry, Matrix4, Triangle, Vector3 } fro
 import { Evaluator, INTERSECTION } from 'three-bvh-csg';
 import { PreparedBrush as Brush } from './boolean-topology';
 import { ExtendedTriangle, type MeshBVH } from 'three-mesh-bvh';
+import { computedNormals, positionBounds } from './mesh-arrays';
+import { pointQuery } from './point-query';
 import { buildSpatialIndex } from './spatial-index';
 import { assertClosed } from './merge';
 import type {
@@ -41,8 +43,10 @@ export function inspectionGeometry(mesh: InspectionMesh) {
       }
     }
   }
-  geometry.computeVertexNormals();
-  geometry.computeBoundingBox();
+  const positions = geometry.getAttribute('position').array as Float32Array;
+  const normals = computedNormals(positions, geometry.index?.array);
+  geometry.setAttribute('normal', new BufferAttribute(normals, 3));
+  geometry.boundingBox = positionBounds(positions);
   return geometry;
 }
 
@@ -97,35 +101,84 @@ function surfaceBand(
   budget: BandBudget,
   onProgress?: (fraction: number) => void,
 ) {
-  const positions: number[] = [];
+  let positions = new Float32Array(0);
+  let length = 0;
   const source = geometry.getAttribute('position');
   const targetBox = other.geometry.boundingBox!.clone().expandByScalar(threshold);
   const box = new Box3();
   const triangle = new ExtendedTriangle();
   const hit = { point: new Vector3(), distance: 0, faceIndex: 0 };
+  const query = pointQuery(other);
+  // A shared vertex or edge midpoint has exactly the same target. Limit
+  // storage to a single local table, even when a scan has millions of faces.
+  const cache: (Sample | undefined)[] = new Array(8192);
+  const frequency = 4 / resolution;
   const sample = (point: Vector3): Sample => {
     budget.queries++;
-    other.closestPointToPoint(point, hit);
-    return { point, distance: hit.distance, face: hit.faceIndex };
+    const key =
+      (Math.imul(Math.round(point.x * frequency), 73856093) ^
+        Math.imul(Math.round(point.y * frequency), 19349663) ^
+        Math.imul(Math.round(point.z * frequency), 83492791)) &
+      8191;
+    const known = cache[key];
+    if (
+      known &&
+      Object.is(known.point.x, point.x) &&
+      Object.is(known.point.y, point.y) &&
+      Object.is(known.point.z, point.z)
+    )
+      return known;
+    query.closest(point, hit);
+    return (cache[key] = { point, distance: hit.distance, face: hit.faceIndex });
   };
+  const area = new Triangle();
+  const limit = threshold + 1e-7;
   const emit = (a: Vector3, b: Vector3, c: Vector3) => {
     if (budget.triangles >= maxBandTriangles) {
       budget.exhausted = true;
       return;
     }
-    if (new Triangle(a, b, c).getArea() < 1e-12) return;
-    positions.push(...a.toArray(), ...b.toArray(), ...c.toArray());
+    if (area.set(a, b, c).getArea() < 1e-12) return;
+    if (length === positions.length) {
+      const next = new Float32Array(Math.min(9 * maxBandTriangles, Math.max(576, length * 2)));
+      next.set(positions);
+      positions = next;
+    }
+    positions[length++] = a.x;
+    positions[length++] = a.y;
+    positions[length++] = a.z;
+    positions[length++] = b.x;
+    positions[length++] = b.y;
+    positions[length++] = b.z;
+    positions[length++] = c.x;
+    positions[length++] = c.y;
+    positions[length++] = c.z;
     budget.triangles++;
   };
   const overlapsBand = (a: Sample, b: Sample, c: Sample) => {
     triangle.set(a.point, b.point, c.point);
     triangle.needsUpdate = true;
-    box.setFromPoints([a.point, b.point, c.point]).expandByScalar(threshold + 1e-7);
+    box
+      .makeEmpty()
+      .expandByPoint(a.point)
+      .expandByPoint(b.point)
+      .expandByPoint(c.point)
+      .expandByScalar(limit);
     return other.shapecast({
       intersectsBounds: (bounds) => bounds.intersectsBox(box),
       intersectsTriangle: (otherTriangle) => {
         budget.queries++;
-        return otherTriangle.distanceToTriangle(triangle) <= threshold + 1e-7;
+        const { a, b, c } = otherTriangle;
+        if (
+          Math.min(a.x, b.x, c.x) > box.max.x ||
+          Math.max(a.x, b.x, c.x) < box.min.x ||
+          Math.min(a.y, b.y, c.y) > box.max.y ||
+          Math.max(a.y, b.y, c.y) < box.min.y ||
+          Math.min(a.z, b.z, c.z) > box.max.z ||
+          Math.max(a.z, b.z, c.z) < box.min.z
+        )
+          return false;
+        return otherTriangle.distanceToTriangle(triangle) <= limit;
       },
     });
   };
@@ -135,13 +188,14 @@ function surfaceBand(
       budget.exhausted = true;
       return;
     }
-    const allInside = [a, b, c].every((v) => v.distance <= threshold + 1e-7);
-    const edges = [
-      a.point.distanceTo(b.point),
-      b.point.distanceTo(c.point),
-      c.point.distanceTo(a.point),
-    ];
-    const longest = Math.max(...edges);
+    const insideA = a.distance <= limit;
+    const insideB = b.distance <= limit;
+    const insideC = c.distance <= limit;
+    const allInside = insideA && insideB && insideC;
+    const ab = a.point.distanceTo(b.point);
+    const bc = b.point.distanceTo(c.point);
+    const ca = c.point.distanceTo(a.point);
+    const longest = Math.max(ab, bc, ca);
     // Distance to a single triangle is convex, so this whole source face is in range.
     if (
       allInside &&
@@ -151,13 +205,23 @@ function surfaceBand(
       emit(a.point, b.point, c.point);
       return;
     }
-    if (!allInside && !overlapsBand(a, b, c)) return;
-    if (longest > resolution && depth < 20) {
-      if (edges[0] === longest) {
+    const split = longest > resolution && depth < 20;
+    // A close vertex already proves contact. With three outside vertices
+    // only a subdividable triangle could still emit any clipped surface.
+    if (!insideA && !insideB && !insideC) {
+      if (!split || Math.max(a.distance, b.distance, c.distance) > limit + longest) return;
+      // If an interior point is within the band, the barycentric average
+      // of squared vertex distances to its hit is at most r² + longest²/3.
+      const nearest = Math.min(a.distance, b.distance, c.distance);
+      if (nearest * nearest > (limit * limit + (longest * longest) / 3) * (1 + 1e-12)) return;
+      if (!overlapsBand(a, b, c)) return;
+    }
+    if (split) {
+      if (ab === longest) {
         const mid = sample(a.point.clone().add(b.point).multiplyScalar(0.5));
         visit(a, mid, c, depth + 1);
         visit(mid, b, c, depth + 1);
-      } else if (edges[1] === longest) {
+      } else if (bc === longest) {
         const mid = sample(b.point.clone().add(c.point).multiplyScalar(0.5));
         visit(a, b, mid, depth + 1);
         visit(a, mid, c, depth + 1);
@@ -168,14 +232,18 @@ function surfaceBand(
       }
       return;
     }
+    if (allInside) {
+      emit(a.point, b.point, c.point);
+      return;
+    }
     const polygon: Vector3[] = [];
     for (const [from, to] of [
       [a, b],
       [b, c],
       [c, a],
     ]) {
-      const insideFrom = from.distance <= threshold + 1e-7;
-      const insideTo = to.distance <= threshold + 1e-7;
+      const insideFrom = from.distance <= limit;
+      const insideTo = to.distance <= limit;
       if (insideFrom) polygon.push(from.point);
       if (insideFrom !== insideTo)
         polygon.push(
@@ -192,14 +260,17 @@ function surfaceBand(
     i += 3
   ) {
     if (i % 1536 === 0) onProgress?.(i / count);
-    const points = [0, 1, 2].map((j) =>
-      new Vector3().fromBufferAttribute(source, geometry.index?.getX(i + j) ?? i + j),
-    );
-    if (!new Box3().setFromPoints(points).intersectsBox(targetBox)) continue;
-    visit(sample(points[0]), sample(points[1]), sample(points[2]), 0);
+    const a = new Vector3().fromBufferAttribute(source, geometry.index?.getX(i) ?? i);
+    const b = new Vector3().fromBufferAttribute(source, geometry.index?.getX(i + 1) ?? i + 1);
+    const c = new Vector3().fromBufferAttribute(source, geometry.index?.getX(i + 2) ?? i + 2);
+    if (
+      !box.makeEmpty().expandByPoint(a).expandByPoint(b).expandByPoint(c).intersectsBox(targetBox)
+    )
+      continue;
+    visit(sample(a), sample(b), sample(c), 0);
   }
   if (!budget.exhausted) onProgress?.(1);
-  return positions;
+  return length === positions.length ? positions : positions.slice(0, length);
 }
 
 export function inspectMeshes(
@@ -265,12 +336,14 @@ export function inspectMeshes(
         return false;
       }
     });
+    const volumes: number[] = [];
     const evaluator = new Evaluator();
     evaluator.attributes = ['position', 'normal'];
     evaluator.useGroups = false;
     const budget: BandBudget = { queries: 0, triangles: 0, exhausted: false };
     const totalPairs = (geometries.length * (geometries.length - 1)) / 2;
     for (let a = 0; a < geometries.length; a++) {
+      const reach = geometries[a].boundingBox!.clone().expandByScalar(request.distance);
       for (let b = a + 1; b < geometries.length; b++) {
         const meshA = request.meshes[a],
           meshB = request.meshes[b];
@@ -280,13 +353,7 @@ export function inspectMeshes(
         if (closed[a] && closed[b]) result.solidPairs++;
         const geometryA = geometries[a],
           geometryB = geometries[b];
-        if (
-          !geometryA
-            .boundingBox!.clone()
-            .expandByScalar(request.distance)
-            .intersectsBox(geometryB.boundingBox!)
-        )
-          continue;
+        if (!reach.intersectsBox(geometryB.boundingBox!)) continue;
         const one = { point: new Vector3(), distance: 0, faceIndex: 0 };
         const two = { point: new Vector3(), distance: 0, faceIndex: 0 };
         bvh[a].closestPointToGeometry(geometryB, identity, one, two);
@@ -304,7 +371,10 @@ export function inspectMeshes(
             volume = solidVolume(intersection.geometry);
             const epsilon = Math.max(
               1e-10,
-              Math.min(solidVolume(geometryA), solidVolume(geometryB)) * 1e-9,
+              Math.min(
+                (volumes[a] ??= solidVolume(geometryA)),
+                (volumes[b] ??= solidVolume(geometryB)),
+              ) * 1e-9,
             );
             if (volume > epsilon)
               result.overlaps.push({
@@ -359,13 +429,13 @@ export function inspectMeshes(
             result.surfaces.push({
               id: meshA.id,
               otherId: meshB.id,
-              positions: new Float32Array(bandA),
+              positions: bandA,
             });
           if (bandB.length)
             result.surfaces.push({
               id: meshB.id,
               otherId: meshA.id,
-              positions: new Float32Array(bandB),
+              positions: bandB,
             });
         }
       }
