@@ -497,17 +497,7 @@ describe('snapping a moving part', () => {
     expect(scene().joints[0].childId).toBe('parent');
   });
 
-  it.each([
-    ['repeat', -0.65, [-0.65, 0.46, 0], 'parent'],
-    ['settle', -0.999, null, 'parent'],
-    ['continue forward', -0.65, [-0.55, 0.46, 0], 'parent'],
-    ['continue in small steps', -1.262, [-1.174, 0.46, 0], 'parent'],
-    ['continue diagonally in range', -0.65, [-1.3, 0.46, 0.25], 'parent'],
-    ['ease back', -0.999, [-1.021, 0.46, 0], 'parent'],
-    ['retreat past start', -0.65, [-1.4, 0.46, 0], undefined],
-    ['switch axis', -0.65, [-1.35, 0.46, 0.1], undefined],
-    ['move beyond the first contact', -0.65, [-0.55, 0.95, 0], 'plate'],
-  ] as const)('handles an interrupted No clip approach (%s)', (_action, x, next, expected) => {
+  function competingPlates(...others: Part[]) {
     // The pin passes the left edge of the block before the raised plate.
     state().setScene({
       ...scene(),
@@ -520,22 +510,42 @@ describe('snapping a moving part', () => {
         },
         { ...parent(), position: [0, -1.28, 0], snaps: [] },
         { ...parent(), id: 'plate', position: [0.2, -0.21, 0], scale: [1, 0.01, 1], snaps: [] },
+        ...others,
       ],
     });
     state().setView({ snapToSurface: true, snapRange: 1, clip: { enabled: true, overlap: 0.1 } });
     state().select('child');
-    const before = scene();
-    // The longest first stroke passes both edges. The smallest stops just short of the first.
-    const request = patch([x, 0.46, 0]);
-    expect(state().beginFreeTransform('translate')).toBe(true);
-    // Force the first collision pass to run out of time after one step.
+  }
+
+  function interruptPreview(position: Vec3) {
+    // Force a collision pass to run out of time after one step.
     let elapsed = 0;
     const clock = vi.spyOn(performance, 'now').mockImplementation(() => (elapsed += 100));
     try {
-      state().previewFreeTransform(request);
+      state().previewFreeTransform(patch(position));
     } finally {
       clock.mockRestore();
     }
+  }
+
+  it.each([
+    ['repeat', -0.65, [-0.65, 0.46, 0], 'parent'],
+    ['settle', -0.999, null, 'parent'],
+    ['continue briskly', -0.822, [-0.294, 0.46, 0], 'parent'],
+    ['cross beyond range', -0.65, [-0.294, 0.46, 0], 'parent'],
+    ['cross both guides', -0.65, [0.058, 0.46, 0], 'parent'],
+    ['continue forward', -0.65, [-0.55, 0.46, 0], 'parent'],
+    ['continue in small steps', -1.262, [-1.174, 0.46, 0], 'parent'],
+    ['continue diagonally in range', -0.65, [-1.3, 0.46, 0.25], 'parent'],
+    ['ease back', -0.999, [-1.021, 0.46, 0], 'parent'],
+    ['retreat past start', -0.65, [-1.4, 0.46, 0], undefined],
+    ['switch axis', -0.65, [-1.35, 0.46, 0.1], undefined],
+    ['move beyond the first contact', -0.65, [-0.55, 0.95, 0], 'plate'],
+  ] as const)('handles an interrupted No clip approach (%s)', (_action, x, next, expected) => {
+    competingPlates();
+    const before = scene();
+    expect(state().beginFreeTransform('translate')).toBe(true);
+    interruptPreview([x, 0.46, 0]);
     expect(joint()).toBeUndefined();
     expect(child().position[0]).toBeGreaterThan(-1.35);
     expect(child().position[0]).toBeLessThan(-1);
@@ -552,6 +562,44 @@ describe('snapping a moving part', () => {
     state().undo();
     expect(scene()).toBe(before);
   });
+
+  it.each([
+    [-2.32, true, false],
+    [-0.303, false, false],
+    [-0.303, false, true],
+  ] as const)(
+    'checks the new axis through release after two interrupted previews (socket X %f, catch %s, continue %s)',
+    (x, catchPoint, extend) => {
+      // Changing from X to Z reprojects the drag from x = -1.35. The two sockets are
+      // 0.97 and 1.047 from this line. A sweep from the partial pose reverses the answers.
+      competingPlates({
+        ...parent(),
+        id: 'third',
+        position: [x, 0.44, 1.3],
+        scale: [0.01, 0.01, 0.01],
+        snaps: [{ id: 'socket', kind: 'point', point: [0, 1, 0] }],
+      });
+      const before = scene();
+      expect(state().beginFreeTransform('translate')).toBe(true);
+      interruptPreview([-0.65, 0.46, 0]);
+      expect(child().position[0]).toBeGreaterThan(-1.35);
+      interruptPreview([-1.35, 0.46, 3]);
+      expect(joint()).toBeUndefined();
+      expect(child().position[2]).toBeLessThan(1.3);
+      if (extend) state().previewFreeTransform(patch([-1.35, 0.46, 3.2]));
+      state().finishFreeTransform(true);
+      if (catchPoint) {
+        expect(joint()?.parentId).toBe('third');
+        expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+      } else {
+        expect(joint()).toBeUndefined();
+        expect(child().position).toEqual([-1.35, 0.46, extend ? 3.2 : 3]);
+      }
+      expect(state().past).toEqual([before]);
+      state().undo();
+      expect(scene()).toBe(before);
+    },
+  );
 
   it('keeps a blocked snap unseated on retry and accepts a new approach', () => {
     const inside: SnapGuide = { ...socket, id: 'inside', point: [0, 0, 0] };
