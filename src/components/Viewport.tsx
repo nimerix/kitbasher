@@ -335,6 +335,9 @@ const PartSurface = memo(function PartSurface({
     return function (this: Mesh, ...args: Parameters<Mesh['raycast']>) {
       if (isWarpDragging() || useEditor.getState().freeTransform) return;
       const version = (warpPreview.getAttribute('position') as BufferAttribute).version;
+      // Every preview starts with the exact source positions. An edit
+      // increments the version before the next pick, even after undo.
+      if (version === 0) return source.apply(this, args);
       if (version !== indexedVersion && geometry.boundsTree) {
         refitWarpTree(geometry, warpPreview);
         indexedVersion = version;
