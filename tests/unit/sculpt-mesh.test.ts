@@ -162,6 +162,19 @@ describe('sculpt mesh', () => {
     expect([corners.getX(3), corners.getX(4), corners.getX(5)]).toEqual([3, 4, 5]);
   });
 
+  it('keeps a third face at a seam out of the opposite pair', () => {
+    const source = mesh(
+      [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1],
+      [0, 1, 2, 1, 0, 3, 1, 0, 4],
+    ).toNonIndexed();
+    const draft = new SculptMesh(source, identity);
+    expect(draft.dab(dab(new Vector3(), { radius: 2, minEdge: 100 }))).toBe(true);
+    const positions = draft.finish()!.getAttribute('position');
+    expect(positions.getZ(0)).toBeGreaterThan(0);
+    expect(positions.getZ(4)).toBe(0);
+    expect(positions.getZ(7)).toBe(0);
+  });
+
   it.each([false, true])(
     'keeps separate shells independent at a coincident corner (indexed: %s)',
     (indexed) => {

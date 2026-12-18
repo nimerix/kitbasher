@@ -101,7 +101,6 @@ function weldVertices(position: Attribute) {
   const capacity = 2 ** Math.ceil(Math.log2(Math.max(16, position.count * 1.5)));
   const table = new Uint32Array(capacity);
   const weldOf = new Uint32Array(position.count);
-  const representative = new Uint32Array(position.count);
   const coordinate = new Float64Array(1);
   const bits = new Uint32Array(coordinate.buffer);
   function hash(value: number) {
@@ -116,7 +115,7 @@ function weldVertices(position: Attribute) {
     const z = position.getZ(vertex);
     let slot = (hash(x) ^ Math.imul(hash(y), 31) ^ Math.imul(hash(z), 961)) & (capacity - 1);
     while (table[slot]) {
-      const candidate = representative[table[slot] - 1];
+      const candidate = table[slot] - 1;
       if (
         position.getX(candidate) === x &&
         position.getY(candidate) === y &&
@@ -126,35 +125,30 @@ function weldVertices(position: Attribute) {
       slot = (slot + 1) & (capacity - 1);
     }
     if (!table[slot]) {
-      representative[count] = vertex;
-      table[slot] = ++count;
-    }
-    weldOf[vertex] = table[slot] - 1;
+      table[slot] = vertex + 1;
+      weldOf[vertex] = count++;
+    } else weldOf[vertex] = weldOf[table[slot] - 1];
   }
-  return { weldOf, representative: representative.slice(0, count) };
+  return { weldOf, count };
 }
 
 /** CSR incidence stays compact for indexed scans and for duplicated render vertices at seams. */
 function buildFaceIncidence(weldOf: Uint32Array, weldCount: number, corners: ArrayLike<number>) {
   const faceStart = new Uint32Array(weldCount + 1);
-  for (let corner = 0; corner < corners.length; corner++) faceStart[weldOf[corners[corner]] + 1]++;
+  for (let corner = 0; corner < corners.length; corner++) faceStart[weldOf[corners[corner]]]++;
   for (let weld = 0; weld < weldCount; weld++) faceStart[weld + 1] += faceStart[weld];
-  const next = faceStart.slice(0, -1);
   const incidentFaces = new Uint32Array(corners.length);
-  for (let corner = 0; corner < corners.length; corner++)
-    incidentFaces[next[weldOf[corners[corner]]]++] = Math.floor(corner / 3);
+  for (let corner = corners.length - 1; corner >= 0; corner--)
+    incidentFaces[--faceStart[weldOf[corners[corner]]]] = Math.floor(corner / 3);
   return { faceStart, incidentFaces };
 }
 
 /** Link corners through edges, then give each disconnected fan its own render vertex. */
 function weldSeams(position: Attribute, corners: Uint32Array) {
-  const { weldOf: coordinateOf, representative } = weldVertices(position);
-  const { faceStart, incidentFaces } = buildFaceIncidence(
-    coordinateOf,
-    representative.length,
-    corners,
-  );
-  const parent = Uint32Array.from(corners, (_vertex, corner) => corner);
+  const { weldOf: coordinateOf, count } = weldVertices(position);
+  const { faceStart, incidentFaces } = buildFaceIncidence(coordinateOf, count, corners);
+  const parent = new Uint32Array(corners.length);
+  for (let i = 0; i < parent.length; i++) parent[i] = i;
   function root(corner: number) {
     while (parent[corner] !== corner) {
       parent[corner] = parent[parent[corner]];
@@ -179,6 +173,7 @@ function weldSeams(position: Attribute, corners: Uint32Array) {
   }
 
   for (let corner = 0; corner < corners.length; corner++) {
+    if (adjacent[corner] >= 0) continue;
     const face = Math.floor(corner / 3);
     const end = face * 3 + ((corner + 1) % 3);
     const u = corners[corner];
@@ -191,6 +186,7 @@ function weldSeams(position: Attribute, corners: Uint32Array) {
       b = coordinateOf[v];
     // Looking up the smaller fan avoids walking a high-valence center for every spoke.
     const smaller = faceStart[a + 1] - faceStart[a] <= faceStart[b + 1] - faceStart[b] ? a : b;
+    const other = smaller === a ? b : a;
     let reverse = -1;
     let matchCount = 0;
     let previous = -1;
@@ -199,6 +195,12 @@ function weldSeams(position: Attribute, corners: Uint32Array) {
       if (neighbor === face || neighbor === previous) continue;
       previous = neighbor;
       const start = neighbor * 3;
+      if (
+        coordinateOf[corners[start]] !== other &&
+        coordinateOf[corners[start + 1]] !== other &&
+        coordinateOf[corners[start + 2]] !== other
+      )
+        continue;
       let shared = false;
       for (let edge = 0; edge < 3; edge++) {
         const p = start + edge;
@@ -221,8 +223,14 @@ function weldSeams(position: Attribute, corners: Uint32Array) {
       if (shared) matchCount++;
     }
     const match = Math.floor(reverse / 3);
-    if (matchCount === 1 && a !== b && reverse !== -1) adjacent[corner] = reverse;
-    else if (matchCount > 1) adjacent[corner] = -2;
+    if (matchCount === 1 && a !== b && reverse !== -1) {
+      adjacent[corner] = reverse;
+      // On two ordinary triangles, the opposite lookup would visit the same
+      // pair. A collapsed triangle may have multiple copies of that edge.
+      const c = coordinateOf[corners[face * 3 + ((corner + 2) % 3)]];
+      const d = coordinateOf[corners[match * 3 + ((reverse + 2) % 3)]];
+      if (c !== a && c !== b && d !== a && d !== b) adjacent[reverse] = corner;
+    } else if (matchCount > 1) adjacent[corner] = -2;
     if (
       a !== b &&
       matchCount === 1 &&
