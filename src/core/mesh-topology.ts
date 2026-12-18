@@ -1,3 +1,5 @@
+import { directAttribute, packedVectors } from './mesh-arrays';
+import { weldPositions } from './packing-kernel';
 import type { BufferGeometry } from 'three';
 
 /** First-use vertex order without strings or copied attributes. Closed-edge
@@ -10,6 +12,19 @@ export function weldedPositionIndex(
   const position = geometry.getAttribute('position'),
     source = geometry.index;
   const count = source?.count ?? position.count;
+  if (count >= 65_536 && position.count > 0 && position.count <= count) {
+    const packed = packedVectors(geometry, 'position');
+    const order = source?.array;
+    if (
+      packed &&
+      (!source || (directAttribute(source) && source.itemSize === 1)) &&
+      (!order || order instanceof Uint32Array || order instanceof Uint16Array)
+    ) {
+      const scale = mode === 'exact' ? 0 : mode === 'csg' ? 1_000_000 : 100_000;
+      const fast = weldPositions(packed, order, scale);
+      if (fast) return fast;
+    }
+  }
   const capacity = 2 ** Math.ceil(Math.log2(Math.max(16, Math.min(count, position.count) * 1.5)));
   const table = new Uint32Array(capacity);
   // Each non-indexed vertex occurs exactly once, so its output is the remap.

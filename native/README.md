@@ -30,6 +30,10 @@ The browser, workers and server bundles use the checked-in modules
 after editing any of the following sources.
 
 - `packing.c` finds identical positions and checks flat normals for scene saves. It expands packed faces and rebuilds their normals when reopening a scene.
+  Its topology lookup walks corners in face order and shares the position table
+  implementation. Exact export, seam welding and Boolean operations use their
+  own comparison rules. More than 2.5 million distinct positions or a quantized
+  value outside the signed 32-bit range falls back to JavaScript.
 - `proximity.c` sweeps distances through a preview grid.
 - `refine.c` computes curvature, gathers weighted neighborhoods and sharpens bends.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.

@@ -2,31 +2,87 @@ typedef unsigned u32;
 typedef struct {
     u32 x, y, z;
 } XYZ;
-// The zero-initialized hash table stores first-seen vertex IDs plus one.
-// Compare float32 bit patterns, so -0 and +0 remain separate coordinates.
-// Stop when distinct values would exceed the version 3 packing limit.
+// The table stores first-seen vertex ids plus one. Return zero on overflow.
+static inline u32 insert(u32 *table, u32 mask, XYZ *distinct, u32 limit, u32 *found, XYZ p) {
+    u32 hash = p.x * 0x9e3779b1u ^ p.y * 0x85ebca6bu ^ p.z * 0xc2b2ae35u;
+    hash = (hash ^ (hash >> 15)) * 0x2c1b3c6du;
+    hash ^= hash >> 12;
+    u32 slot = hash & mask;
+    u32 j;
+    while ((j = table[slot])) {
+        XYZ q = distinct[j - 1];
+        if (q.x == p.x && q.y == p.y && q.z == p.z)
+            break;
+        slot = (slot + 1) & mask;
+    }
+    if (!j) {
+        if (*found == limit)
+            return 0;
+        distinct[*found] = p;
+        table[slot] = j = ++(*found);
+    }
+    return j;
+}
+
+// Scene packing compares bit patterns, so -0 and +0 remain separate coordinates.
 u32 search(u32 *table, u32 mask, XYZ *distinct, u32 limit, u32 count, const XYZ *in, u32 *map,
            u32 found) {
     for (u32 i = 0; i < count; i++) {
-        XYZ p = in[i];
-        u32 hash = p.x * 0x9e3779b1u ^ p.y * 0x85ebca6bu ^ p.z * 0xc2b2ae35u;
-        hash = (hash ^ (hash >> 15)) * 0x2c1b3c6du;
-        hash ^= hash >> 12;
-        u32 slot = hash & mask;
-        u32 j;
-        while ((j = table[slot])) {
-            XYZ q = distinct[j - 1];
-            if (q.x == p.x && q.y == p.y && q.z == p.z)
-                break;
-            slot = (slot + 1) & mask;
+        u32 id = insert(table, mask, distinct, limit, &found, in[i]);
+        if (!id)
+            return 0;
+        map[i] = id - 1;
+    }
+    return found;
+}
+
+static inline double value(u32 bits) {
+    union { u32 word; float number; } v = {bits};
+    return v.number;
+}
+
+// Traverse in face order. For indexed input, the map starts with source
+// indices and seen caches the result of each referenced position.
+u32 weld(u32 *table, u32 mask, XYZ *distinct, u32 limit, u32 count, const XYZ *in, u32 *map,
+         u32 found, double scale, u32 vertices, u32 *seen) {
+    for (u32 i = 0; i < count; i++) {
+        u32 at = i;
+        if (seen) {
+            at = map[i];
+            if (at >= vertices)
+                return ~0u;
+            if (seen[at]) {
+                map[i] = seen[at] - 1;
+                continue;
+            }
         }
-        if (!j) {
-            if (found == limit)
+        XYZ p = in[at];
+        if (scale == 0.) {
+            // Exact topology compares numbers. Treat signed zeros as one and
+            // defer NaNs to the portable path since they never equal themselves.
+            if ((p.x & 0x7fffffffu) > 0x7f800000u || (p.y & 0x7fffffffu) > 0x7f800000u ||
+                (p.z & 0x7fffffffu) > 0x7f800000u)
                 return 0;
-            distinct[found] = p;
-            table[slot] = j = ++found;
+            p.x = p.x == 0x80000000u ? 0 : p.x;
+            p.y = p.y == 0x80000000u ? 0 : p.y;
+            p.z = p.z == 0x80000000u ? 0 : p.z;
+        } else {
+            // Match the original double-precision multiply, addition and truncation.
+            // The caller handles larger values, including int32 wrapping for CSG.
+            double x = value(p.x) * scale + .5, y = value(p.y) * scale + .5, z = value(p.z) * scale + .5;
+            if (!(x >= -2147483648. && x < 2147483648. && y >= -2147483648. &&
+                  y < 2147483648. && z >= -2147483648. && z < 2147483648.))
+                return 0;
+            p.x = (int)x;
+            p.y = (int)y;
+            p.z = (int)z;
         }
-        map[i] = j - 1;
+        u32 id = insert(table, mask, distinct, limit, &found, p);
+        if (!id)
+            return 0;
+        if (seen)
+            seen[at] = id;
+        map[i] = id - 1;
     }
     return found;
 }

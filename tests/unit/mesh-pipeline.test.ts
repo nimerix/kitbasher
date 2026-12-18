@@ -25,6 +25,7 @@ import {
 import { geometryKey, restoreGeometry, snapshotGeometry } from '../../src/core/geometry-transfer';
 import { assertClosed, mergedPart } from '../../src/core/merge';
 import { MeshProcessor, processMesh } from '../../src/core/mesh-processing';
+import { weldPositions } from '../../src/core/packing-kernel';
 import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
 import { exportStl } from '../../src/core/files';
 import type { Part } from '../../src/core/types';
@@ -292,6 +293,63 @@ describe('lossless mesh preparation', () => {
         expect(Array.from(result.indices)).toEqual(Array.from(legacy.index!.array));
         expect(result.vertices).toBe(legacy.attributes.position.count);
       }
+    }
+  });
+
+  it.each(['closed', 'csg', 'exact'] as const)(
+    'keeps %s corner order through multiple tiles, including seams and unused positions',
+    (mode) => {
+      const scale = mode === 'closed' ? 100_000 : mode === 'csg' ? 1_000_000 : 0;
+      const count = 72_003;
+      const values = new Float32Array(count * 3);
+      for (let i = 0; i < count; i++) {
+        values[3 * i] = ((i % 41) - 20) * 0.000005 + (i % 2 ? 1e-10 : -1e-10);
+        values[3 * i + 1] = i % 13 === 0 ? -0 : i % 13;
+        values[3 * i + 2] = i % 19;
+      }
+      values.set([-0, 0, 0, 0, 0, 0, 1e-30, 0, 0]);
+      const packed = new BufferGeometry().setAttribute('position', new BufferAttribute(values, 3));
+      const portable = new BufferGeometry().setAttribute(
+        'position',
+        new BufferAttribute(new Float64Array(values), 3),
+      );
+      for (const order of [
+        undefined,
+        Uint16Array.from({ length: count }, (_, i) => (i * 71 + 2) % 65_536),
+        Uint32Array.from({ length: count }, (_, i) => count - 2 - (i % (count - 1))),
+      ]) {
+        if (order) {
+          const index = new BufferAttribute(order, 1);
+          packed.setIndex(index);
+          portable.setIndex(index);
+        }
+        const expected = weldedPositionIndex(portable, mode);
+        const raw = weldPositions(values, order, scale);
+        expect(raw).not.toBeNull();
+        for (const result of [raw!, weldedPositionIndex(packed, mode)]) {
+          expect(result.vertices).toBe(expected.vertices);
+          expect(
+            Buffer.from(result.indices.buffer).equals(Buffer.from(expected.indices.buffer)),
+          ).toBe(true);
+        }
+      }
+      const invalid = new Uint32Array(count);
+      invalid[count - 1] = count;
+      packed.setIndex(new BufferAttribute(invalid, 1));
+      expect(() => weldedPositionIndex(packed, mode)).toThrow('invalid triangle indices');
+    },
+  );
+
+  it('preserves large coordinates and int32 wrap when a later tile exceeds the fast range', () => {
+    const values = new Float32Array(70_002 * 3);
+    values.set([0, 0, 0, 1e8, 0, 0, 1e8, 0, 0], values.length - 9);
+    const mesh = new BufferGeometry().setAttribute('position', new BufferAttribute(values, 3));
+    for (const [mode, scale] of [
+      ['closed', 100_000],
+      ['csg', 1_000_000],
+    ] as const) {
+      expect(weldPositions(values, undefined, scale)).toBeNull();
+      expect(weldedPositionIndex(mesh, mode).indices.slice(-3)).toEqual(new Uint32Array([0, 1, 1]));
     }
   });
 });
