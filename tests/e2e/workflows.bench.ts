@@ -856,3 +856,90 @@ test('opens, duplicates, deletes and restores an assembly through the rendered f
   expect(result.error).toBe(0);
   report(result.samples);
 });
+
+test('reduces and remeshes original geometry through the mesh worker', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async () => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const api: typeof import('../../src/core/mesh-job') & {
+      prepareMeshWorker?: (geometry: import('three').BufferGeometry) => void;
+    } = (window as any).__workflows.meshJob;
+    const samples: Record<string, number[]> = {};
+    const digests: Record<string, string> = {};
+    const reduce = { mode: 'decimate' as const, ratio: 0.25, error: 0.001, lockBorder: true };
+    const remesh = { mode: 'remesh' as const, resolution: 128 };
+    for (const n of [48, 128]) {
+      const indexed = new BoxGeometry(10, 10, 10, n, n, n);
+      const input = indexed.toNonIndexed();
+      indexed.dispose();
+      try {
+        for (let run = 0; run <= 7; run++) {
+          const record = (label: string, start: number) => {
+            (samples[label + n + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          };
+          const request = async (
+            label: string,
+            options: typeof reduce | typeof remesh,
+            think = 0,
+          ) => {
+            const opened = performance.now();
+            if (think) {
+              api.prepareMeshWorker?.(input);
+              await new Promise((done) => setTimeout(done, think));
+            }
+            const start = performance.now();
+            const { geometry, error } = await api.processMeshInWorker(input, options);
+            record(label, start);
+            if (think) record(label + 'Total', opened);
+            const hashes: string[] = [];
+            for (const attr of [
+              geometry.index,
+              geometry.attributes.position,
+              geometry.attributes.normal,
+            ]) {
+              if (!attr) continue;
+              const array = attr.array;
+              const digest = await crypto.subtle.digest(
+                'SHA-256',
+                new Uint8Array(array.buffer, array.byteOffset, array.byteLength).slice(),
+              );
+              hashes.push(
+                Array.from(new Uint8Array(digest), (byte) =>
+                  byte.toString(16).padStart(2, '0'),
+                ).join(''),
+              );
+            }
+            if (
+              !geometry.boundingBox ||
+              !geometry.boundingSphere ||
+              !geometry.attributes.position.count ||
+              !input.attributes.position.array.byteLength
+            )
+              throw Error('Incomplete mesh');
+            const key = JSON.stringify([n, options]);
+            const value = [error, ...hashes].join(':');
+            if (digests[key] && digests[key] !== value) throw Error('Mesh result changed');
+            digests[key] = value;
+            geometry.dispose();
+          };
+          api.releaseIdleMeshWorker();
+          await request('immediate', reduce);
+          await request('newRatio', { ...reduce, ratio: 0.45 });
+          await request('remeshAfterReduce', remesh);
+          api.releaseIdleMeshWorker();
+          await request('reduce', reduce, 200);
+          api.releaseIdleMeshWorker();
+          await request('remesh', remesh, 200);
+        }
+      } finally {
+        api.releaseIdleMeshWorker();
+        input.dispose();
+      }
+    }
+    return { samples, digests };
+  });
+  expect(Object.keys(result.digests)).toHaveLength(6);
+  console.log(JSON.stringify({ digests: result.digests }));
+  report(result.samples);
+});

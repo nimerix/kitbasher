@@ -34,12 +34,13 @@ export default mergeConfig(
             ? `
           import { Matrix4, PlaneGeometry } from 'three';
           import { unzipSync } from 'fflate';
+          import * as meshJob from './core/mesh-job';
           import { CutJob } from './core/cut-job';
           import { bakeProximityInWorker } from './core/proximity-job';
           import { saveRecovery, readRecovery } from './core/recovery';
           import { sceneFileBlob, readSceneFile } from './core/scene-file';
           import * as files from './core/files';
-          window.__workflows = { CutJob, unzipSync, Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
+          window.__workflows = { meshJob, CutJob, unzipSync, Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile,
             ...files };
           `
             : '';
