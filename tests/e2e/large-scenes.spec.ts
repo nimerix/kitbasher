@@ -140,6 +140,64 @@ const puts = (page: Page) =>
 const saved = (page: Page) =>
   expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
 
+test('a slow startup read leaves the workbench visible and respects newer edits', async ({
+  page,
+}) => {
+  await page.addInitScript(countPuts);
+  await page.goto('/workbench/');
+  await expect.poll(async () => (await puts(page)).geometries).toBe(15);
+  await saved(page);
+  await page.addInitScript(() => {
+    const original = Blob.prototype.arrayBuffer;
+    const release = new Promise<void>((resolve) =>
+      window.addEventListener('allow-reads', () => resolve(), { once: true }),
+    );
+    Blob.prototype.arrayBuffer = async function () {
+      await release;
+      return original.call(this);
+    };
+  });
+  await page.reload();
+  await expect(page.getByText('Restoring your local assembly…')).toBeVisible();
+  await expect(page.locator('.viewport canvas')).toBeVisible();
+  expect(await puts(page)).toEqual({ scenes: 0, geometries: 0 });
+  await page.evaluate(async () => {
+    const storePath = '/src/core/store.ts';
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    useEditor.getState().renameScene('Edited while opening');
+    window.dispatchEvent(new Event('allow-reads'));
+  });
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  await expect(page.getByTitle('Rename assembly')).toHaveText('Edited while opening');
+  await expect.poll(async () => (await storedRecovery(page)).name).toBe('Edited while opening');
+});
+
+test('a failed startup read preserves the previous save until another edit', async ({ page }) => {
+  await page.addInitScript(countPuts);
+  await page.goto('/workbench/');
+  await expect.poll(async () => (await puts(page)).geometries).toBe(15);
+  await saved(page);
+  const before = await storedRecovery(page);
+  await page.addInitScript(() => {
+    const original = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      Blob.prototype.arrayBuffer = original;
+      return Promise.reject(new DOMException('Unavailable', 'NotReadableError'));
+    };
+  });
+  await page.reload();
+  await expect(page.getByText('Recovery unavailable · save a scene file')).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  expect(await puts(page)).toEqual({ scenes: 0, geometries: 0 });
+  expect(await storedRecovery(page)).toEqual(before);
+  await page.getByTitle('Rename assembly').click();
+  const name = page.getByRole('textbox', { name: 'Assembly name' });
+  await name.fill('New local save');
+  await name.press('Enter');
+  await saved(page);
+  expect((await storedRecovery(page)).name).toBe('New local save');
+});
+
 test('autosave writes each mesh once, however many edits follow', async ({ page }) => {
   await page.addInitScript(countPuts);
   await page.goto('/workbench/');
