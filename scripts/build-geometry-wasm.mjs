@@ -26,6 +26,7 @@ for (const [name, exports] of Object.entries({
     'bendBlur',
     'loss',
     'equations',
+    'noise',
   ],
   spatial: ['build'],
   topology: ['weld', 'fits'],

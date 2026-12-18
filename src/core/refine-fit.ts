@@ -1,5 +1,5 @@
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
-import { fitEquations } from './refine-kernel';
+import { fitEquations, noiseSamples } from './refine-kernel';
 import { solveLinearSystem } from './refine-lu';
 import { type RefineMesh, type RefineTopology, vertexNormal } from './refine-mesh';
 import { selectInPlace } from './refine-select';
@@ -1462,9 +1462,17 @@ export function estimateNoise(
 ): number {
   const eligible = vertices ? vertices.length : mesh.weldedCount;
   const samples = Math.min(eligible, maximumSamples);
+  const fitted = vertices ? null : noiseSamples(mesh, topology, samples, rings, pivotTolerance);
+  if (fitted) return medianInPlace(fitted);
   const stride = eligible / Math.max(samples, 1);
   const { position, weldedCount } = mesh;
   const { neighbourStart, neighbours } = topology;
+  // Neighbourhoods can overlap heavily. A normal depends only on this
+  // immutable input and uses the same float32 rounding in every sample.
+  const reuse =
+    weldedCount <= samples * (3 * rings * (rings + 1) + 1) && weldedCount * 13 <= 32 * 1024 * 1024;
+  const normals = new Float32Array(reuse ? weldedCount * 3 : 0);
+  const known = new Uint8Array(reuse ? weldedCount : 0);
   const residuals = new Float64Array(samples);
   const stamp = new Uint32Array(weldedCount);
   let gathered = new Uint32Array(256);
@@ -1509,10 +1517,22 @@ export function estimateNoise(
       cz = 0;
     for (let g = 0; g < count; g++) {
       const v = gathered[g];
-      vertexNormal(mesh, topology, v, normal, cross);
-      nx += normal[0];
-      ny += normal[1];
-      nz += normal[2];
+      if (reuse && known[v]) {
+        nx += normals[v * 3];
+        ny += normals[v * 3 + 1];
+        nz += normals[v * 3 + 2];
+      } else {
+        vertexNormal(mesh, topology, v, normal, cross);
+        nx += normal[0];
+        ny += normal[1];
+        nz += normal[2];
+        if (reuse) {
+          known[v] = 1;
+          normals[v * 3] = normal[0];
+          normals[v * 3 + 1] = normal[1];
+          normals[v * 3 + 2] = normal[2];
+        }
+      }
       cx += position[v * 3];
       cy += position[v * 3 + 1];
       cz += position[v * 3 + 2];

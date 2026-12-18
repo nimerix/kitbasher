@@ -51,6 +51,10 @@ after editing any of the following sources.
   Sphere and cylinder fits evaluate pairs of finite differences, keeping
   the sample order in every matrix entry. Fits can reuse a 128 KiB workspace
   after its previous owner releases it, until the next microtask.
+  Whole-mesh noise estimates reuse vertex normals across overlapping
+  samples. The quadric fit projects independent columns in pairs, keeping
+  each sum in order. The 64 MiB workspace can fit up to 16,384 vertices
+  per sample. Larger samples retry in TypeScript.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
 

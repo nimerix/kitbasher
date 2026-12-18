@@ -668,3 +668,77 @@ export function bendKernel(
   }
   return true;
 }
+
+/**
+ * Quadric residuals for whole-mesh noise sampling. On a regular triangulated
+ * grid each new ring adds six more vertices than the last. When samples
+ * visit too little of the mesh the portable fit wins by avoiding the copy.
+ */
+export function noiseSamples(
+  mesh: RefineMesh,
+  topology: RefineTopology,
+  samples: number,
+  rings: number,
+  tolerance: number,
+) {
+  const n = mesh.weldedCount;
+  if (
+    samples < 256 ||
+    samples > n ||
+    !Number.isInteger(rings) ||
+    rings < 1 ||
+    rings > 24 ||
+    n > 3 * samples * (3 * rings * (rings + 1) + 1)
+  )
+    return null;
+  const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
+  const { position, weldOf, corners, triangleCount } = mesh;
+  // Bound the seven-column fit separately. The traversal can still reach
+  // every vertex. A larger neighbourhood retries the fit in TypeScript.
+  const capacity = Math.min(n, 16384);
+  const arrays = [position, triangleStart, trianglesOf, neighbourStart, neighbours];
+  const size =
+    arrays.reduce((sum, a) => sum + a.byteLength, 0) +
+    12 * triangleCount +
+    (12 + 4 + 4 + 1) * n +
+    (capacity * 7 + samples) * 8;
+  if (size + page > 64 * 1024 * 1024) return null;
+  const kernel = createKernel(size);
+  if (!kernel) return null;
+  const { buffer, exports } = kernel;
+  const design = page,
+    result = design + capacity * 7 * 8;
+  const [p, incident, faces, start, adjacent, indices] = copyArrays(
+    buffer,
+    result + samples * 8,
+    arrays,
+  );
+  const index = new Uint32Array(buffer, indices, triangleCount * 3);
+  for (let i = 0; i < index.length; i++) index[i] = weldOf[corners[i]];
+  const normal = indices + index.byteLength,
+    queue = normal + 12 * n,
+    stamp = queue + 4 * n,
+    known = stamp + 4 * n;
+  const run = exports.noise as (...args: number[]) => number;
+  const used = run(
+    n,
+    samples,
+    rings,
+    mesh.flipped ? -1 : 1,
+    tolerance,
+    p,
+    indices,
+    incident,
+    faces,
+    start,
+    adjacent,
+    normal,
+    known,
+    queue,
+    stamp,
+    capacity,
+    design,
+    result,
+  );
+  return used < 0 ? null : new Float64Array(buffer, result, used);
+}

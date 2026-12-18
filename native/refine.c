@@ -668,3 +668,155 @@ void fair(u32 count, const u32 *restrict start, const u32 *restrict neighbours,
         b[v] = adjust(a[v], delta[v], sum, goal[v], pin[v], 0.31, 0.31 / (degree ? degree : 1));
     }
 }
+
+// Match heightResidual in refine-fit.ts. Swap column pointers and project
+// two independent columns at a time, keeping the sum order in each one.
+static double heightResidual(double *restrict a, double *restrict z, u32 rows, double tolerance) {
+    double *cols[7] = {a, a + rows, a + 2 * rows, a + 3 * rows, a + 4 * rows, a + 5 * rows, z};
+    double first = 0;
+    u32 rank = 0;
+    for (u32 k = 0; k < 6; k++) {
+        u32 pivot = k;
+        double largest = -1;
+        for (u32 c = k; c <= (k < 3 ? k : 5); c++) {
+            const double *q = cols[c];
+            double sum = 0;
+            for (u32 r = k; r < rows; r++) sum += q[r] * q[r];
+            if (sum > largest) {
+                largest = sum;
+                pivot = c;
+            }
+        }
+        const double size = __builtin_sqrt(largest);
+        if (!k) first = size;
+        if (!(size > tolerance * first)) break;
+        double *x = cols[pivot];
+        cols[pivot] = cols[k];
+        cols[k] = x;
+        const double head = x[k];
+        x[k] = head - (head > 0 ? -size : size);
+        const double length = largest - head * head + x[k] * x[k];
+        u32 c = k + 1;
+        for (; c + 1 <= 6; c += 2) {
+            double *restrict y = cols[c], *restrict w = cols[c + 1];
+            double p = 0, q = 0;
+            for (u32 r = k; r < rows; r++) {
+                p += x[r] * y[r];
+                q += x[r] * w[r];
+            }
+            const double f = (2 * p) / length, g = (2 * q) / length;
+            for (u32 r = k; r < rows; r++) {
+                y[r] -= f * x[r];
+                w[r] -= g * x[r];
+            }
+        }
+        for (; c <= 6; c++) {
+            double *y = cols[c];
+            double projection = 0;
+            for (u32 r = k; r < rows; r++) projection += x[r] * y[r];
+            const double f = (2 * projection) / length;
+            for (u32 r = k; r < rows; r++) y[r] -= f * x[r];
+        }
+        rank = k + 1;
+    }
+    if (rank < 3 || rows <= rank) return __builtin_nan("");
+    double squared = 0;
+    for (u32 r = rank; r < rows; r++) squared += z[r] * z[r];
+    return squared;
+}
+
+static void noise_normal(u32 v, double sign, const double *p, const u32 *index, const u32 *start,
+                         const u32 *faces, float *normal) {
+    double x = 0, y = 0, z = 0;
+    for (u32 i = start[v]; i < start[v + 1]; i++) {
+        const u32 t = 3 * faces[i];
+        const u32 a = 3 * index[t], b = 3 * index[t + 1], c = 3 * index[t + 2];
+        const double ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+        const double vx = p[c] - p[a], vy = p[c + 1] - p[a + 1], vz = p[c + 2] - p[a + 2];
+        x += sign * (uy * vz - uz * vy);
+        y += sign * (uz * vx - ux * vz);
+        z += sign * (ux * vy - uy * vx);
+    }
+    const double d = host_hypot(x, y, z);
+    normal[v * 3] = d > 0 ? x / d : 0;
+    normal[v * 3 + 1] = d > 0 ? y / d : 0;
+    normal[v * 3 + 2] = d > 0 ? z / d : 0;
+}
+
+// Gather samples, fit a quadric in the local normal frame, and keep
+// exactly the finite residuals. The caller selects the lower median.
+int noise(u32 n, u32 samples, u32 rings, double sign, double tolerance, const double *p,
+          const u32 *index, const u32 *incident, const u32 *faces, const u32 *start,
+          const u32 *neighbours, float *normal, unsigned char *known, u32 *queue, u32 *stamp,
+          u32 capacity, double *design, double *residuals) {
+    const double stride = (double)n / samples;
+    u32 used = 0;
+    for (u32 s = 0; s < samples; s++) {
+        const u32 seed = (u32)(s * stride);
+        queue[0] = seed;
+        stamp[seed] = s + 1;
+        u32 head = 0, count = 1;
+        for (u32 r = 0; r < rings && head < count; r++) {
+            const u32 end = count;
+            count = expand(head, end, s + 1, start, neighbours, queue, stamp, 1);
+            head = end;
+        }
+        if (count <= 3) continue;
+        if (count > capacity) return -1;
+        double nx = 0, ny = 0, nz = 0, cx = 0, cy = 0, cz = 0;
+        for (u32 g = 0; g < count; g++) {
+            const u32 v = queue[g], i = v * 3;
+            if (!known[v]) {
+                noise_normal(v, sign, p, index, incident, faces, normal);
+                known[v] = 1;
+            }
+            nx += normal[i];
+            ny += normal[i + 1];
+            nz += normal[i + 2];
+            cx += p[i];
+            cy += p[i + 1];
+            cz += p[i + 2];
+        }
+        double d = host_hypot(nx, ny, nz);
+        if (d < 1e-9) continue;
+        nx /= d;
+        ny /= d;
+        nz /= d;
+        // Mirror perpendiculars() including zero terms to preserve signed zeros.
+        const double hx = __builtin_fabs(nx) < .6 ? 1 : 0, hy = 1 - hx;
+        double ux = ny * 0 - nz * hy, uy = nz * hx - nx * 0, uz = nx * hy - ny * hx;
+        d = host_hypot(ux, uy, uz);
+        ux /= d;
+        uy /= d;
+        uz /= d;
+        const double wx = ny * uz - nz * uy, wy = nz * ux - nx * uz, wz = nx * uy - ny * ux;
+        cx /= count;
+        cy /= count;
+        cz /= count;
+        double spread = 0;
+        for (u32 g = 0; g < count; g++) {
+            const u32 i = queue[g] * 3;
+            const double x = p[i] - cx, y = p[i + 1] - cy, z = p[i + 2] - cz;
+            spread += x * x + y * y + z * z;
+        }
+        double scale = __builtin_sqrt(spread / count);
+        if (!(scale > 0)) scale = 1;
+        double *heights = design + 6 * count;
+        for (u32 g = 0; g < count; g++) {
+            const u32 i = queue[g] * 3;
+            const double dx = p[i] - cx, dy = p[i + 1] - cy, dz = p[i + 2] - cz;
+            const double x = (dx * ux + dy * uy + dz * uz) / scale;
+            const double y = (dx * wx + dy * wy + dz * wz) / scale;
+            design[g] = 1;
+            design[count + g] = x;
+            design[count * 2 + g] = y;
+            design[count * 3 + g] = x * x;
+            design[count * 4 + g] = x * y;
+            design[count * 5 + g] = y * y;
+            heights[g] = (dx * nx + dy * ny + dz * nz) / scale;
+        }
+        const double sq = heightResidual(design, heights, count, tolerance);
+        if (__builtin_isfinite(sq)) residuals[used++] = __builtin_sqrt(sq / count) * scale;
+    }
+    return used;
+}

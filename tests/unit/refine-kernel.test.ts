@@ -8,9 +8,41 @@ import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature'
 import { smoothTargets } from '../../src/core/refine-smooth';
 import * as kernels from '../../src/core/refine-kernel';
 import { curvatureKernel, smoothingKernel } from '../../src/core/refine-kernel';
-import { fitShape } from '../../src/core/refine-fit';
+import { estimateNoise, fitShape } from '../../src/core/refine-fit';
 import { modelOf, ringedCloud } from '../helpers/refine';
 import { rivetedPlate } from '../helpers/soft-edges';
+
+describe('Refine noise sampling', () => {
+  it.each([false, true])('matches the portable fit with partial incidence %s', (masked) => {
+    const mesh = buildRefineMesh(
+      new SphereGeometry(3, 64, 32).toNonIndexed(),
+      new Matrix4().makeScale(-1, 1, 1),
+    );
+    for (let i = 0; i < mesh.weldedCount; i++) mesh.position[3 * i + 1] += 0.01 * Math.sin(i);
+    const topology = buildTopology(
+      mesh,
+      masked ? Uint8Array.from({ length: mesh.triangleCount }, (_, t) => +(t % 7 > 1)) : undefined,
+    );
+    const samples = Math.min(mesh.weldedCount, 2000);
+    const residuals = kernels.noiseSamples(mesh, topology, samples, 4, 1e-6)!;
+    expect(residuals.length).toBeGreaterThan(0);
+    const actual = estimateNoise(mesh, topology, undefined, 4);
+    expect(actual).toBe(residuals.sort()[(residuals.length - 1) >> 1]);
+    try {
+      vi.stubGlobal('WebAssembly', undefined);
+      expect(estimateNoise(mesh, topology, undefined, 4)).toBe(actual);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('falls back when one pole reaches more samples than the fit can hold', () => {
+    const mesh = buildRefineMesh(new SphereGeometry(1, 16400, 2), new Matrix4());
+    const topology = buildTopology(mesh);
+    expect(topology.neighbourStart[1]).toBeGreaterThan(16384);
+    expect(kernels.noiseSamples(mesh, topology, 256, 4, 1e-6)).toBeNull();
+  });
+});
 
 describe('Refine curvature kernel', () => {
   it('matches the portable search byte for byte, including high-valence poles', () => {
