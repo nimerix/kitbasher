@@ -408,6 +408,36 @@ describe('refine clean', () => {
     }
   });
 
+  it.each([false, true])(
+    'preserves diagonal choices after fold corrections, duplicated face %s',
+    (duplicate) => {
+      // A rough patch with short, connected runs of flips. Duplicating one
+      // triangle gives a shared edge a third face and changes later choices.
+      const patch = new PlaneGeometry(1, 1, 11, 11);
+      const positions = patch.getAttribute('position');
+      for (let i = 0; i < positions.count; i++)
+        positions.setZ(i, 0.12 * (((i * i * 13 + 7 * i + 3) % 43) / 43 - 0.5));
+      if (duplicate) {
+        const indices = Array.from(patch.index!.array);
+        indices.push(...indices.slice(33, 36));
+        patch.setIndex(indices);
+      }
+      const model = modelOf(patch);
+      const { result, mesh } = cleaned(model, { ...hardSurfaceDefaults, repairFolds: false });
+      expect(result.held).toBe(5);
+      // Recorded from the full traversal in the original slot order.
+      const flipped = duplicate
+        ? [26, 27, 60, 61, 72, 73, 77, 80, 81, 92, 93, 98, 146, 147, 168, 169, 184, 185, 190, 191]
+        : [
+            26, 27, 32, 33, 54, 55, 60, 61, 72, 73, 76, 77, 80, 81, 92, 93, 98, 99, 146, 147, 168,
+            169, 184, 185, 190, 191,
+          ];
+      expect([...result.triangles]).toEqual(flipped);
+      expect(result.topology).toEqual(buildTopology(mesh));
+      expect(model.topology).toEqual(buildTopology(model.mesh));
+    },
+  );
+
   it('changes nothing when every setting is off', () => {
     const model = modelOf(softBox([1, 1, 1], 0.2));
     expect(cleaned(model, off).result.moved).toHaveLength(0);
