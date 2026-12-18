@@ -793,3 +793,66 @@ test('orbits and points at repeated parts in the workbench', async ({ page }) =>
   report(result.samples);
   console.log('Frame statistics', result.stats);
 });
+
+test('opens, duplicates, deletes and restores an assembly through the rendered frame', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl, part }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const base = editor().scene.parts[0];
+    const samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    const count = 500;
+    for (let trial = 0; trial <= 7; trial++) {
+      const step = async (name: string, update: () => void, expected: number) => {
+        const start = performance.now();
+        update();
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        if (trial) (samples[name] ??= []).push(performance.now() - start);
+        const parts = editor().scene.parts;
+        if (
+          parts.length !== expected ||
+          !part(parts.at(-1)!.id) ||
+          document.querySelectorAll('.part-row[data-part-id]').length !== expected
+        )
+          throw Error('The assembly did not reach the viewport and parts list');
+      };
+      const geometry = new BoxGeometry(2, 2, 2);
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...base,
+        id: trial + '-' + i,
+        geometry,
+        name: 'Bolt',
+        position: [3 * (i % 25), 0, 3 * Math.floor(i / 25)],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        visible: true,
+        locked: false,
+      }));
+      editor().setScene({ name: 'Empty', parts: [], joints: [] });
+      await commit();
+      await step(
+        'open500Frame',
+        () => editor().setScene({ name: 'Fasteners', parts, joints: [] }),
+        count,
+      );
+      editor().selectAll();
+      await commit();
+      await step('duplicate500Frame', editor().duplicateSelected, 2 * count);
+      const last = editor().scene.parts.at(-1)!;
+      if (last.name !== 'Bolt copy 500' || editor().selected.length !== count)
+        throw Error('Lost a copy');
+      await step('delete500Frame', editor().deleteSelected, count);
+      if (part(last.id)) throw Error('Deleted mesh is still present');
+      await step('undoDelete500Frame', editor().undo, 2 * count);
+      if (!part(last.id)) throw Error('Lost the restored copy');
+      await step('redoDelete500Frame', editor().redo, count);
+    }
+    return { samples, error: gl.getError() };
+  });
+  expect(result.error).toBe(0);
+  report(result.samples);
+});
