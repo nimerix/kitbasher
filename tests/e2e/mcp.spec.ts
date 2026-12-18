@@ -143,6 +143,7 @@ test('free placement publishes only confirmed poses and yields to a shared scene
   await call('add_parts', { parts: model });
   const { url } = await call('open_live_view', { open_browser: false });
   await page.goto(url);
+  await waitForPaintedCanvas(page);
   await page.locator(part('Agent column')).click();
   const field = page.getByRole('spinbutton', { name: 'Position X', exact: true });
   await expect(field).toHaveValue('0');
