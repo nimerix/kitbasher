@@ -9,7 +9,7 @@ import {
   moveVertex,
   sharedNormalAxes,
 } from './refine-mesh';
-import { normalPairs, filterPairs } from './refine-filter';
+import { normalPairs, filterPairs, filterTiles, faceNormals, faceCentres } from './refine-filter';
 import { depthKernel, sharpenKernel } from './refine-kernel';
 import { foldedFanTest, repairScanFolds } from './refine-folds';
 import { exclusionWeights } from './refine-exclude';
@@ -482,12 +482,10 @@ function cleanPass(
     const after = plan.sharpen ? Math.max(settleRounds, plan.rounds - before) : 0;
     const smooth = (rounds: number, from: number, to: number) => {
       if (!rounds) return;
-      let done = 0;
-      const normals = filterNormals(work, position, rounds, () => {
+      filterAndFit(work, position, rounds, fitRounds, (fraction) => {
         check();
-        report(from + ((to - from) * ++done) / (rounds + 2));
+        report(from + ((to - from) * fraction * rounds) / (rounds + 2));
       });
-      fitToNormals(work, position, normals, fitRounds);
       check();
       report(to);
     };
@@ -528,19 +526,18 @@ function cleanPass(
       work.pairs = normalPairs(work.faceStart, work.faces, work.corners, work.pairs?.kernel);
     }
     const aligned = position.slice();
-    let done = 0;
-    const normals = filterNormals(
+    filterAndFit(
       work,
       position,
       polishRounds,
-      () => {
+      polishFitRounds,
+      (fraction) => {
         check();
-        onProgress(0.6 + (0.35 * ++done) / polishRounds);
+        onProgress(0.6 + 0.35 * fraction);
       },
       polishRange,
+      (normals) => evenSpacing(work, position, normals, step / 3),
     );
-    evenSpacing(work, position, normals, step / 3);
-    fitToNormals(work, position, normals, polishFitRounds);
     check();
     blend(aligned, plan.polish);
     holdFolds(work, aligned, position, reduced, true);
@@ -792,79 +789,43 @@ function workingSet(
   };
 }
 
-/** Unit normal, centroid and area of each local triangle at `position`. */
-function faceGeometry(work: WorkingSet, position: Float64Array) {
-  const n = work.triangle.length;
-  const { normal, centre, area } = work.pairs?.kernel?.geometry ?? {
-    normal: new Float64Array(n * 3),
-    centre: new Float64Array(n * 3),
-    area: new Float64Array(n),
-  };
-  faceNormals(work, position, normal, area);
-  faceCentres(work, position, centre);
-  return { normal, centre, area };
-}
-
-function faceNormals(
-  work: WorkingSet,
-  p: Float64Array,
-  normal: Float64Array,
-  area: Float64Array,
-  subset?: number[],
-) {
-  const { corners, sign } = work;
-  const count = subset?.length ?? area.length;
-  for (let row = 0; row < count; row++) {
-    const f = subset ? subset[row] : row;
-    const a = corners[f * 3] * 3,
-      b = corners[f * 3 + 1] * 3,
-      c = corners[f * 3 + 2] * 3;
-    const ux = p[b] - p[a],
-      uy = p[b + 1] - p[a + 1],
-      uz = p[b + 2] - p[a + 2];
-    const vx = p[c] - p[a],
-      vy = p[c + 1] - p[a + 1],
-      vz = p[c + 2] - p[a + 2];
-    const x = uy * vz - uz * vy,
-      y = uz * vx - ux * vz,
-      z = ux * vy - uy * vx;
-    const length = Math.sqrt(x * x + y * y + z * z);
-    area[f] = length / 2;
-    const scale = length > 0 ? sign / length : 0;
-    normal[f * 3] = x * scale;
-    normal[f * 3 + 1] = y * scale;
-    normal[f * 3 + 2] = z * scale;
-  }
-}
-
-function faceCentres(work: WorkingSet, p: Float64Array, centre: Float64Array) {
-  const { corners } = work;
-  for (let f = 0; f < centre.length / 3; f++) {
-    const a = corners[f * 3] * 3,
-      b = corners[f * 3 + 1] * 3,
-      c = corners[f * 3 + 2] * 3;
-    for (let k = 0; k < 3; k++) centre[f * 3 + k] = (p[a + k] + p[b + k] + p[c + k]) / 3;
-  }
-}
-
 /**
  * Bilateral filtering of the face normals over the triangles that share a vertex with each face,
  * weighted by area, by distance between centroids against their mean spacing, and by how near the
  * two normals are against `range`.
  */
-function filterNormals(
+function filterAndFit(
   work: WorkingSet,
   position: Float64Array,
   rounds: number,
-  progress: () => void,
+  steps: number,
+  progress: (fraction: number) => void,
   normalRange = range,
+  beforeFit?: (normals: Float64Array) => void,
 ) {
   const { corners, faceStart, faces } = work;
   if (work.pairs === undefined && rounds >= 2) work.pairs = normalPairs(faceStart, faces, corners);
-  const { normal, centre, area } = faceGeometry(work, position);
-  const n = area.length;
+  const n = work.triangle.length;
+  const buffers = work.pairs?.kernel?.geometry;
+  // The full pass will use all centroids. For regions, sample them directly
+  // from the positions and avoid a separate 72 MB buffer on a 3M-face scan.
+  const centres = work.pairs ? (buffers?.centre ?? new Float64Array(3 * n)) : null;
+  if (centres) faceCentres(work, position, centres);
+  const centreAt = (f: number, axis: number) => {
+    if (centres) return centres[3 * f + axis];
+    const a = 3 * corners[3 * f],
+      b = 3 * corners[3 * f + 1],
+      c = 3 * corners[3 * f + 2];
+    return (position[a + axis] + position[b + axis] + position[c + axis]) / 3;
+  };
   const stamp = new Int32Array(n).fill(-1);
-  const around = (f: number, visit: (g: number) => void) => {
+  let total = 0,
+    samples = 0;
+  const stride = Math.max(1, Math.floor(n / 20000));
+  for (let f = 0; f < n; f += stride) {
+    const x = centreAt(f, 0),
+      y = centreAt(f, 1),
+      z = centreAt(f, 2);
     stamp[f] = f;
     for (let k = 0; k < 3; k++) {
       const v = corners[f * 3 + k];
@@ -872,30 +833,69 @@ function filterNormals(
         const g = faces[i];
         if (stamp[g] === f) continue;
         stamp[g] = f;
-        visit(g);
+        total += Math.hypot(centreAt(g, 0) - x, centreAt(g, 1) - y, centreAt(g, 2) - z);
+        samples++;
       }
     }
-  };
-  let total = 0,
-    samples = 0;
-  const stride = Math.max(1, Math.floor(n / 20000));
-  for (let f = 0; f < n; f += stride)
-    around(f, (g) => {
-      total += Math.hypot(
-        centre[g * 3] - centre[f * 3],
-        centre[g * 3 + 1] - centre[f * 3 + 1],
-        centre[g * 3 + 2] - centre[f * 3 + 2],
-      );
-      samples++;
-    });
-  stamp.fill(-1);
+  }
   const spacing = samples ? total / samples : 1;
   const spatial = 1 / (2 * spacing * spacing);
   const similar = 1 / (2 * normalRange * normalRange);
-  if (work.pairs)
-    return filterPairs(work.pairs, normal, centre, area, spatial, similar, rounds, progress);
+  // A region can include all fit rounds unless Polish first has to move
+  // vertices using the filtered normals from the entire surface.
+  let reported = 0;
+  const tiled =
+    !work.pairs &&
+    filterTiles(
+      work,
+      position,
+      stamp,
+      spatial,
+      similar,
+      rounds,
+      beforeFit ? 0 : steps,
+      (fraction) => {
+        reported = fraction;
+        progress(fraction);
+      },
+    );
+  if (tiled && tiled.position) {
+    position.set(tiled.position);
+    return;
+  }
+  let normals: Float64Array | undefined = tiled ? tiled.normals : undefined;
+  if (!normals) {
+    const centre = centres ?? new Float64Array(3 * n);
+    if (!centres) faceCentres(work, position, centre);
+    const normal = buffers?.normal ?? new Float64Array(3 * n);
+    const area = buffers?.area ?? new Float64Array(n);
+    faceNormals(work, position, normal, area);
+    // If a later region exceeded the budget, keep reported progress monotonic.
+    let round = 0;
+    const advance = () => progress(Math.max(reported, ++round / rounds));
+    normals = work.pairs
+      ? filterPairs(work.pairs, normal, centre, area, spatial, similar, rounds, advance)
+      : filterByFace(work, normal, centre, area, stamp, spatial, similar, rounds, advance);
+  }
+  beforeFit?.(normals);
+  fitToNormals(work, position, normals, steps);
+}
+
+function filterByFace(
+  { corners, faceStart, faces }: WorkingSet,
+  normal: Float64Array,
+  centre: Float64Array,
+  area: Float64Array,
+  stamp: Int32Array,
+  spatial: number,
+  similar: number,
+  rounds: number,
+  progress: () => void,
+) {
+  const n = area.length;
+  stamp.fill(-1);
   let current = normal;
-  let next = new Float64Array(n * 3);
+  let next: Float64Array = new Float64Array(n * 3);
   for (let round = 0; round < rounds; round++) {
     for (let f = 0; f < n; f++) {
       const cx = centre[f * 3],

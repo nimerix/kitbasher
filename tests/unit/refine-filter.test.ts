@@ -152,3 +152,71 @@ it('keeps the portable fit if a sparse face graph has too little scratch space',
   expect(position).toEqual(Float64Array.of(1, 2, 3));
   expect(filterKernel(1 << 21, 1 << 24)).toBeNull();
 });
+
+it('keeps exact positions across overlapping regions, including a separate polish pass', () => {
+  const { mesh, topology, noise, step } = modelOf(new SphereGeometry(4, 240, 160));
+  const run = () =>
+    cleanSurface(mesh, topology, noise, step, {
+      ...hardSurfaceDefaults,
+      repairFolds: false,
+      triangles: null,
+    });
+  const original = filter.filterTiles;
+  const pairs = vi.spyOn(filter, 'normalPairs').mockReturnValue(null);
+  const tiled = vi.spyOn(filter, 'filterTiles');
+  try {
+    // Use a smaller workspace so even this fixture needs several regions.
+    tiled.mockImplementation((work, p, local, spatial, similar, rounds, fit, progress) =>
+      original(work, p, local, spatial, similar, rounds, fit, progress, 32768),
+    );
+    const result = run();
+    const passes = tiled.mock.results.map(({ value }) =>
+      value?.position ? 'position' : value?.normals ? 'normals' : 'fallback',
+    );
+    expect(passes).toEqual(['position', 'position', 'normals']);
+    tiled.mockReturnValue(null);
+    const reference = run();
+    for (const key of ['position', 'moved', 'triangles', 'corners'] as const)
+      expect(Buffer.from(result[key].buffer).equals(Buffer.from(reference[key].buffer))).toBe(true);
+    expect(result.held).toBe(reference.held);
+  } finally {
+    pairs.mockRestore();
+    tiled.mockRestore();
+  }
+});
+
+it('discards completed regions if a later fan exceeds the remaining workspace', () => {
+  // The first 2,560 faces form small islands. The next island has 7,680
+  // incident faces, more than can fit even before adding the margin.
+  const n = 10240;
+  const corners = Uint32Array.from(
+    { length: 3 * n },
+    (_, i) => 3 * Math.min(640, Math.floor(i / 12)) + (i % 3),
+  );
+  const count = 641 * 3;
+  const faceStart = new Uint32Array(count + 1);
+  for (const v of corners) faceStart[v + 1]++;
+  for (let i = 1; i <= count; i++) faceStart[i] += faceStart[i - 1];
+  const next = faceStart.slice(),
+    faces = new Uint32Array(corners.length);
+  for (let i = 0; i < corners.length; i++) faces[next[corners[i]]++] = Math.floor(i / 3);
+  const weight = new Float32Array(count).fill(1);
+  const position = Float64Array.from({ length: 3 * count }, (_, i) => Math.sin(i));
+  const before = position.slice();
+  const progress = vi.fn();
+  expect(
+    filter.filterTiles(
+      { faceStart, faces, corners, weight, sign: 1 },
+      position,
+      new Int32Array(n),
+      0.4,
+      0.5,
+      3,
+      10,
+      progress,
+      4096,
+    ),
+  ).toBeNull();
+  expect(progress).toHaveBeenLastCalledWith(0.2);
+  expect(Buffer.from(position.buffer).equals(Buffer.from(before.buffer))).toBe(true);
+});

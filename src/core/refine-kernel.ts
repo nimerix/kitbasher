@@ -250,18 +250,29 @@ export function filterKernel(count: number, capacity: number) {
     similar: number,
     rounds: number,
     progress: () => void,
+    // In a region the outer ring only supplies inputs. Each round needs
+    // one fewer ring. Every active prefix includes all earlier neighbours.
+    ends?: Uint32Array,
   ) {
     if (normal !== normals) normals.set(normal);
     if (centre !== centres) centres.set(centre);
     if (area !== areas) areas.set(area);
-    prepare(count, start.byteOffset, ids.byteOffset, centres.byteOffset, spatial, bias.byteOffset);
+    prepare(
+      ends?.[0] ?? count,
+      start.byteOffset,
+      ids.byteOffset,
+      centres.byteOffset,
+      spatial,
+      bias.byteOffset,
+    );
     let current = normals,
       next = centres;
     for (let round = 0; round < rounds; round++) {
+      const limit = ends?.[round] ?? count;
       // Use the host's Math.exp for the same rounding as the portable
       // path. Cross the Wasm boundary by block instead of once per pair.
-      for (let row = 0; row < count; row += 512) {
-        const end = Math.min(row + 512, count);
+      for (let row = 0; row < limit; row += 512) {
+        const end = Math.min(row + 512, limit);
         const to = logWeights(
           row,
           end,
@@ -314,20 +325,34 @@ export function filterKernel(count: number, capacity: number) {
   ) {
     // Bias and bilateral weights have no readers until the next filtering
     // pass recomputes them. Leave its connectivity and normal buffer intact.
+    if (corners.length > 3 * count) return false;
     const inputs = [position, weight, corners, faceStart, faces];
     if (inputs.reduce((n, a) => n + a.byteLength, page) > normals.byteOffset) return false;
     const [p, w, c, s, f] = copyArrays(buffer, page, inputs);
     if (normal !== normals) normals.set(normal);
     const fitNormals = exports.fit as (...args: number[]) => void;
-    fitNormals(count, weight.length, rounds, p, normals.byteOffset, w, c, s, f, centres.byteOffset);
+    fitNormals(
+      corners.length / 3,
+      weight.length,
+      rounds,
+      p,
+      normals.byteOffset,
+      w,
+      c,
+      s,
+      f,
+      centres.byteOffset,
+    );
     position.set(new Float64Array(buffer, p, position.length));
     return true;
   }
 
   function buildPairs(faceStart: Uint32Array, faces: Uint32Array, corners: Uint32Array) {
+    const used = corners.length / 3;
+    if (used > count) return null;
     // Borrow the not-yet-written face geometry for the inputs and three
     // count-sized scratch arrays. Sparse graphs can still build in JS.
-    const needed = faceStart.byteLength + faces.byteLength + corners.byteLength + 12 * count;
+    const needed = faceStart.byteLength + faces.byteLength + corners.byteLength + 12 * used;
     if (needed > start.byteOffset - normals.byteOffset) return null;
     const [row, facesAt, cs, scratch] = copyArrays(buffer, normals.byteOffset, [
       faceStart,
@@ -336,7 +361,7 @@ export function filterKernel(count: number, capacity: number) {
     ]);
     const build = exports.pairs as (...args: number[]) => number;
     return build(
-      count,
+      used,
       values.length,
       row,
       facesAt,
