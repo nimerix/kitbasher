@@ -415,6 +415,32 @@ describe('live view', () => {
     expect((await fetchRaw(base, `localhost:${url.port}`)).status).toBe(200);
   });
 
+  it('delivers each compressed scene event before the next edit and releases the viewer', async () => {
+    const { base } = await start();
+    const response = await fetch(base + 'live/events', {
+      headers: { 'Accept-Encoding': 'gzip, br' },
+      signal: AbortSignal.timeout(4000),
+    });
+    const reader = response.body!.pipeThrough(new TextDecoderStream()).getReader();
+    try {
+      expect(response.headers.get('Content-Encoding')).toBe('gzip');
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      let events = '';
+      for (const id of ['a', 'b', 'c']) {
+        await client.callTool({ name: 'add_parts', arguments: { parts: [box(id)] } });
+        while (!events.includes(`"id":"${id}"`) || !events.endsWith('\n\n')) {
+          const chunk = await reader.read();
+          if (chunk.done) throw Error('The live stream ended before the edit arrived.');
+          events += chunk.value;
+        }
+        expect(live.viewers).toBe(1);
+      }
+    } finally {
+      await reader.cancel();
+    }
+    await expect.poll(() => live.viewers).toBe(0);
+  });
+
   it('streams changes, and serves each mesh for the app to read back', async () => {
     const { base } = await start();
     await client.callTool({ name: 'add_parts', arguments: { parts: [box('a')] } });

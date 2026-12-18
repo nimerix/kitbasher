@@ -6,7 +6,7 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, type Writable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -53,7 +53,7 @@ const maxEditBytes = 256 * 2 ** 20;
 const decompress = promisify(gunzip);
 
 /** Only use encodings the browser names. Prefer Brotli for equal weights. */
-function transferEncoding(request: IncomingMessage) {
+function transferEncoding(request: IncomingMessage, only?: 'gzip') {
   let gzip = 0;
   let br = 0;
   for (const entry of request.headers['accept-encoding']?.split(',') ?? []) {
@@ -65,7 +65,7 @@ function transferEncoding(request: IncomingMessage) {
     if (match[1].toLowerCase() === 'br') br = weight;
     else gzip = weight;
   }
-  if (br > 0 && br >= gzip) return 'br';
+  if (!only && br > 0 && br >= gzip) return 'br';
   if (gzip > 0) return 'gzip';
 }
 
@@ -199,10 +199,10 @@ export class LiveView {
   private shared: Server | null = null;
   private url: string | null = null;
   private readonly token = randomBytes(16).toString('hex');
-  private readonly clients = new Set<ServerResponse>();
+  private readonly clients = new Set<Writable>();
   private readonly computing = new Set<AbortController>();
   /** The tabs on this computer, which are shown how another device joins. */
-  private readonly local = new Set<ServerResponse>();
+  private readonly local = new Set<Writable>();
   private code = '';
   private misses = 0;
   private codeChanged: ((sharing: Sharing) => void) | null = null;
@@ -411,7 +411,7 @@ export class LiveView {
       response.writeHead(404).end();
       return;
     }
-    if (path === 'live/events') return this.events(response, network);
+    if (path === 'live/events') return this.events(request, response, network);
     if (path === 'live/compute') return this.reply(response, 200, nativeMeshPolicy());
     if (path.startsWith('live/geometry/'))
       return this.geometry(path.slice('live/geometry/'.length), request, response, network);
@@ -585,21 +585,31 @@ export class LiveView {
     }
   }
 
-  private events(response: ServerResponse, network: boolean) {
+  private events(request: IncomingMessage, response: ServerResponse, network: boolean) {
+    // Flush every update immediately and start each event with an empty
+    // dictionary. In particular, keep the local join code separate.
+    const compressed =
+      transferEncoding(request, 'gzip') === 'gzip'
+        ? createGzip({ level: 1, flush: constants.Z_FULL_FLUSH })
+        : undefined;
     response.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
+      Vary: 'Accept-Encoding',
+      ...(compressed ? { 'Content-Encoding': 'gzip' } : {}),
     });
-    this.clients.add(response);
-    if (!network) this.local.add(response);
+    const client: Writable = compressed ?? response;
+    if (compressed) void pipeline(compressed, response).catch(() => response.destroy());
+    this.clients.add(client);
+    if (!network) this.local.add(client);
     response.on('close', () => {
-      this.clients.delete(response);
-      this.local.delete(response);
+      this.clients.delete(client);
+      this.local.delete(client);
     });
-    response.write(this.message());
+    client.write(this.message());
     // Only a tab on this computer is told the code, which is what lets another device in.
-    if (!network && this.shared) response.write(this.shareMessage());
+    if (!network && this.shared) client.write(this.shareMessage());
   }
 
   private geometry(
