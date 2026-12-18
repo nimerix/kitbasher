@@ -112,8 +112,14 @@ describe('sculpt mesh', () => {
         3,
       ),
     );
+    const original = source.getAttribute('color');
+    const colors = original.array.slice();
     const draft = new SculptMesh(source, identity);
+    expect(draft.geometry.getAttribute('color')).not.toBe(original);
+    expect(draft.geometry.getAttribute('color').array).toBe(original.array);
     expect(draft.dab(dab(new Vector3(0, 0, 0), { brush: 'mask' }))).toBe(true);
+    expect(draft.geometry.getAttribute('color').array).not.toBe(original.array);
+    expect(original.array).toEqual(colors);
     const output = draft.finish()!;
     const pos = output.getAttribute('position');
     const color = output.getAttribute('color');

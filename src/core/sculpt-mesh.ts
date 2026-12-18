@@ -18,7 +18,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { refitSpatialIndex } from './spatial-index';
 import { weldedVertexIndex } from './mesh-topology';
-import { packedVectors, setMeshBounds } from './mesh-arrays';
+import { directAttribute, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import type { SculptBrush } from './types';
 
 export type { SculptBrush } from './types';
@@ -297,7 +297,15 @@ function resize<T extends AttributeArray>(array: T, length: number): T {
   return result;
 }
 
-function renderAttribute(source: Attribute) {
+function renderAttribute(name: string, source: Attribute) {
+  // A stroke only changes positions, normals and its private mask. Splitting
+  // a face allocates all new buffers before interpolating the extra vertices.
+  if (name !== 'position' && name !== 'normal' && directAttribute(source)) {
+    const view = new BufferAttribute(source.array, source.itemSize, source.normalized);
+    view.name = source.name;
+    view.gpuType = source.gpuType;
+    return view.setUsage(DynamicDrawUsage);
+  }
   const attribute = source.clone();
   return attribute.setUsage(DynamicDrawUsage);
 }
@@ -397,7 +405,7 @@ export class SculptMesh {
     this.geometry.name = source.name;
     this.geometry.userData = { ...source.userData };
     for (const [name, attribute] of Object.entries(source.attributes))
-      this.geometry.setAttribute(name, renderAttribute(attribute));
+      this.geometry.setAttribute(name, renderAttribute(name, attribute));
     const indices = new Uint32Array(this.faceCount * 3);
     if (source.index?.itemSize === 1 && !source.index.normalized)
       indices.set(source.index.array.subarray(0, indices.length));
@@ -1575,7 +1583,9 @@ export class SculptMesh {
       );
     }
     geometry.groups = this.geometry.groups.map((group) => ({ ...group }));
-    geometry.computeBoundingBox();
+    const positions = packedVectors(geometry, 'position');
+    if (positions) geometry.boundingBox = positionBounds(positions);
+    else geometry.computeBoundingBox();
     if (geometry.boundingBox && this.geometry.boundingSphere) {
       const bounds = this.geometry.boundingSphere;
       geometry.boundingSphere = new Sphere(bounds.center.clone(), bounds.radius);
