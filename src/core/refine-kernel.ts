@@ -28,7 +28,7 @@ function regularRows(start: Uint32Array) {
   return Number(six >= count * 0.9);
 }
 
-// Both traversals reserve one extra queue entry for a duplicate candidate
+// The connected traversals reserve one extra queue entry for a duplicate candidate
 // at the very end of a walk that reaches every vertex.
 const traversalBytes = (count: number) => count * 8 + 4;
 
@@ -279,4 +279,32 @@ export function relaxKernel(
   }
   position.set(new Float64Array(buffer, p, position.length));
   return true;
+}
+
+/** Capture positions once for repeated queries on a fixed surface.
+ * The returned view is valid until the next search. */
+export function connectedKernel(mesh: RefineMesh, topology: RefineTopology, limit: number) {
+  const count = mesh.weldedCount;
+  if (count < 4096) return null;
+  const { neighbourStart, neighbours } = topology;
+  // A complete breadth-first layer can be much larger than the
+  // requested prefix at a very high-valence pole. Stop mid-row in JS there.
+  if (count > 4 * limit) {
+    for (let v = 0; v < count; v++)
+      if (neighbourStart[v + 1] - neighbourStart[v] > 4 * limit) return null;
+  }
+  const inputs = [mesh.position.subarray(0, 3 * count), neighbourStart, neighbours];
+  const kernel = createKernel(inputs.reduce((n, a) => n + a.byteLength, traversalBytes(count)));
+  if (!kernel) return null;
+  const { buffer, exports } = kernel;
+  const [p, start, nb, queue] = copyArrays(buffer, page, inputs);
+  const stamps = queue + (count + 1) * 4;
+  const ids = new Uint32Array(buffer, queue, Math.min(count, limit));
+  const regular = regularRows(neighbourStart);
+  const ball = exports.ball as (...args: number[]) => number;
+  let mark = 0;
+  return (v: number, radius: number) => {
+    const end = ball(v, ++mark, radius * radius, ids.length, p, start, nb, queue, stamps, regular);
+    return ids.subarray(0, end);
+  };
 }

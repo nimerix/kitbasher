@@ -343,3 +343,25 @@ void relax(u32 count, u32 corners, double sign, double *restrict p, const u32 *r
             p[i] += sums[v] * normal[i];
     }
 }
+
+// Grow a connected ball in breadth-first order. Rejected samples are
+// marked too, so each row is read at most once and thin sheets stay separate.
+u32 ball(u32 v, u32 mark, double r2, u32 limit,
+         const double *p, const u32 *start, const u32 *neighbours,
+         u32 *queue, u32 *stamp, u32 regular) {
+    const double px = p[3*v], py = p[3*v+1], pz = p[3*v+2];
+    u32 head = 0, tail = 1;
+    queue[0] = v;
+    stamp[v] = mark;
+    while (head < tail && tail < limit) {
+        const u32 end = tail;
+        const u32 candidates = expand(head, end, mark, start, neighbours, queue, stamp, regular);
+        head = end;
+        for (u32 q = end; q < candidates && tail < limit; q++) {
+            const u32 w = queue[q];
+            const double dx = p[3*w]-px, dy = p[3*w+1]-py, dz = p[3*w+2]-pz;
+            if (dx*dx + dy*dy + dz*dz <= r2) queue[tail++] = w;
+        }
+    }
+    return tail;
+}

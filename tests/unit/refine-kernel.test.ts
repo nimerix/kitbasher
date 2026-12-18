@@ -1,7 +1,7 @@
 import { Matrix4, SphereGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { settleNormals } from '../../src/core/reconstruct/fair';
-import { scanOf, withPositions } from '../../src/core/reconstruct/scan';
+import { neighbourhood, scanOf, withPositions } from '../../src/core/reconstruct/scan';
 import { buildTopology } from '../../src/core/refine-mesh';
 import { cleanSurface, cleanDefaults } from '../../src/core/refine-clean';
 import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature';
@@ -198,5 +198,49 @@ describe('Reconstruction normal relaxation', () => {
     const full = scanOf(mesh, topology, step, check);
     expect(() => settleNormals(full, pin, new Set(), pin)).toThrow('cancelled');
     expect(check).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('Reconstruction neighbourhoods', () => {
+  it('switches only after repeated overlap and preserves order at the radius and queue limits', () => {
+    const { mesh, topology, step } = modelOf(new SphereGeometry(1, 4096, 2));
+    const scan = scanOf(mesh, topology, step, () => {});
+    const p = mesh.position;
+    const dx = p[0] - p[3],
+      dy = p[1] - p[4],
+      dz = p[2] - p[5];
+    const boundary = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const queries = [
+      [0, 3],
+      [1, 3],
+      [2, 3],
+      [3, 3],
+      [4, 3],
+      [0, 0],
+      [0, boundary],
+      [0, 3],
+      [1, 3],
+      [0, 3],
+    ];
+    const run = () => {
+      const patch = neighbourhood(scan);
+      return queries.map(([v, r]) => patch(v, r).slice());
+    };
+    const prepare = vi.spyOn(kernels, 'connectedKernel');
+    try {
+      const patch = neighbourhood(scan);
+      patch(0, step);
+      expect(prepare).not.toHaveBeenCalled();
+      const actual = run();
+      expect(prepare).toHaveReturnedWith(expect.any(Function));
+      expect(actual.at(-1)).toHaveLength(2048);
+      expect(actual[5]).toEqual(new Uint32Array([0]));
+      vi.stubGlobal('WebAssembly', undefined);
+      expect(run()).toEqual(actual);
+      expect(prepare).toHaveLastReturnedWith(null);
+    } finally {
+      prepare.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });

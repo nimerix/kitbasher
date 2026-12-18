@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
   packing: ['search', 'matches', 'faces', 'sequence', 'vertices'],
   proximity: ['sweep'],
-  refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit', 'relax'],
+  refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit', 'relax', 'ball'],
   spatial: ['build'],
   topology: ['weld', 'fits'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
