@@ -673,10 +673,14 @@ test('repeated parts keep the same lighting, selection, depth and picking as sep
       middle.parent!.position.y += 4;
       draw();
       const moved = compare();
+      // The new instances mount with selection outlines already attached.
+      editor().duplicateSelected();
+      await commit();
+      const duplicate = compare();
       editor().setView({ wireframe: true });
       await commit();
       const wire = compare();
-      return { plain, one, all, moved, wire, shadows, picked, error: gl.getError() };
+      return { plain, one, all, moved, duplicate, wire, shadows, picked, error: gl.getError() };
     },
   );
   expect(result.error).toBe(0);
@@ -687,5 +691,7 @@ test('repeated parts keep the same lighting, selection, depth and picking as sep
     expect(state.changed).toBe(0);
   }
   expect(result.all.saved).toBeGreaterThan(190);
+  expect(result.duplicate.changed).toBe(0);
+  expect(result.duplicate.saved).toBeGreaterThan(280);
   expect(result.wire).toEqual({ changed: 0, saved: 0 });
 });

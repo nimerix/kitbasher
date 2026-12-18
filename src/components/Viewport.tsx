@@ -570,13 +570,9 @@ const PartSurface = memo(function PartSurface({
       triangleCount(geometry) < proxyThreshold ? (
         // A shared material may have an earlier sort key than the solids.
         // Draw the hull after them so coplanar samples keep the surface color.
-        <mesh
-          renderOrder={1}
-          geometry={drawing}
-          material={outline}
-          raycast={noRaycast}
-          dispose={null}
-        />
+        // Pass both constructor arguments so a default material won't
+        // interrupt a run of copies mounted with their outlines selected.
+        <mesh renderOrder={1} args={[drawing, outline]} raycast={noRaycast} dispose={null} />
       ) : null}
     </mesh>
   );
