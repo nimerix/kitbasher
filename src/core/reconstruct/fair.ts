@@ -1,7 +1,7 @@
 import { VertexNormals } from '../refine-curvature';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
-import { along, dist2, dot, ease, rings, withPositions, type Field, type Scan } from './scan';
+import { along, dot, ease, rings, withPositions, type Field, type Scan } from './scan';
 
 /** First extend the displacement of the fitted curves. Smoothing positions
  * before this step would pull the scan back over the edges we just recovered.
@@ -17,7 +17,7 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
   for (let v = 0; v < n; v++) if (pin[v] > 0.2) fixed.push(v);
   const near = rings(scan, fixed, 6);
   let a = p.slice(),
-    b = a.slice();
+    b = new Float64Array(a.length);
   const delta = new Float64Array(n * 3);
   const extend = 24,
     settle = 10,
@@ -26,6 +26,10 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
     if (it % 4 === 0) report((0.45 * (it + extend)) / (extend + settle + polish));
     const spread = it < 0,
       rolling = it >= settle;
+    // During extension every incident vertex reads the same displacement.
+    // Reuse the output buffer until the Laplacian is complete.
+    const field = spread ? b : a;
+    if (spread) for (let i = 0; i < 3 * n; i++) b[i] = a[i] - p[i];
     for (let v = 0; v < n; v++) {
       const count = start[v + 1] - start[v];
       if (!count || pin[v] > 0.45) continue;
@@ -35,9 +39,9 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
         z = 0;
       for (let k = start[v]; k < start[v + 1]; k++) {
         const j = nb[k] * 3;
-        x += a[j] - (spread ? p[j] : 0);
-        y += a[j + 1] - (spread ? p[j + 1] : 0);
-        z += a[j + 2] - (spread ? p[j + 2] : 0);
+        x += field[j];
+        y += field[j + 1];
+        z += field[j + 2];
       }
       delta[i] = x / count - a[i] + (spread ? p[i] : 0);
       delta[i + 1] = y / count - a[i + 1] + (spread ? p[i + 1] : 0);
@@ -69,7 +73,7 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
     [a, b] = [b, a];
   }
   const result = withPositions(scan, a);
-  smoothBends(result, profiles, report);
+  smoothBends(result, profiles, report, b);
   return result;
 }
 
@@ -80,29 +84,41 @@ function smoothBends(
   { mesh, step: h, topology }: Scan,
   { pin, goal }: Profiles,
   report: (fraction: number) => void,
+  scratch: Float64Array<ArrayBuffer>,
 ) {
   const { position: p, weldedCount: n } = mesh,
     { neighbourStart: start, neighbours: nb } = topology;
   const vn = new VertexNormals(mesh, topology),
     ns = vn.normals;
+  // Reuse the other position buffer from the displacement solve.
+  scratch.fill(0);
   let bend = new Float64Array(n),
-    next = bend.slice(),
-    weight = bend.slice(),
-    nextWeight = bend.slice();
-  const fixed = 0.3;
+    next = scratch.subarray(0, n),
+    weight = new Float64Array(n),
+    nextWeight = scratch.subarray(n, 2 * n);
+  // Pinned samples have zero bend and weight in both buffers. Count
+  // free neighbours once so the 48 passes can sum entire rows directly.
+  const fixed = 0.3,
+    share = scratch.subarray(2 * n, 3 * n);
   for (let v = 0; v < n; v++) {
     if (pin[v] > fixed) continue;
     const i = 3 * v;
     vn.of(v);
     let delta = 0,
       length = 0,
+      count = 0,
       confidence = 1;
     for (let j = start[v]; j < start[v + 1]; j++) {
       const u = nb[j];
-      delta += along(p, 3 * u, p, i, ns, i);
-      length += dist2(p, 3 * u, p, i);
+      const dx = p[3 * u] - p[i],
+        dy = p[3 * u + 1] - p[i + 1],
+        dz = p[3 * u + 2] - p[i + 2];
+      delta += dx * ns[i] + dy * ns[i + 1] + dz * ns[i + 2];
+      length += dx * dx + dy * dy + dz * dz;
       if (pin[u] > fixed) confidence = 0.65;
+      else count++;
     }
+    if (count) share[v] = 0.75 / count;
     if (length < h * h * 0.1) continue;
     const curvature = delta / length;
     weight[v] = confidence / (1 + ((curvature * h) / 0.15) ** 2);
@@ -111,20 +127,17 @@ function smoothBends(
   for (let t = 0; t < 48; t++) {
     if (t % 8 === 0) report(0.45 + (0.28 * t) / 48);
     for (let v = 0; v < n; v++) {
-      if (pin[v] > fixed) continue;
+      const mix = share[v];
+      if (!mix) continue;
       let a = 0,
-        b = 0,
-        count = 0;
+        b = 0;
       for (let j = start[v]; j < start[v + 1]; j++) {
         const u = nb[j];
-        if (pin[u] > fixed) continue;
         a += bend[u];
         b += weight[u];
-        count++;
       }
-      if (!count) continue;
-      next[v] = bend[v] * 0.25 + (0.75 / count) * a;
-      nextWeight[v] = weight[v] * 0.25 + (0.75 / count) * b;
+      next[v] = bend[v] * 0.25 + mix * a;
+      nextWeight[v] = weight[v] * 0.25 + mix * b;
     }
     [bend, next] = [next, bend];
     [weight, nextWeight] = [nextWeight, weight];
@@ -146,7 +159,7 @@ function smoothBends(
         x += p[b];
         y += p[b + 1];
         z += p[b + 2];
-        length += dist2(p, i, p, b);
+        length += (p[i] - p[b]) ** 2 + (p[i + 1] - p[b + 1]) ** 2 + (p[i + 2] - p[b + 2]) ** 2;
       }
       // Damp tangential drift, which otherwise bunches samples up at a crease.
       const normal = along(base, i, p, i, ns, i),
@@ -154,13 +167,13 @@ function smoothBends(
       const correction = bend[v] * Math.min(length, h * h * degree * 1.6) + damp * normal;
       const free = (1 - pin[v]) ** 2,
         gain = (free * 1.05) / degree;
-      const step = (k: number, sum: number) =>
-        free * p[k] +
-        (1 - free) * goal[k] +
-        gain * (sum - degree * p[k] + damp * (base[k] - p[k]) - ns[k] * correction);
-      p[i] = step(i, x);
-      p[i + 1] = step(i + 1, y);
-      p[i + 2] = step(i + 2, z);
+      for (let k = i; k < i + 3; k++) {
+        const sum = k === i ? x : k === i + 1 ? y : z;
+        p[k] =
+          free * p[k] +
+          (1 - free) * goal[k] +
+          gain * (sum - degree * p[k] + damp * (base[k] - p[k]) - ns[k] * correction);
+      }
     }
   }
 }
