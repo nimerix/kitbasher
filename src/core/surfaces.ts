@@ -41,128 +41,177 @@ export function patchFaceOrder(geometry: BufferGeometry, faces: number[], messag
 export const maxPaintTriangles = 10_000_000;
 
 /**
- * The brush only needs the graph induced by its candidate faces. Weld their
- * edges on demand at the same tolerance as the whole scan, including across
- * duplicated STL vertices. Later dabs can reuse the edges already visited.
+ * Weld only the corners under the brush, at the tolerance of the entire scan.
+ * Each face has a stroke stamp and three links. Following a link around its
+ * edge visits all incident faces, including non-manifold fans and STL seams.
+ * Page by original face ID so a small dab needs no whole-mesh allocation.
  */
-interface BrushFace {
-  id: number;
-  edges: BrushFace[][];
-  stroke: number;
-}
-
-interface BrushGraph {
-  begin(): number;
-  add(id: number): BrushFace;
-  get(id: number): BrushFace | undefined;
-}
-
+const pageShift = 9;
+const pageMask = (1 << pageShift) - 1;
 const adjacencyCache = new WeakMap<BufferGeometry, BrushGraph | WeakRef<BrushGraph>>();
 
-function brushGraph(geometry: BufferGeometry): BrushGraph {
-  const count = triangleCount(geometry);
-  const positions = geometry.getAttribute('position');
-  if (!geometry.boundingBox) geometry.computeBoundingBox();
-  const epsilon = Math.max(1e-7, geometry.boundingBox!.getSize(new Vector3()).length() * 1e-8);
-  const vertices = new Map<string, number>();
-  const edges = new Map<number | string, BrushFace[]>();
-  const indexed = new Map<number, BrushFace>();
-  let stroke = 0;
-  const vertex = (corner: number) => {
+class BrushGraph {
+  private readonly pages: Uint32Array[] = [];
+  private readonly vertices = new Map<string | number, number>();
+  private readonly heads = new Map<number | string, number>();
+  private readonly count: number;
+  private readonly epsilon: number;
+  private readonly positions;
+  private stroke = 0;
+  private indexed = 0;
+
+  constructor(private readonly geometry: BufferGeometry) {
+    this.count = triangleCount(geometry);
+    this.positions = geometry.getAttribute('position');
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    this.epsilon = Math.max(1e-7, geometry.boundingBox!.getSize(new Vector3()).length() * 1e-8);
+  }
+
+  begin() {
+    if (this.stroke === 0xffffffff) {
+      this.stroke = 0;
+      for (const page of this.pages) {
+        if (!page) continue;
+        for (let i = 0; i < page.length; i += 4) page[i] = 0;
+      }
+    }
+    return ++this.stroke;
+  }
+
+  private vertex(corner: number) {
+    const { geometry, positions, epsilon, vertices } = this;
     const i = geometry.index ? geometry.index.getX(corner) : corner;
-    const key = `${Math.round(positions.getX(i) / epsilon)},${Math.round(positions.getY(i) / epsilon)},${Math.round(positions.getZ(i) / epsilon)}`;
-    let id = vertices.get(key);
-    if (id === undefined) {
-      id = vertices.size;
-      vertices.set(key, id);
+    const x = Math.round(positions.getX(i) / epsilon),
+      y = Math.round(positions.getY(i) / epsilon),
+      z = Math.round(positions.getZ(i) / epsilon);
+    const hash = Math.imul(x, 0x9e3779b1) ^ Math.imul(y, 0x85ebca6b) ^ Math.imul(z, 0xc2b2ae35);
+    // Most buckets have one vertex. Check all three coordinates even when
+    // their hash agrees and disambiguate collisions with the full triple.
+    const first = vertices.get(hash);
+    if (first === undefined) {
+      vertices.set(hash, i);
+      return i;
     }
-    return id;
-  };
-  const edge = (face: BrushFace, a: number, b: number) => {
-    if (a === b) return;
-    const low = Math.min(a, b),
-      high = Math.max(a, b);
-    const pair = low * (count * 3) + high;
-    const key = Number.isSafeInteger(pair) ? pair : `${low}:${high}`;
-    let incident = edges.get(key);
-    if (!incident) edges.set(key, (incident = []));
-    incident.push(face);
-    face.edges.push(incident);
-  };
-  const add = (id: number) => {
-    const known = indexed.get(id);
-    if (known) return known;
+    if (
+      first === i ||
+      (Math.round(positions.getX(first) / epsilon) === x &&
+        Math.round(positions.getY(first) / epsilon) === y &&
+        Math.round(positions.getZ(first) / epsilon) === z)
+    )
+      return first;
+    const key = `${x},${y},${z}`;
+    const prior = vertices.get(key);
+    if (prior !== undefined) return prior;
+    vertices.set(key, i);
+    return i;
+  }
+
+  private edge(link: number, a: number, b: number) {
+    const page = this.pages[link >>> pageShift];
+    const pair = Math.min(a, b) * this.positions.count + Math.max(a, b);
+    const key = Number.isSafeInteger(pair) ? pair : [Math.min(a, b), Math.max(a, b)].join(':');
+    const head = a !== b ? this.heads.get(key) : undefined;
+    if (head === undefined) {
+      if (a !== b) this.heads.set(key, link);
+      page[link & pageMask] = link;
+    } else {
+      const other = this.pages[head >>> pageShift];
+      page[link & pageMask] = other[head & pageMask];
+      other[head & pageMask] = link;
+    }
+  }
+
+  mark(id: number, stroke: number) {
+    const start = id * 4;
+    const page = (this.pages[start >>> pageShift] ??= new Uint32Array(1 << pageShift));
+    page[start & pageMask] = stroke;
+    if (page[(start & pageMask) + 1]) return;
     const i = id * 3,
-      a = vertex(i),
-      b = vertex(i + 1),
-      c = vertex(i + 2);
-    const face: BrushFace = { id, edges: [], stroke: 0 };
-    indexed.set(id, face);
-    edge(face, a, b);
-    edge(face, b, c);
-    edge(face, c, a);
-    // Large masks can span much of a scan. Allow garbage collection after
-    // the dab even if undo history still holds the underlying geometry.
-    if (indexed.size === 131_072) adjacencyCache.set(geometry, new WeakRef(graph));
-    if (indexed.size === count) {
-      vertices.clear();
-      edges.clear();
+      a = this.vertex(i),
+      b = this.vertex(i + 1),
+      c = this.vertex(i + 2);
+    this.edge(start + 1, a, b);
+    this.edge(start + 2, b, c);
+    this.edge(start + 3, c, a);
+    // A broad mask can span a scan. Undo history should not pin the graph.
+    if (++this.indexed === 131_072) adjacencyCache.set(this.geometry, new WeakRef(this));
+    if (this.indexed === this.count) {
+      this.vertices.clear();
+      this.heads.clear();
     }
-    return face;
-  };
-  const graph: BrushGraph = {
-    begin() {
-      return ++stroke;
-    },
-    add,
-    get: (face: number) => indexed.get(face),
-  };
-  return graph;
+  }
+
+  has(id: number, stroke: number) {
+    const start = id * 4;
+    return this.pages[start >>> pageShift]?.[start & pageMask] === stroke;
+  }
+
+  // Either test a patch boundary or grow the queue into all eligible neighbours.
+  private walk(queue: number[], stroke: number, grow: boolean) {
+    const pages = this.pages;
+    let fans: Set<number> | undefined;
+    for (let i = 0; i < queue.length; i++) {
+      const start = queue[i] * 4;
+      const page = pages[start >>> pageShift];
+      if (!grow && page[start & pageMask] === stroke) return true;
+      for (let e = start + 1; e <= start + 3; e++) {
+        let link = page[e & pageMask];
+        if (link === e) continue;
+        // Consume each non-manifold fan once, including a face that repeats an edge.
+        const fan = pages[link >>> pageShift][link & pageMask] !== e;
+        if (fan) {
+          fans ??= new Set();
+          if (fans.has(e)) continue;
+        }
+        do {
+          if (fan) fans!.add(link);
+          const other = pages[link >>> pageShift],
+            offset = link & pageMask & ~3;
+          if (other[offset] === stroke) {
+            if (!grow) return true;
+            other[offset] = 0;
+            queue.push(link >>> 2);
+          }
+          link = other[link & pageMask];
+        } while (link !== e);
+      }
+    }
+    return false;
+  }
+
+  touches(faces: number[], stroke: number) {
+    return this.walk(faces, stroke, false);
+  }
+
+  // Consume a stamp on enqueue. Faces from an earlier dab cannot bridge
+  // two disconnected groups, even though the links persist between dabs.
+  flood(seed: number, stroke: number) {
+    if (!this.has(seed, stroke)) return [];
+    this.pages[(4 * seed) >>> pageShift][(4 * seed) & pageMask] = 0;
+    const queue = [seed];
+    this.walk(queue, stroke, true);
+    if (queue.length < 512) return queue.sort((a, b) => a - b);
+    const sorted = new Uint32Array(queue).sort();
+    for (let i = 0; i < sorted.length; i++) queue[i] = sorted[i];
+    return queue;
+  }
 }
 
 export function faceAdjacency(geometry: BufferGeometry) {
   const cached = adjacencyCache.get(geometry);
   const live = cached instanceof WeakRef ? cached.deref() : cached;
   if (live) return live;
-  const graph = brushGraph(geometry);
+  const graph = new BrushGraph(geometry);
   adjacencyCache.set(geometry, graph);
   return graph;
-}
-
-// Only faces marked in this stroke can be reached, even if intervening
-// edges were indexed on an earlier one. Consuming a mark visits a face once.
-function flood(seed: BrushFace | undefined, stroke: number) {
-  if (seed?.stroke !== stroke) return [];
-  seed.stroke = 0;
-  const queue = [seed],
-    faces: number[] = [];
-  let fans: Set<BrushFace[]> | undefined;
-  for (let i = 0; i < queue.length; i++) {
-    const face = queue[i];
-    faces.push(face.id);
-    for (const edge of face.edges) {
-      // Avoid walking an entire non-manifold fan from each of its faces.
-      if (edge.length > 2) {
-        fans ??= new Set();
-        if (fans.has(edge)) continue;
-        fans.add(edge);
-      }
-      for (const neighbor of edge)
-        if (neighbor.stroke === stroke) {
-          neighbor.stroke = 0;
-          queue.push(neighbor);
-        }
-    }
-  }
-  return faces.sort((a, b) => a - b);
 }
 
 export function connectedFaces(geometry: BufferGeometry, eligible: Set<number>, seed: number) {
   if (!eligible.has(seed)) return [];
   const graph = faceAdjacency(geometry),
     stroke = graph.begin();
-  for (const face of eligible) graph.add(face).stroke = stroke;
-  return flood(graph.get(seed), stroke);
+  for (const face of eligible) graph.mark(face, stroke);
+  return graph.flood(seed, stroke);
 }
 
 /** Reopened paint may have no adjacency cache yet. Build only the painted submesh in that
@@ -180,14 +229,12 @@ export function contiguousRemainder(geometry: BufferGeometry, faces: number[], s
   if (!faces.length) return [];
   const graph = faceAdjacency(geometry),
     stroke = graph.begin();
-  for (const id of faces) graph.add(id).stroke = stroke;
-  if (seed !== undefined && graph.get(seed)?.stroke === stroke)
-    return flood(graph.get(seed), stroke);
+  for (const id of faces) graph.mark(id, stroke);
+  if (seed !== undefined && graph.has(seed, stroke)) return graph.flood(seed, stroke);
   let largest: number[] = [];
   for (const face of faces) {
-    const current = graph.get(face);
-    if (current?.stroke !== stroke) continue;
-    const component = flood(current, stroke);
+    if (!graph.has(face, stroke)) continue;
+    const component = graph.flood(face, stroke);
     if (component.length > largest.length) largest = component;
   }
   return largest;
@@ -250,7 +297,7 @@ export function facesUnderBrush(
     )
       return false;
     world.closestPointToPoint(center, closest);
-    if (closest.distanceToSquared(center) <= radius * radius) graph.add(face).stroke = stroke;
+    if (closest.distanceToSquared(center) <= radius * radius) graph.mark(face, stroke);
     return false;
   };
   if (part.geometry.boundsTree) {
@@ -263,7 +310,7 @@ export function facesUnderBrush(
     for (let i = 0; i < triangleCount(part.geometry); i++)
       test(readFace(part.geometry, i, triangle), i);
   }
-  const faces = flood(graph.get(seedFace), stroke);
+  const faces = graph.flood(seedFace, stroke);
   if (!faces.length) return faces;
   const previous = options.patch?.faces;
   if (previous?.length) {
@@ -272,14 +319,8 @@ export function facesUnderBrush(
     // Previously painted faces can touch the new component, but must never
     // bridge two disconnected groups of eligible faces.
     const selected = graph.begin();
-    for (const id of previous) graph.add(id).stroke = selected;
-    for (const id of faces) {
-      const current = graph.get(id)!;
-      if (current.stroke === selected) return faces;
-      for (const edge of current.edges)
-        if (edge.some((other) => other.stroke === selected)) return faces;
-    }
-    return [];
+    for (const id of previous) graph.mark(id, selected);
+    return graph.touches(faces, selected) ? faces : [];
   }
   return faces;
 }

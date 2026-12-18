@@ -155,12 +155,27 @@ describe('AC-3/4: connected plane paint', () => {
     const first = new Set([1, 0]);
     expect(connectedFaces(geometry, first, 1)).toEqual([0, 1]);
     expect([...first]).toEqual([1, 0]);
-    expect(read).toHaveBeenCalledTimes(6);
+    // A vertex hash hit can reread the representative to confirm its coordinates.
+    expect(new Set(read.mock.calls.map(([i]) => i))).toEqual(new Set([0, 1, 2, 3, 4, 5]));
+    read.mockClear();
     expect(connectedFaces(geometry, first, 0)).toEqual([0, 1]);
-    expect(read).toHaveBeenCalledTimes(6);
+    expect(read).not.toHaveBeenCalled();
     expect(connectedFaces(geometry, new Set([0, 1, 2, 3, 4, 5]), 0)).toEqual([0, 1, 2, 3, 4, 5]);
     expect(connectedFaces(geometry, new Set([0, 1, 4, 5]), 1)).toEqual([0, 1]);
     expect(contiguousRemainder(geometry, [4, 5, 0, 1])).toEqual([4, 5]);
+  });
+  it('keeps distinct corners in the same hash bucket separate across pages', () => {
+    // The triples (152,269,0) and (325,198,0) collide after quantization at 1e-7.
+    const a = [152e-7, 269e-7, 0],
+      b = [325e-7, 198e-7, 0];
+    const data = new Float32Array(9 * 2050);
+    data.set([0, 0, 0, ...a, 0, 1, 0]);
+    data.set([0, 0, 0, ...b, 0, 0, 1], 9 * 2048);
+    data.set([...b, 0, 0, 0, 0, -1, 0], 9 * 2049);
+    const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(data, 3));
+    const all = new Set([0, 2048, 2049]);
+    expect(connectedFaces(geometry, all, 0)).toEqual([0]);
+    expect(connectedFaces(geometry, all, 2048)).toEqual([2048, 2049]);
   });
   it('grows a restored patch across an edge but not a single vertex', () => {
     const source = part('restored', strip());
