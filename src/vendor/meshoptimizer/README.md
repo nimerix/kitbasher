@@ -18,7 +18,13 @@ allocating up to 120 MiB for the second pass. At resolution 256 the byte grid
 takes 16 MiB, both sets of row masks take 4 MiB and the row map and queue
 take less than 1 MiB. Including the output arena, remeshing workspace is
 bounded to about 176 MiB, excluding input, preparation and the returned mesh.
-All other simplifier operations retain the upstream implementation.
+
+Reduction reuses initial adjacency when every position has a unique index.
+Triangles with three manifold corners can emit one candidate per descending
+edge. When every vertex is manifold and there are no attributes, the kernel
+scores both directions during that traversal. Other edges still use the
+upstream seam, border, lock and attribute rules. Keep candidate order, tie
+handling, the capacity check and the error limits aligned with upstream.
 
 To regenerate the embedded WASM from this repository's root, use a clean
 checkout of the pinned upstream commit and WASI SDK 32.0. Set
@@ -26,6 +32,7 @@ checkout of the pinned upstream commit and WASI SDK 32.0. Set
 
 ```sh
 cp native/meshoptimizer/remesher.cpp "$meshoptimizer_checkout/src/remesher.cpp"
+cp native/meshoptimizer/simplifier.cpp "$meshoptimizer_checkout/src/simplifier.cpp"
 make -C "$meshoptimizer_checkout" WASI_SDK="$wasi_sdk_dir" build/simplifier.wasm
 python3 "$meshoptimizer_checkout/tools/wasmpack.py" patch \
   src/vendor/meshoptimizer/simplifier.js wasm < "$meshoptimizer_checkout/build/simplifier.wasm"

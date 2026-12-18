@@ -3,7 +3,8 @@
 `meshoptimizer/` contains source files from `zeux/meshoptimizer` tag `v1.3`,
 commit `9e1f07b159d3cb777f1c67ed31fc11fd117986f4`, under its included MIT license.
 The dense remesher uses row masks and checks the 2,097,152 occupied voxel
-limit before allocating up to 120 MiB for the surface. Keep the native and
+limit before allocating up to 120 MiB for the surface. The simplifier reuses
+adjacency and skips redundant checks on manifold edges. Keep the native and
 WebAssembly sources aligned using `src/vendor/meshoptimizer/README.md`.
 
 `mesh-kernel.cpp` is Kitbasher's bounded, one-job binary stdin/stdout adapter.

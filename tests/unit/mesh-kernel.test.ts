@@ -1,12 +1,70 @@
 import { describe, expect, it } from 'vitest';
-import { BoxGeometry, PlaneGeometry, SphereGeometry, TorusKnotGeometry } from 'three';
+import {
+  BoxGeometry,
+  IcosahedronGeometry,
+  PlaneGeometry,
+  SphereGeometry,
+  TorusKnotGeometry,
+} from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { MeshoptSimplifier as original } from 'meshoptimizer/simplifier';
 import {
   MeshoptSimplifier as bounded,
   type RemesherFlags,
+  type SimplifierFlags,
 } from '../../src/vendor/meshoptimizer/simplifier';
 
 const bytes = (a: Float32Array | Uint32Array) => Buffer.from(a.buffer, a.byteOffset, a.byteLength);
+
+describe('triangle reduction', () => {
+  it('preserves collapse order and error on welded meshes, open edges and seams', async () => {
+    await Promise.all([original.ready, bounded.ready]);
+    const flags: SimplifierFlags[][] = [
+      [],
+      ['LockBorder'],
+      ['Permissive', 'PreserveFolds'],
+      ['Sparse', 'Regularize'],
+    ];
+    const ball = new IcosahedronGeometry(8, 14);
+    const welded = mergeVertices(ball.deleteAttribute('normal').deleteAttribute('uv'));
+    for (const geometry of [
+      welded,
+      new PlaneGeometry(10, 8, 32, 36),
+      new BoxGeometry(10, 7, 13, 14, 12, 9),
+    ]) {
+      const positions = geometry.attributes.position.array as Float32Array;
+      const indices = new Uint32Array(geometry.index!.array);
+      const target = Math.floor(indices.length / 12) * 3;
+      const colors = Float32Array.from(positions, (_, i) => ((i * 13) % 97) / 96);
+      const locks = Uint8Array.from({ length: positions.length / 3 }, (_, i) =>
+        Number(i % 13 === 0),
+      );
+      for (const options of flags) {
+        for (const colored of [false, true]) {
+          const run = (kernel: typeof original) =>
+            colored
+              ? kernel.simplifyWithAttributes(
+                  indices,
+                  positions,
+                  3,
+                  colors,
+                  3,
+                  [1, 1, 1],
+                  locks,
+                  target,
+                  0.5,
+                  options,
+                )
+              : kernel.simplify(indices, positions, 3, target, 0.5, options);
+          const [result, error] = run(bounded);
+          const [expected, deviation] = run(original);
+          expect(bytes(result).equals(bytes(expected)), geometry.type).toBe(true);
+          expect(error).toBe(deviation);
+        }
+      }
+    }
+  });
+});
 
 describe('bounded remeshing binding', () => {
   it.each([24, 64, 128])('preserves exact output at resolution %s', async (resolution) => {

@@ -20,6 +20,14 @@
 #define TRACESTATS(i) (void)0
 #endif
 
+// Kitbasher: keep the large collapse loops separate so a fresh worker
+// can optimize each WebAssembly function as it starts processing edges.
+#if defined(__wasm__)
+#define MESHOPT_WASM_STAGE __attribute__((noinline))
+#else
+#define MESHOPT_WASM_STAGE
+#endif
+
 // This work is based on:
 // Michael Garland and Paul S. Heckbert. Surface simplification using quadric error metrics. 1997
 // Michael Garland. Quadric-based polygonal surface simplification. 1999
@@ -1350,7 +1358,35 @@ static size_t boundEdgeCollapses(const EdgeAdjacency& adjacency, size_t vertex_c
 	return (index_count - dual_count / 2) + 3;
 }
 
-static size_t pickEdgeCollapses(Collapse* collapses, size_t collapse_capacity, const unsigned int* indices, size_t index_count, const unsigned int* remap, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback)
+// An ordinary manifold edge can collapse either way. Keep the same
+// orientation, face order, and ties as pickEdgeCollapses and rankEdgeCollapses.
+static MESHOPT_WASM_STAGE size_t rankManifoldEdges(Collapse* collapses, size_t capacity, const unsigned int* indices, size_t index_count, const Vector3* positions, const Quadric* quadrics)
+{
+	size_t count = 0;
+	for (size_t i = 0; i < index_count && count + 3 <= capacity; i += 3)
+	{
+		static const int next[3] = {1, 2, 0};
+#if defined(__wasm__)
+#pragma clang loop unroll(full)
+#endif
+		for (int e = 0; e < 3; ++e)
+		{
+			unsigned int a = indices[i + e], b = indices[i + next[e]];
+			if (a <= b)
+				continue;
+
+			float ea = quadricError(quadrics[a], positions[b]);
+			float eb = quadricError(quadrics[b], positions[a]);
+			Collapse& c = collapses[count++];
+			c.v0 = eb < ea ? b : a;
+			c.v1 = eb < ea ? a : b;
+			c.error = eb < ea ? eb : ea;
+		}
+	}
+	return count;
+}
+
+static MESHOPT_WASM_STAGE size_t pickEdgeCollapses(Collapse* collapses, size_t collapse_capacity, const unsigned int* indices, size_t index_count, const unsigned int* remap, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback)
 {
 	size_t collapse_count = 0;
 
@@ -1361,6 +1397,20 @@ static size_t pickEdgeCollapses(Collapse* collapses, size_t collapse_capacity, c
 		// this should never happen as boundEdgeCollapses should give an upper bound for the collapse count, but in an unlikely event it does we can just drop extra collapses
 		if (collapse_count + 3 > collapse_capacity)
 			break;
+
+		// Manifold corners have no other wedges, so remap[i] == i.
+		// Emit each pair once. The capacity guard reserves all three slots.
+		unsigned int a = indices[i], b = indices[i + 1], c = indices[i + 2];
+		if (vertex_kind[a] == Kind_Manifold && vertex_kind[b] == Kind_Manifold && vertex_kind[c] == Kind_Manifold)
+		{
+			collapses[collapse_count] = {a, b, {1}};
+			collapse_count += a > b;
+			collapses[collapse_count] = {b, c, {1}};
+			collapse_count += b > c;
+			collapses[collapse_count] = {c, a, {1}};
+			collapse_count += c > a;
+			continue;
+		}
 
 		for (int e = 0; e < 3; ++e)
 		{
@@ -1414,7 +1464,7 @@ static size_t pickEdgeCollapses(Collapse* collapses, size_t collapse_capacity, c
 	return collapse_count;
 }
 
-static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const Vector3* vertex_positions, const float* vertex_attributes, const Quadric* vertex_quadrics, const Quadric* attribute_quadrics, const QuadricGrad* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, bool clamped)
+static MESHOPT_WASM_STAGE void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const Vector3* vertex_positions, const float* vertex_attributes, const Quadric* vertex_quadrics, const Quadric* attribute_quadrics, const QuadricGrad* attribute_gradients, size_t attribute_count, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, bool clamped)
 {
 	for (size_t i = 0; i < collapse_count; ++i)
 	{
@@ -1478,7 +1528,7 @@ static void rankEdgeCollapses(Collapse* collapses, size_t collapse_count, const 
 	}
 }
 
-static void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapses, size_t collapse_count)
+static MESHOPT_WASM_STAGE void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapses, size_t collapse_count)
 {
 	// we use counting sort to order collapses by error; since the exact sort order is not as critical,
 	// only top 12 bits of exponent+mantissa (8 bits of exponent and 4 bits of mantissa) are used.
@@ -1524,7 +1574,7 @@ static void sortEdgeCollapses(unsigned int* sort_order, const Collapse* collapse
 	}
 }
 
-static size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
+static MESHOPT_WASM_STAGE size_t performEdgeCollapses(unsigned int* collapse_remap, unsigned char* collapse_locked, const Collapse* collapses, size_t collapse_count, const unsigned int* collapse_order, const unsigned int* remap, const unsigned int* wedge, const unsigned char* vertex_kind, const unsigned int* loop, const unsigned int* loopback, const Vector3* vertex_positions, const EdgeAdjacency& adjacency, size_t triangle_collapse_goal, float error_limit, float& result_error)
 {
 	size_t edge_collapses = 0;
 	size_t triangle_collapses = 0;
@@ -1847,9 +1897,9 @@ static size_t remapIndexBuffer(unsigned int* indices, size_t index_count, const 
 		// collapse zero area triangles even if they are not topologically degenerate
 		// this is required to cleanup manifold->seam collapses when a vertex is collapsed onto a seam pair
 		// as well as complex collapses and some other cases where cross wedge collapses are performed
-		unsigned int r0 = remap[v0];
-		unsigned int r1 = remap[v1];
-		unsigned int r2 = remap[v2];
+		unsigned int r0 = remap ? remap[v0] : v0;
+		unsigned int r1 = remap ? remap[v1] : v1;
+		unsigned int r2 = remap ? remap[v2] : v2;
 
 		if (r0 != r1 && r0 != r2 && r1 != r2)
 		{
@@ -2381,6 +2431,15 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	unsigned int* loopback = allocator.allocate<unsigned int>(vertex_count);
 	classifyVertices(vertex_kind, loop, loopback, vertex_count, adjacency, remap, wedge, vertex_lock, sparse_remap, options);
 
+	// Kitbasher prepares a welded mesh. When every position is already
+	// unique, classification built precisely the adjacency for the first pass.
+	bool unique = true, manifold = true;
+	for (size_t i = 0; i < vertex_count; ++i)
+	{
+		unique &= remap[i] == i;
+		manifold &= vertex_kind[i] == Kind_Manifold;
+	}
+
 #if TRACE
 	size_t unique_positions = 0;
 	for (size_t i = 0; i < vertex_count; ++i)
@@ -2440,7 +2499,8 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 
 	fillFaceQuadrics(vertex_quadrics, volume_gradients, result, index_count, vertex_positions, remap);
 	fillVertexQuadrics(vertex_quadrics, vertex_positions, vertex_count, remap, vertex_lock, sparse_remap, options);
-	fillEdgeQuadrics(vertex_quadrics, result, index_count, vertex_positions, remap, vertex_kind, loop, loopback);
+	if (!manifold)
+		fillEdgeQuadrics(vertex_quadrics, result, index_count, vertex_positions, remap, vertex_kind, loop, loopback);
 
 	if (options & meshopt_SimplifyPreserveFolds)
 		fillFoldQuadrics(vertex_quadrics, adjacency, vertex_positions, vertex_count, remap, wedge);
@@ -2492,9 +2552,13 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 	while (result_count > target_index_count)
 	{
 		// note: throughout the simplification process adjacency structure reflects welded topology for result-in-progress
-		updateEdgeAdjacency(adjacency, result, result_count, vertex_count, remap);
+		if (!unique || result_count != index_count)
+			updateEdgeAdjacency(adjacency, result, result_count, vertex_count, unique ? NULL : remap);
 
-		size_t edge_collapse_count = pickEdgeCollapses(edge_collapses, collapse_capacity, result, result_count, remap, vertex_kind, loop, loopback);
+		bool ranked = unique && manifold && attribute_count == 0;
+		size_t edge_collapse_count = ranked
+		    ? rankManifoldEdges(edge_collapses, collapse_capacity, result, result_count, vertex_positions, vertex_quadrics)
+		    : pickEdgeCollapses(edge_collapses, collapse_capacity, result, result_count, remap, vertex_kind, loop, loopback);
 		assert(edge_collapse_count <= collapse_capacity);
 
 		// no edges can be collapsed any more due to topology restrictions
@@ -2505,7 +2569,8 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		printf("pass %d: ", int(pass_count++));
 #endif
 
-		rankEdgeCollapses(edge_collapses, edge_collapse_count, vertex_positions, vertex_attributes, vertex_quadrics, attribute_quadrics, attribute_gradients, attribute_count, remap, wedge, vertex_kind, loop, loopback, (options & meshopt_SimplifyErrorClamped) != 0);
+		if (!ranked)
+			rankEdgeCollapses(edge_collapses, edge_collapse_count, vertex_positions, vertex_attributes, vertex_quadrics, attribute_quadrics, attribute_gradients, attribute_count, remap, wedge, vertex_kind, loop, loopback, (options & meshopt_SimplifyErrorClamped) != 0);
 
 		sortEdgeCollapses(collapse_order, edge_collapses, edge_collapse_count);
 
@@ -2530,10 +2595,13 @@ size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int* indic
 		// note: we update loops following edge collapses, but after this we might still have stale loop data
 		// this can happen when a triangle with a loop edge gets collapsed along a non-loop edge
 		// that works since a loop that points to a vertex that is no longer connected is not affecting collapse logic
-		remapEdgeLoops(loop, vertex_count, collapse_remap);
-		remapEdgeLoops(loopback, vertex_count, collapse_remap);
+		if (!manifold)
+		{
+			remapEdgeLoops(loop, vertex_count, collapse_remap);
+			remapEdgeLoops(loopback, vertex_count, collapse_remap);
+		}
 
-		result_count = remapIndexBuffer(result, result_count, collapse_remap, remap);
+		result_count = remapIndexBuffer(result, result_count, collapse_remap, unique ? NULL : remap);
 
 		if ((options & meshopt_SimplifyPrune) && result_count > target_index_count && component_nexterror <= vertex_error)
 			result_count = pruneComponents(result, result_count, components, component_errors, component_count, vertex_error, component_nexterror);
