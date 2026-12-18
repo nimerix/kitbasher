@@ -156,8 +156,10 @@ Finding the repeats costs time that writing raw values did not: about 0.7 second
 million triangles on an M4 Max. Meshes never change once they are in a scene, so each is
 packed once and the bytes are kept for every later save, including each Drive autosave. A
 mesh opened from a file keeps that file's bytes, so saving an opened scene packs nothing and
-writes back the same bytes. Packing gives way to the page every 50 ms, so the interface keeps
-drawing while a large mesh is packed.
+writes back the same bytes. During packing, the page gets a turn at the first checkpoint
+after 20 ms. A single codec or normal pass can take longer. On open, the position map
+decodes into the last third of the expanded position buffer. Each ID is read before the
+three coordinates it names can overwrite it.
 
 ### Editor colors and lighting
 

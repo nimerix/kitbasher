@@ -388,7 +388,7 @@ export async function unpackMesh(
     codec: 'decodeVertexBuffer' | 'decodeIndexSequence',
   ) => {
     const source = new Uint8Array(await take(blocks));
-    const bytes = new Uint8Array(target.buffer);
+    const bytes = new Uint8Array(target.buffer, target.byteOffset, target.byteLength);
     let done = 0,
       from = 0;
     for (const [count, length] of blocks) {
@@ -435,15 +435,17 @@ export async function unpackMesh(
   let positions = distinct;
   let bounds = distinct;
   if (layout.positions.map) {
+    // Expand each id into three floats in place. The ith write ends at 3i + 2,
+    // before the next unread id at 2 * vertices + i + 1.
+    positions = new Float32Array(vertices * 3);
     const map = await decode(
       layout.positions.map,
-      new Uint32Array(vertices),
+      new Uint32Array(positions.buffer, vertices * 8, vertices),
       4,
       'decodeIndexSequence',
     );
     const limit = distinct.length / 3;
     let next = 0;
-    positions = new Float32Array(vertices * 3);
     for (let i = 0; i < vertices; i++) {
       const from = map[i];
       if (from >= limit) throw invalid();

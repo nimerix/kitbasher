@@ -26,7 +26,9 @@ const fileVersion = 3;
 // Autosave and shared sessions pass meshes as version 2 sections, which take no time to encode.
 const sectionVersion = 2;
 // How long packing may hold the page before it gives way to drawing and input.
-const packingSliceMs = 50;
+const packingSliceMs = 20;
+const yieldToPage = () =>
+  globalThis.scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve));
 const fileMagic = new Uint8Array([0x4b, 0x49, 0x54, 0x42, 0x41, 0x53, 0x48, 0x1a]);
 const prefixLength = 24;
 const sectionAlignment = 4;
@@ -103,7 +105,7 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
   let paused = performance.now();
   const pause = async () => {
     if (performance.now() - paused < packingSliceMs) return;
-    await new Promise((resolve) => setTimeout(resolve));
+    await yieldToPage();
     paused = performance.now();
   };
   const body: BlobPart[] = [];
@@ -226,7 +228,7 @@ function sectionReader(source: Blob, base: number, progress?: (length: number) =
       paused = performance.now();
     } else if (performance.now() - paused >= packingSliceMs) {
       // Decoding many buffered meshes no longer yields on every attribute.
-      await new Promise((resolve) => setTimeout(resolve));
+      await yieldToPage();
       paused = performance.now();
     }
     const result = buffer.slice(start - from, start - from + length);

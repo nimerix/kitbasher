@@ -24,13 +24,23 @@ its binary. Only macOS ARM64 has been validated in this change.
 ## Geometry WebAssembly
 
 The browser, workers and server bundles use the checked-in modules
-`src/core/refine-wasm.ts` and `src/core/warp-wasm.ts`. After changing
-`native/refine.c` or `native/warp.c`, run `node scripts/build-geometry-wasm.mjs`.
+`src/core/*-wasm.ts`. Rebuild them with `node scripts/build-geometry-wasm.mjs`
+after editing any of the following sources.
+
+- `packing.c` finds identical positions and checks flat normals for scene saves.
+- `proximity.c` sweeps distances through a preview grid.
+- `refine.c` computes curvature and gathers weighted neighborhoods.
+- `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
+- `warp.c` binds and solves a deformation grid and evaluates drag previews.
+
 The script needs Clang with a wasm32 target and `wasm-ld`. Set `CLANG` and
 `WASM_LD` to override their paths. Keep the default floating-point order
 and disable fused multiply-add.
 
-Each job has private memory capped at 128 MiB. Warp uses SIMD to process two
-axes together and shares work vectors with JavaScript across drag frames.
-Both tools fall back to JavaScript when the module cannot run. Compare the
-paths with `npx vitest run tests/unit/{refine-kernel,warp-solve}.test.ts`.
+Each job has private memory capped at 128 MiB. Warp and spatial indexing use
+SIMD. Warp shares work vectors with JavaScript across drag frames. All five
+kernels fall back to JavaScript if the module cannot run. The separate
+meshoptimizer codec used by scene files still requires WebAssembly.
+
+Compare the compiled and fallback paths with
+`npx vitest run tests/unit/{scene-format,proximity-kernel,refine-kernel,spatial-kernel,warp-solve}.test.ts`.
