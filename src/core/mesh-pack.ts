@@ -4,6 +4,7 @@ import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
 import {
   encodeValues,
+  indicesInRange,
   packedPositionReader,
   matchesFlatNormals,
   positionTable,
@@ -521,8 +522,8 @@ export async function unpackMesh(
   if (layout.indices) {
     const buffer = await take(layout.indices.blocks);
     indices = layout.indices.type === 'u16' ? new Uint16Array(buffer) : new Uint32Array(buffer);
-    for (let i = 0; i < indices.length; i++)
-      if (indices[i] >= vertices) throw new Error('The mesh has invalid triangle indices.');
+    if (!indicesInRange(indices, vertices))
+      throw new Error('The mesh has invalid triangle indices.');
     geometry.setIndex(new BufferAttribute(indices, 1));
   }
   geometry.setAttribute(

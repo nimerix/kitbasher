@@ -33,8 +33,9 @@ after editing any of the following sources.
   It writes meshoptimizer 1.3 index sequences and level 1 vertex blocks for
   12-byte triples (see [license](../src/vendor/meshoptimizer/LICENSE.md)).
   The encoder reuses the hash buckets after the last lookup. Separate
-  attributes use at most 25 MiB per block. It expands packed faces and
-  rebuilds their normals when reopening a scene.
+  attributes use at most 25 MiB per block. On reopen, it checks unsigned
+  triangle indices in 256 KiB tiles, expands shared positions and computes
+  missing flat normals. Stored normals take precedence.
   Its topology lookup walks corners in face order and shares the position table
   implementation. Exact export, seam welding and Boolean operations use their
   own comparison rules. More than 2.5 million distinct positions or a quantized

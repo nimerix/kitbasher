@@ -14,6 +14,7 @@ import { export3mf, exportStl } from '../../src/core/files';
 import { computedNormals } from '../../src/core/mesh-arrays';
 import {
   encodeValues,
+  indicesInRange,
   packedPositionReader,
   matchesFlatNormals,
   positionTable,
@@ -379,6 +380,26 @@ describe('binary scene files', () => {
 });
 
 describe('packed meshes', () => {
+  it('checks unsigned index ranges at tile boundaries and in the incomplete final vector', () => {
+    for (const ArrayType of [Uint16Array, Uint32Array]) {
+      const full = 2 ** (8 * ArrayType.BYTES_PER_ELEMENT);
+      const ids = new ArrayType(2 ** 18 + 5).subarray(2);
+      ids.fill(full - 2);
+      expect(indicesInRange(ids, full - 1)).toBe(true);
+      for (const at of [0, 65535, 65536, 131071, 131072, ids.length - 1]) {
+        ids[at] = full - 1;
+        expect(indicesInRange(ids, full - 1)).toBe(false);
+        expect(indicesInRange(ids, full)).toBe(true);
+        ids[at] = full - 2;
+      }
+    }
+    expect(indicesInRange([1.5], 3)).toBe(false);
+    expect(indicesInRange(new Uint32Array([0]), NaN)).toBe(false);
+    expect(indicesInRange(new Uint16Array([2]), 2.5)).toBe(false);
+    expect(indicesInRange([-1], 3)).toBe(false);
+    expect(indicesInRange(new Float32Array([NaN]), 3)).toBe(false);
+  });
+
   it('keeps packed bytes identical with the compiled path and the portable fallback', async () => {
     const dense = scan(192);
     const points = values(dense, 'position');

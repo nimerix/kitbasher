@@ -372,3 +372,32 @@ u32 vertices(const Byte *in, u32 n, Byte *out, u32 room) {
         *out++ = 0;
     return out - start;
 }
+
+// A single out-of-range index invalidates the whole input. Maxima compare
+// as unsigned values, including indices with the high bit set.
+u32 fits(const void *p, u32 count, u32 limit, u32 width) {
+    v128_t top = wasm_i32x4_splat(0);
+    u32 i = 0;
+    if (width == 4) {
+        const u32 *ids = p;
+        for (; i + 4 <= count; i += 4)
+            top = wasm_u32x4_max(top, wasm_v128_load(ids + i));
+        if (wasm_v128_any_true(wasm_u32x4_ge(top, wasm_i32x4_splat(limit))))
+            return 0;
+        for (; i < count; i++)
+            if (ids[i] >= limit)
+                return 0;
+    } else {
+        const unsigned short *ids = p;
+        if (limit >= 65536)
+            return 1;
+        for (; i + 8 <= count; i += 8)
+            top = wasm_u16x8_max(top, wasm_v128_load(ids + i));
+        if (wasm_v128_any_true(wasm_u16x8_ge(top, wasm_i16x8_splat(limit))))
+            return 0;
+        for (; i < count; i++)
+            if (ids[i] >= limit)
+                return 0;
+    }
+    return 1;
+}

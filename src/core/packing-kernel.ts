@@ -4,6 +4,36 @@ import binary from './packing-wasm';
 const kernel = kernelFactory(binary);
 type Pause = () => Promise<void>;
 
+/** Validate a tile of unsigned indices at a time. A 16-bit buffer cannot
+ * address past a mesh that already contains all 65,536 possible vertices. */
+export function indicesInRange(indices: ArrayLike<number>, vertices: number) {
+  if (!Number.isSafeInteger(vertices) || vertices < 0) return false;
+  if (indices instanceof Uint16Array || indices instanceof Uint32Array) {
+    if (vertices >= 2 ** (8 * indices.BYTES_PER_ELEMENT)) return true;
+    if (indices.length >= 65536) {
+      const job = kernel(4 * page);
+      if (job) {
+        const tile =
+          indices instanceof Uint16Array
+            ? new Uint16Array(job.buffer, page)
+            : new Uint32Array(job.buffer, page);
+        const fits = job.exports.fits as (...args: number[]) => number;
+        for (let i = 0; i < indices.length; i += tile.length) {
+          const chunk = indices.subarray(i, i + tile.length);
+          tile.set(chunk);
+          if (!fits(page, chunk.length, vertices, indices.BYTES_PER_ELEMENT)) return false;
+        }
+        return true;
+      }
+    }
+    for (let i = 0; i < indices.length; i++) if (indices[i] >= vertices) return false;
+    return true;
+  }
+  for (let i = 0; i < indices.length; i++)
+    if (!Number.isInteger(indices[i]) || indices[i] < 0 || indices[i] >= vertices) return false;
+  return true;
+}
+
 export interface PositionTable {
   distinct: Uint32Array;
   map: Uint32Array;

@@ -11,6 +11,7 @@ import {
 } from 'three';
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { indicesInRange } from './packing-kernel';
 import {
   computedNormals,
   finiteVectors,
@@ -212,10 +213,8 @@ export function deserializeGeometry(
   const vertexCount = positions.length / 3;
   if (data.indices) {
     const indices: ArrayLike<number> = data.indices;
-    let valid = isNumberList(indices) && indices.length % 3 === 0;
-    for (let i = 0; valid && i < indices.length; i++)
-      valid = Number.isInteger(indices[i]) && indices[i] >= 0 && indices[i] < vertexCount;
-    if (!valid) throw new Error('The mesh has invalid triangle indices.');
+    if (!isNumberList(indices) || indices.length % 3 !== 0 || !indicesInRange(indices, vertexCount))
+      throw new Error('The mesh has invalid triangle indices.');
     geometry.setIndex(
       new BufferAttribute(
         indices instanceof Uint16Array || indices instanceof Uint32Array
