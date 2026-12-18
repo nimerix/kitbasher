@@ -560,11 +560,22 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
   );
 }
 
+async function zipExport(files: Record<string, Uint8Array>, level: 1 | 2 | 6) {
+  const bytes = Object.values(files).reduce((total, file) => total + file.length, 0);
+  if (bytes >= 2 ** 21 && bytes <= 2 ** 28 && typeof Worker !== 'undefined') {
+    try {
+      const { parallelZip } = await import('./parallel-zip');
+      return await parallelZip(files, level);
+    } catch {
+      // Original files are never transferred, so blocked workers can retry locally.
+    }
+  }
+  return zipSync(files, { level, mem: bytes >= 2 ** 21 ? 9 : undefined });
+}
+
 export async function exportBlenderPackage(scene: SceneDocument, parts: Part[]) {
   const glb = await exportGlb(scene, parts);
-  const joints = scene.joints.filter(
-    (j) => parts.some((p) => p.id === j.childId) && parts.some((p) => p.id === j.parentId),
-  );
+  const { joints } = sceneSubset(scene, parts);
   const transforms = Object.fromEntries(
     parts.map((part) => [
       part.id,
@@ -658,14 +669,17 @@ print("Saved", bpy.data.filepath)
 `;
   const readme =
     'KITBASHER → BLENDER\n\nImport assembly.glb in Blender for separate meshes at real-world scale.\nTo also reconstruct joint parenting and rotation locks: extract this ZIP,\nopen import_assembly.py in Blender’s Scripting workspace, and run it.\nThe script saves assembly.blend in this folder.\n\nTo pose a connected part, select its named joint empty (for example, Neck pivot)\nand rotate around an unlocked local axis. Only joints with Keep connected on\nare rebuilt as pivots; disabled joints retain metadata and leave meshes free.\nThe mesh follows the pivot with\nits original anchor connected. Connected mesh transforms are locked.\n\nGLB retains names and colors; multipart 3MF retains geometry and placement.\nPlane constraints are exported as solved placement and GLB metadata. They do not become live Blender constraints.\nThe .kitbash scene is the authoritative editable scene with all joint and plane constraint data.\n';
-  return zipSync(
-    {
-      // Compressing 1.7 GB held the main thread for 25 s.
-      'assembly.glb': [new Uint8Array(glb), { level: glb.byteLength > 2 ** 28 ? 0 : 6 }],
-      'import_assembly.py': strToU8(script),
-      'README.txt': strToU8(readme),
-    },
-    { level: 6 },
+  const extras = {
+    'import_assembly.py': strToU8(script),
+    'README.txt': strToU8(readme),
+  };
+  const bytes = new Uint8Array(glb);
+  if (bytes.length < 2 ** 21) return zipSync({ 'assembly.glb': bytes, ...extras });
+  // Keep very large assemblies uncompressed to avoid a second huge working set.
+  if (bytes.length > 2 ** 28) return zipSync({ 'assembly.glb': [bytes, { level: 0 }], ...extras });
+  return zipExport(
+    { 'assembly.glb': bytes, ...extras },
+    parts.every((part) => part.geometry.index) ? 1 : 6,
   );
 }
 

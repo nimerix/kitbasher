@@ -391,7 +391,8 @@ test('exports dense meshes and repeated parts to GLB and Blender', async ({ page
   const scene = await lightingScene(page, 'sample');
   const result = await scene.evaluate(async ({ editor }) => {
     const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
-    const api: typeof import('../../src/core/files') = (window as any).__workflows;
+    const api: typeof import('../../src/core/files') & typeof import('fflate') = (window as any)
+      .__workflows;
     const samples: Record<string, number[]> = {};
     const sizes: Record<string, number> = {};
     const digests: Record<string, string> = {};
@@ -448,9 +449,21 @@ test('exports dense meshes and repeated parts to GLB and Blender', async ({ page
           last.color !== parts.at(-1)!.color
         )
           throw Error('GLB round trip changed the model');
-        if (kind !== 'scan') {
-          const zip = await measure('Blender', () => api.exportBlenderPackage(model, parts));
-          sizes[kind + 'Blender'] = zip.byteLength;
+        const zip = await measure('Blender', () => api.exportBlenderPackage(model, parts));
+        sizes[kind + 'Blender'] = zip.byteLength;
+        if (!run || run === 7) {
+          const extracted = api.unzipSync(zip);
+          const contents = extracted['assembly.glb'];
+          if (
+            !contents ||
+            !extracted['import_assembly.py'] ||
+            !extracted['README.txt'] ||
+            contents.length !== glb.byteLength
+          )
+            throw Error('Missing Blender data');
+          const bytes = new Uint8Array(glb);
+          for (let i = 0; i < contents.length; i++)
+            if (contents[i] !== bytes[i]) throw Error('Blender archive changed GLB contents');
         }
         new Set(restored.map((p) => p.geometry)).forEach((g) => g.dispose());
       }
