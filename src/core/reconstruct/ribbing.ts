@@ -9,6 +9,18 @@ const pi = Math.PI;
 // inner loop rather than computing two transcendental functions per sample.
 const cosine = Float64Array.from({ length: 2048 }, (_, i) => Math.cos((2 * pi * i) / 2048));
 
+function sumWave(x: number[], y: number[], z: number[], a: number, b: number, out: Float64Array) {
+  let u = 0,
+    v = 0;
+  for (let i = 0; i < x.length; i++) {
+    const t = Math.round((x[i] * a + y[i] * b) * (1024 / pi));
+    u += z[i] * cosine[t & 2047];
+    v += z[i] * cosine[(512 - t) & 2047];
+  }
+  out[0] = u;
+  out[1] = v;
+}
+
 /** Look for at least five consecutive half waves on a local tangent patch.
  * Remove the broad bend and limit the influence of any one large scan step.
  * x, y are in sampling intervals and z measures what fairing removed. */
@@ -35,16 +47,13 @@ function wave(x: number[], y: number[], z: number[]) {
     omega = 0,
     co = 0,
     si = 0;
+  const out = new Float64Array(2);
   function vote(theta: number, w: number) {
     const a = Math.cos(theta) * w,
       b = Math.sin(theta) * w;
-    let u = 0,
-      v = 0;
-    for (let i = 0; i < n; i++) {
-      const t = Math.round((x[i] * a + y[i] * b) * (1024 / pi));
-      u += z[i] * cosine[t & 2047];
-      v += z[i] * cosine[(512 - t) & 2047];
-    }
+    sumWave(x, y, z, a, b, out);
+    const u = out[0],
+      v = out[1];
     const m = u * u + v * v;
     if (m > best) {
       angle = theta;
@@ -163,14 +172,24 @@ export function fitRibbing(
     const x = [],
       y = [],
       z = [];
-    for (const v of nearby(j, 8.4 * h)) {
-      const k = 3 * v;
-      if (dist2(p, i, p, k) < h * h * 9) mask[v] = 1;
-      if (!depth[v] || dot(ns.of(v), k, normal, 0) < 0.66) continue;
-      const r = along(p, k, q, k, normals, k) / h;
+    const patch = nearby(j, 8.4 * h);
+    for (let t = 0; t < patch.length; t++) {
+      const v = patch[t],
+        k = 3 * v;
+      const dx = p[k] - p[i],
+        dy = p[k + 1] - p[i + 1],
+        dz = p[k + 2] - p[i + 2];
+      if (dx * dx + dy * dy + dz * dz < h * h * 9) mask[v] = 1;
+      if (!depth[v]) continue;
+      ns.of(v);
+      const nx = normals[k],
+        ny = normals[k + 1],
+        nz = normals[k + 2];
+      if (nx * normal[0] + ny * normal[1] + nz * normal[2] < 0.66) continue;
+      const r = ((p[k] - q[k]) * nx + (p[k + 1] - q[k + 1]) * ny + (p[k + 2] - q[k + 2]) * nz) / h;
       if (Math.abs(r) > 0.74) continue;
-      x.push(along(p, k, p, i, ax, 0) / h);
-      y.push(along(p, k, p, i, ay, 0) / h);
+      x.push((dx * ax[0] + dy * ax[1] + dz * ax[2]) / h);
+      y.push((dx * ay[0] + dy * ay[1] + dz * ay[2]) / h);
       z.push(r);
     }
     const fit = wave(x, y, z);

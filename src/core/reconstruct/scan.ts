@@ -84,6 +84,9 @@ export function neighbourhood({
   let stamp = 0;
   return (v: number, radius: number) => {
     const r2 = radius * radius;
+    const x = p[v * 3],
+      y = p[v * 3 + 1],
+      z = p[v * 3 + 2];
     let count = 1;
     seen[v] = ++stamp;
     queue[0] = v;
@@ -93,7 +96,8 @@ export function neighbourhood({
         const w = neighbours[k];
         if (seen[w] === stamp) continue;
         seen[w] = stamp;
-        if (dist2(p, v * 3, p, w * 3) <= r2) queue[count++] = w;
+        const j = w * 3;
+        if ((x - p[j]) ** 2 + (y - p[j + 1]) ** 2 + (z - p[j + 2]) ** 2 <= r2) queue[count++] = w;
       }
     }
     return queue.subarray(0, count);
