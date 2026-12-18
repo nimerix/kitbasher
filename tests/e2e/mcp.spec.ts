@@ -673,10 +673,12 @@ test('retries only unconfirmed meshes after a partial batch upload', async ({ pa
   await call('new_scene', { name: 'Shared batch' });
   const { url } = await call('open_live_view', { open_browser: false });
   const attempts = new Map<string, number>();
+  const encodings = new Set<string | undefined>();
   let failed: string | undefined;
   await page.route(/\/live\/geometry\//, async (route) => {
     const request = route.request();
     if (request.method() !== 'POST') return route.continue();
+    encodings.add(request.headers()['content-encoding']);
     const key = request.url();
     attempts.set(key, (attempts.get(key) ?? 0) + 1);
     if (!failed && attempts.size === 2) {
@@ -702,6 +704,7 @@ test('retries only unconfirmed meshes after a partial batch upload', async ({ pa
   await page.getByRole('dialog').getByRole('button', { name: 'Import parts', exact: true }).click();
   await expect.poll(async () => (await call('get_scene')).part_count).toBe(5);
   expect(attempts.size).toBe(5);
+  expect([...encodings]).toEqual(['gzip']);
   expect(failed).toBeDefined();
   for (const [key, count] of attempts) expect(count).toBe(key === failed ? 2 : 1);
   await expect(page.locator('.part-row')).toHaveCount(5);

@@ -17,6 +17,9 @@ import type {
 // tabs that share it. Changes combine field by field, so edits to different parts, or to different
 // properties of one part, never overwrite each other.
 
+// Limit both packed and expanded bytes for uploads that use a second buffer.
+export const gzipMeshLimit = 2 ** 20;
+
 // Leave connections for the event stream and edits. A scan larger than the
 // in-flight budget travels alone, in the same order as the smaller meshes.
 export function* meshBatches<T>(items: Iterable<T>, sizeOf: (item: T) => number) {

@@ -9,7 +9,8 @@ import { extname, resolve, sep } from 'node:path';
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
-import { createGzip } from 'node:zlib';
+import { promisify } from 'node:util';
+import { createGzip, gunzip } from 'node:zlib';
 import type { BufferGeometry } from 'three';
 import {
   appendGeometry,
@@ -17,7 +18,7 @@ import {
   readGeometry,
   validateLayout,
 } from '../src/core/scene-file';
-import { sharedScene } from '../src/core/sync';
+import { gzipMeshLimit, sharedScene } from '../src/core/sync';
 import type { GeometryLayout } from '../src/core/types';
 import { EditConflict, agent, sharedDocument } from './document';
 import type { SharedDocument } from './document';
@@ -48,6 +49,7 @@ const defaultAppDirectory = () => fileURLToPath(new URL('../dist/', import.meta.
 const meshKey = /^[\w-]{1,64}$/;
 // A JSON string past this length cannot be parsed. Meshes travel separately, so a scene never nears it.
 const maxEditBytes = 256 * 2 ** 20;
+const decompress = promisify(gunzip);
 
 function acceptsGzip(request: IncomingMessage) {
   return request.headers['accept-encoding']?.split(',').some((entry) => {
@@ -330,6 +332,7 @@ export class LiveView {
     return `event: scene\ndata: ${JSON.stringify({
       version,
       epoch,
+      gzipUploads: true,
       replacementId,
       scene: sharedScene(scene),
       geometries,
@@ -489,15 +492,18 @@ export class LiveView {
     } catch {
       throw new RequestError(400, 'The mesh was sent without its layout.');
     }
-    const chunks = await readBody(request);
+    const gzip = request.headers['content-encoding'] === 'gzip';
+    const chunks = await readBody(request, gzip ? gzipMeshLimit : Infinity);
     if (this.document.mesh(key)) {
       response.writeHead(204).end();
       return;
     }
-    // Chunks stay separate, so a mesh of several gigabytes needs no single buffer that large.
-    const data = new Blob(chunks as BlobPart[]);
     let geometry: BufferGeometry;
     try {
+      // Only small meshes can arrive compressed. Large raw meshes keep their chunks separate.
+      const data = gzip
+        ? new Blob([await decompress(Buffer.concat(chunks), { maxOutputLength: gzipMeshLimit })])
+        : new Blob(chunks as BlobPart[]);
       validateLayout(layout, 0, data.size);
       geometry = await readGeometry(data, layout);
     } catch (error) {

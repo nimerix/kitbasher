@@ -32,14 +32,14 @@ async function startLive(directory) {
     };
     await call('new_scene', { sample: true });
     const { url } = await call('open_live_view', { open_browser: false });
-    return { directory, server, url };
+    return { directory, server, url, call };
   } catch (error) {
     await server.close();
     throw error;
   }
 }
 
-async function measure(context, url, shaped) {
+async function measure(context, url, shaped, counts) {
   const page = await context.newPage();
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -106,8 +106,7 @@ async function measure(context, url, shaped) {
         }),
       };
     });
-    // Do not mutate the shared scene between samples.
-    for (const count of live ? [] : [1, 20]) {
+    for (const count of counts) {
       await page.getByRole('button', { name: 'Import parts', exact: true }).click();
       await page.getByLabel('Choose model files').setInputFiles(
         Array.from({ length: count }, (_, i) => ({
@@ -123,7 +122,7 @@ async function measure(context, url, shaped) {
       const ms = await submit.evaluate((button, count) => {
         const rows = () => document.querySelectorAll('.part-row').length;
         const expected = rows() + count;
-        const start = performance.now();
+        const start = performance.mark('import-start').startTime;
         return new Promise((resolve, reject) => {
           const timeout = setTimeout(() => reject(new Error('Import did not finish')), 15000);
           const observer = new MutationObserver(() => {
@@ -137,6 +136,21 @@ async function measure(context, url, shaped) {
         });
       }, count);
       results[count === 1 ? 'singleMs' : 'batchMs'] = ms;
+      if (live) {
+        await page.waitForFunction(() =>
+          performance.getEntriesByType('resource').some((e) => e.name.endsWith('/live/edit')),
+        );
+        results.uploadMs = await page.evaluate((count) => {
+          const start = performance.getEntriesByName('import-start')[0].startTime;
+          const resources = performance
+            .getEntriesByType('resource')
+            .filter((e) => e.startTime >= start);
+          const uploads = resources.filter((e) => e.name.includes('/live/geometry/'));
+          const edit = resources.find((e) => e.name.endsWith('/live/edit'));
+          if (uploads.length !== count || !edit) throw Error('Incomplete mesh upload');
+          return edit.responseEnd - uploads[0].startTime;
+        }, count);
+      }
     }
     if (errors.length) throw new Error(errors.join('\n'));
     return results;
@@ -166,12 +180,17 @@ try {
       for (const build of i % 2 ? [...builds].reverse() : builds) {
         const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
         try {
-          const row = await measure(context, build.url, shaped);
+          const row = await measure(context, build.url, shaped, live ? [] : [1, 20]);
           if (live) {
-            const repeat = await measure(context, build.url, shaped);
+            const repeat = await measure(context, build.url, shaped, [20]);
             row.repeatFrameMs = repeat.frameMs;
             row.repeatPickMs = repeat.pickMs;
             row.repeatJsTransferBytes = repeat.jsTransferBytes;
+            row.uploadMs = repeat.uploadMs;
+            const scene = await build.call('get_scene', {});
+            if (scene.part_count !== 35) throw Error('The host did not receive all 20 imports');
+            // Reset only the disposable MCP server started by this script.
+            await build.call('new_scene', { sample: true, discard_unsaved: true });
           }
           build.rows.push(row);
           console.error(build.directory, network, i + 1, JSON.stringify(row));

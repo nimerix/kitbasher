@@ -14,7 +14,7 @@ import {
 } from './store';
 import { useXR } from './xr-session';
 import { matchesSculptTarget, sculptHistoryBytes, type SculptTarget } from './sculpt-session';
-import { keepUnchanged, mergeScenes, meshBatches, sharedScene } from './sync';
+import { gzipMeshLimit, keepUnchanged, mergeScenes, meshBatches, sharedScene } from './sync';
 import type { GeometryLayout, SceneDocument } from './types';
 
 interface OrdinaryEdit {
@@ -64,6 +64,7 @@ function applyQueuedEdit(scene: SceneDocument, edit: QueuedEdit): SceneDocument 
 interface Message {
   version: number;
   epoch: number;
+  gzipUploads?: boolean;
   replacementId?: string;
   scene: unknown;
   geometries: Record<string, GeometryLayout>;
@@ -118,6 +119,7 @@ export function joinLiveSession() {
   const meshes = new Map<string, BufferGeometry>();
   /** Mesh keys the server already holds. */
   const known = new Set<string>();
+  let gzipUploads = false;
   const edits: QueuedEdit[] = [];
   const requests: HistoryRequest[] = [];
   /** The last scene the server sent. Unsent changes here are relative to it. */
@@ -268,6 +270,7 @@ export function joinLiveSession() {
       return geometry;
     });
     for (const key of Object.keys(message.geometries)) known.add(key);
+    gzipUploads = message.gzipUploads === true;
     const state = useEditor.getState();
     const local = committedScene(state);
     const first = !confirmed;
@@ -408,10 +411,27 @@ export function joinLiveSession() {
   const upload = async (key: string, geometry: BufferGeometry) => {
     const body: BlobPart[] = [];
     const { layout } = appendGeometry(geometry, body, 0);
+    const headers: Record<string, string> = { 'X-Kitbasher-Layout': JSON.stringify(layout) };
+    let data = new Blob(body);
+    // Keep large scans on the streaming path without a second copy. A tab
+    // connected to an older host can keep sending the original binary layout.
+    if (
+      gzipUploads &&
+      data.size >= 4096 &&
+      data.size <= gzipMeshLimit &&
+      typeof CompressionStream !== 'undefined'
+    ) {
+      const stream = data.stream().pipeThrough(new CompressionStream('gzip'));
+      const compressed = await new Response(stream).blob();
+      if (compressed.size < data.size) {
+        data = compressed;
+        headers['Content-Encoding'] = 'gzip';
+      }
+    }
     const response = await fetch(`live/geometry/${encodeURIComponent(key)}`, {
       method: 'POST',
-      headers: { 'X-Kitbasher-Layout': JSON.stringify(layout) },
-      body: new Blob(body),
+      headers,
+      body: data,
     });
     if (!response.ok) {
       const reason = (await errorOf(response)) ?? `${host} could not take a mesh.`;

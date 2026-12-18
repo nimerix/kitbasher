@@ -2,6 +2,7 @@ import { get } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BoxGeometry } from 'three';
@@ -11,6 +12,7 @@ import { LiveView } from '../../../mcp/live';
 import { Session } from '../../../mcp/session';
 import { createServer } from '../../../mcp/tools';
 import { appendGeometry, readGeometry } from '../../../src/core/scene-file';
+import { gzipMeshLimit } from '../../../src/core/sync';
 import { releaseComputeWorkers } from '../../../mcp/compute';
 
 interface SharedPart {
@@ -301,6 +303,25 @@ describe('meshes from a tab', () => {
     expect(imported.triangles).toBe(12);
     expect(imported.size).toEqual([4, 4, 4]);
     expect((await fetch(`${base}live/geometry/tab-mesh-1`)).status).toBe(200);
+  });
+
+  it('accepts equivalent compressed meshes and bounds the expanded data', async () => {
+    const { body, layout } = mesh();
+    const put = (key: string, bytes: BlobPart) =>
+      fetch(base + 'live/geometry/' + key, {
+        method: 'POST',
+        headers: { 'X-Kitbasher-Layout': JSON.stringify(layout), 'Content-Encoding': 'gzip' },
+        body: new Blob([bytes]),
+      });
+    const source = Buffer.from(await body.arrayBuffer());
+    expect((await put('packed', gzipSync(source))).status).toBe(204);
+    const received = await fetch(base + 'live/geometry/packed');
+    expect(Buffer.from(await received.arrayBuffer()).equals(source)).toBe(true);
+    expect((await put('malformed', source)).status).toBe(400);
+    // A valid small mesh prefix and excess bytes must not bypass the expansion limit.
+    const excess = Buffer.concat([source, Buffer.alloc(gzipMeshLimit)]);
+    expect((await put('too-large', gzipSync(excess))).status).toBe(400);
+    expect((await fetch(base + 'live/geometry/too-large')).status).toBe(404);
   });
 
   it('refuses a part whose mesh never arrived, and meshes that are not meshes', async () => {
