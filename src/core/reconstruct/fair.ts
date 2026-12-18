@@ -1,5 +1,5 @@
 import { VertexNormals } from '../refine-curvature';
-import { relaxKernel } from '../refine-kernel';
+import { bendKernel, fairKernel, relaxKernel } from '../refine-kernel';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
 import {
@@ -27,9 +27,10 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
   const fixed: number[] = [];
   for (let v = 0; v < n; v++) if (pin[v] > 0.2) fixed.push(v);
   const near = rings(scan, fixed, 6);
-  let a = p.slice(),
-    b = new Float64Array(a.length);
-  const delta = new Float64Array(n * 3);
+  const prepared = fairKernel(scan.topology, p, goal, pin, near);
+  let a = prepared?.from ?? p.slice(),
+    b = prepared?.to ?? new Float64Array(a.length);
+  const delta = prepared?.delta ?? new Float64Array(n * 3);
   const extend = 24,
     settle = 10,
     polish = 10;
@@ -37,6 +38,11 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
     if (it % 4 === 0) report((0.45 * (it + extend)) / (extend + settle + polish));
     const spread = it < 0,
       rolling = it >= settle;
+    if (prepared) {
+      prepared.move(a, b, spread, rolling);
+      [a, b] = [b, a];
+      continue;
+    }
     // During extension every incident vertex reads the same displacement.
     // Reuse the output buffer until the Laplacian is complete.
     const field = spread ? b : a;
@@ -83,8 +89,8 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
     }
     [a, b] = [b, a];
   }
-  const result = withPositions(scan, a);
-  smoothBends(result, profiles, report, b);
+  const result = withPositions(scan, prepared ? a.slice() : a);
+  smoothBends(result, profiles, report, b, prepared);
   return result;
 }
 
@@ -96,6 +102,7 @@ function smoothBends(
   { pin, goal }: Profiles,
   report: (fraction: number) => void,
   scratch: Float64Array<ArrayBuffer>,
+  prepared: ReturnType<typeof fairKernel>,
 ) {
   const { position: p, weldedCount: n } = mesh,
     { neighbourStart: start, neighbours: nb } = topology;
@@ -135,23 +142,26 @@ function smoothBends(
     weight[v] = confidence / (1 + ((curvature * h) / 0.15) ** 2);
     bend[v] = curvature * weight[v];
   }
-  for (let t = 0; t < 48; t++) {
-    if (t % 8 === 0) report(0.45 + (0.28 * t) / 48);
-    for (let v = 0; v < n; v++) {
-      const mix = share[v];
-      if (!mix) continue;
-      let a = 0,
-        b = 0;
-      for (let j = start[v]; j < start[v + 1]; j++) {
-        const u = nb[j];
-        a += bend[u];
-        b += weight[u];
+  const progress = (t: number) => report(0.45 + (0.28 * t) / 48);
+  if (!bendKernel(topology, bend, weight, share, 48, progress, prepared)) {
+    for (let t = 0; t < 48; t++) {
+      if (t % 8 === 0) progress(t);
+      for (let v = 0; v < n; v++) {
+        const mix = share[v];
+        if (!mix) continue;
+        let a = 0,
+          b = 0;
+        for (let j = start[v]; j < start[v + 1]; j++) {
+          const u = nb[j];
+          a += bend[u];
+          b += weight[u];
+        }
+        next[v] = bend[v] * 0.25 + mix * a;
+        nextWeight[v] = weight[v] * 0.25 + mix * b;
       }
-      next[v] = bend[v] * 0.25 + mix * a;
-      nextWeight[v] = weight[v] * 0.25 + mix * b;
+      [bend, next] = [next, bend];
+      [weight, nextWeight] = [nextWeight, weight];
     }
-    [bend, next] = [next, bend];
-    [weight, nextWeight] = [nextWeight, weight];
   }
   for (let v = 0; v < n; v++) bend[v] = weight[v] > 0 ? (0.97 * bend[v]) / weight[v] : 0;
   const base = p.slice();

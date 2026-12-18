@@ -477,3 +477,90 @@ void equations(u32 count, u32 size, double h, const double *restrict points, con
         g[4] = -ge;
     }
 }
+
+// Diffuse bend and its confidence on the same graph as the scalar fields.
+// A zero share leaves this destination untouched, including isolated vertices.
+void bendBlur(u32 count, const u32 *restrict start, const u32 *restrict neighbours,
+              const v2 *restrict from, v2 *restrict to, const double *restrict share) {
+    u32 extra = 8 * count;
+    for (u32 v = 0; v < count; v++) {
+        const u32 degree = start[v + 1] - start[v];
+        const double mix = share[v];
+        if (!mix) {
+            if (degree > 8) extra += degree - 8;
+            continue;
+        }
+        v2 sum = {0, 0};
+        for (u32 k = 0; k < 8; k++)
+            sum += from[neighbours[8 * v + k]];
+        for (u32 k = 8; k < degree; k++)
+            sum += from[neighbours[extra++]];
+        to[v] = from[v] * 0.25 + mix * sum;
+    }
+}
+
+// Two parallel lanes for X and Y, with the same 24-byte stride as the
+// caller's double-precision XYZ arrays. Preserve the sum order in each lane.
+typedef struct __attribute__((packed, aligned(8))) {
+    v2 xy;
+    double z;
+} Triplet;
+_Static_assert(sizeof(Triplet) == 24, "XYZ stride");
+
+static inline Triplet neighbours3(const Triplet *field, const u32 *row, const u32 *extra, u32 degree) {
+    Triplet sum = {{0, 0}, 0};
+    for (u32 k = 0; k < 8; k++) {
+        const Triplet p = field[row[k]];
+        sum.xy += p.xy;
+        sum.z += p.z;
+    }
+    for (u32 k = 8; k < degree; k++) {
+        const Triplet p = field[extra[k - 8]];
+        sum.xy += p.xy;
+        sum.z += p.z;
+    }
+    return sum;
+}
+
+static inline Triplet adjust(Triplet a, Triplet d, Triplet sum, Triplet goal, double w, double gain,
+                             double beta) {
+    return (Triplet){(1 - w) * (a.xy + d.xy * gain - beta * sum.xy) + w * goal.xy,
+                     (1 - w) * (a.z + d.z * gain - beta * sum.z) + w * goal.z};
+}
+
+// Extend displacements, then settle positions. The final smoothing phase
+// also needs each neighbour's Laplacian, so it writes the field first.
+void fair(u32 count, const u32 *restrict start, const u32 *restrict neighbours,
+          const Triplet *restrict original, const Triplet *restrict goal, const float *restrict pin,
+          const unsigned char *restrict near, const Triplet *restrict a, Triplet *restrict b,
+          Triplet *restrict delta, u32 spread, u32 rolling) {
+    if (spread)
+        for (u32 v = 0; v < count; v++)
+            delta[v] = (Triplet){a[v].xy - original[v].xy, a[v].z - original[v].z};
+    const Triplet *field = spread ? delta : a;
+    const u32 *tail = neighbours + 8 * count;
+    const Triplet zero = {{0, 0}, 0};
+    for (u32 v = 0; v < count; v++) {
+        const u32 degree = start[v + 1] - start[v];
+        Triplet lap = zero;
+        if (degree && !(pin[v] > 0.45)) {
+            const Triplet sum = neighbours3(field, neighbours + 8 * v, tail, degree);
+            lap = (Triplet){sum.xy / (double)degree - a[v].xy + (spread ? original[v].xy : (v2){0, 0}),
+                            sum.z / degree - a[v].z + (spread ? original[v].z : 0)};
+        }
+        if (degree > 8) tail += degree - 8;
+        if (rolling) delta[v] = lap;
+        else {
+            const double gain = spread ? 0.65 : 0.45 * max(0.12, min(1, 1.5 - near[v] * 0.24));
+            b[v] = adjust(a[v], lap, zero, goal[v], pin[v], gain, 0);
+        }
+    }
+    if (!rolling) return;
+    tail = neighbours + 8 * count;
+    for (u32 v = 0; v < count; v++) {
+        const u32 degree = start[v + 1] - start[v];
+        const Triplet sum = neighbours3(delta, neighbours + 8 * v, tail, degree);
+        if (degree > 8) tail += degree - 8;
+        b[v] = adjust(a[v], delta[v], sum, goal[v], pin[v], 0.31, 0.31 / (degree ? degree : 1));
+    }
+}

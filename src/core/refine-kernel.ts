@@ -309,13 +309,9 @@ export function connectedKernel(mesh: RefineMesh, topology: RefineTopology, limi
   };
 }
 
-/** Prepare one graph for many diffusion passes on different fields. */
-export function diffuseKernel(
-  topology: RefineTopology,
-  keep: number,
-  spread: number,
-  check?: () => void,
-) {
+/** Eight neighbours per vertex plus a tail for larger fans. Align the
+ * following workspace for both scalar and paired signals. */
+function diffusionGraph(topology: RefineTopology, bytes: number) {
   const { neighbourStart, neighbours } = topology;
   const count = neighbourStart.length - 1;
   if (count < 4096) return null;
@@ -324,9 +320,9 @@ export function diffuseKernel(
   let size = 8 * count;
   for (let v = 0; v < count; v++)
     size += Math.max(0, neighbourStart[v + 1] - neighbourStart[v] - 8);
-  const kernel = createKernel(neighbourStart.byteLength + size * 4 + (count + 1) * 8);
+  const kernel = createKernel(neighbourStart.byteLength + size * 4 + bytes + 15);
   if (!kernel) return null;
-  const { buffer, exports } = kernel;
+  const { buffer } = kernel;
   const [start, nb] = copyArrays(buffer, page, [neighbourStart]);
   const ids = new Uint32Array(buffer, nb, size);
   let extra = 8 * count;
@@ -336,8 +332,22 @@ export function diffuseKernel(
     for (let k = 0; k < 8; k++) ids[8 * v + k] = j < end ? neighbours[j++] : count;
     while (j < end) ids[extra++] = neighbours[j++];
   }
+  return { kernel, start, nb, offset: (nb + size * 4 + 15) & ~15 };
+}
+
+/** Prepare one graph for many diffusion passes on different fields. */
+export function diffuseKernel(
+  topology: RefineTopology,
+  keep: number,
+  spread: number,
+  check?: () => void,
+) {
+  const count = topology.neighbourStart.length - 1;
+  const graph = diffusionGraph(topology, (count + 1) * 8);
+  if (!graph) return null;
+  const { kernel, start, nb, offset: a } = graph;
+  const { buffer, exports } = kernel;
   // Both arrays have a zero sentinel element outside the visible view.
-  const a = nb + size * 4;
   const src = new Float32Array(buffer, a, count),
     dst = new Float32Array(buffer, a + 4 * (count + 1), count);
   const diffuse = exports.diffuse as (...args: number[]) => void;
@@ -427,4 +437,97 @@ export function fitEquations(points: Float64Array, size: number) {
       );
     },
   };
+}
+
+/** Work on three XYZ fields, each with a zero sentinel past the last vertex.
+ * Only the final positions need copying. The second stage can reuse
+ * the storage occupied by the original coordinates and constraints. */
+export function fairKernel(
+  topology: RefineTopology,
+  position: Float64Array,
+  goal: Float64Array,
+  pin: Float32Array,
+  near: Uint8Array,
+) {
+  const n = topology.neighbourStart.length - 1;
+  if (position.length !== 3 * n || goal.length !== 3 * n || pin.length !== n || near.length !== n)
+    return null;
+  const stride = Math.ceil((24 * (n + 1)) / 16) * 16;
+  const inputs = [position, goal, pin, near];
+  const graph = diffusionGraph(
+    topology,
+    inputs.reduce((total, v) => total + v.byteLength, 3 * stride),
+  );
+  if (!graph) return null;
+  const { kernel, start, nb, offset: a } = graph;
+  const { buffer, exports } = kernel;
+  const [p, target, w, depth] = copyArrays(buffer, a + 3 * stride, inputs);
+  const from = new Float64Array(buffer, a, n * 3);
+  from.set(position);
+  const delta = new Float64Array(buffer, a + 2 * stride, n * 3);
+  const pass = exports.fair as (...args: number[]) => void;
+  return {
+    from,
+    to: new Float64Array(buffer, a + stride, n * 3),
+    delta,
+    move(src: Float64Array, dst: Float64Array, spread: boolean, rolling: boolean) {
+      pass(
+        n,
+        start,
+        nb,
+        p,
+        target,
+        w,
+        depth,
+        src.byteOffset,
+        dst.byteOffset,
+        delta.byteOffset,
+        Number(spread),
+        Number(rolling),
+      );
+    },
+    // A pair of double fields and their weights need 40*n+32 bytes.
+    // The inputs above occupy 53*n bytes for n >= 4096.
+    bendGraph: { kernel, start, nb, offset: p },
+  };
+}
+
+/** Pair the signed bend with its confidence through all 48 passes. */
+export function bendKernel(
+  topology: RefineTopology,
+  bend: Float64Array,
+  weight: Float64Array,
+  share: Float64Array,
+  steps: number,
+  report: (step: number) => void,
+  reuse?: ReturnType<typeof fairKernel>,
+) {
+  const count = bend.length;
+  const graph = reuse?.bendGraph ?? diffusionGraph(topology, 32 * (count + 1) + 8 * count);
+  if (!graph) return false;
+  const { kernel, start, nb, offset: a } = graph;
+  let from = new Float64Array(kernel.buffer, a, (count + 1) * 2);
+  let to = new Float64Array(kernel.buffer, a + 16 * (count + 1), (count + 1) * 2);
+  const mix = new Float64Array(kernel.buffer, a + 32 * (count + 1), count);
+  // Clear the sentinel and the initially untouched destination rows.
+  if (reuse) {
+    from.fill(0, 2 * count);
+    to.fill(0);
+  }
+  mix.set(share);
+  for (let v = 0; v < count; v++) {
+    from[2 * v] = bend[v];
+    from[2 * v + 1] = weight[v];
+  }
+  const pass = kernel.exports.bendBlur as (...args: number[]) => void;
+  for (let step = 0; step < steps; step++) {
+    if (!(step & 7)) report(step);
+    pass(count, start, nb, from.byteOffset, to.byteOffset, mix.byteOffset);
+    [from, to] = [to, from];
+  }
+  for (let v = 0; v < count; v++) {
+    bend[v] = from[2 * v];
+    weight[v] = from[2 * v + 1];
+  }
+  return true;
 }

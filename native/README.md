@@ -45,6 +45,9 @@ after editing any of the following sources.
   normals and sharpens bends. Dense reconstruction passes accumulate each
   face in triangle order and use the host's `Math.hypot` to normalize the
   results. Sparse edits and partial topologies retain the local calculation.
+  Reconstruction shares one padded adjacency graph between displacement
+  and bend smoothing. Compute X and Y together, then pair the signed bend
+  and confidence when smoothing across the same edges.
   Sphere and cylinder fits evaluate pairs of finite differences, keeping
   the sample order in every matrix entry. Fits can reuse a 128 KiB workspace
   after its previous owner releases it, until the next microtask.

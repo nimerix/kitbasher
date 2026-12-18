@@ -1,6 +1,6 @@
 import { Matrix4, SphereGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
-import { settleNormals } from '../../src/core/reconstruct/fair';
+import { fair, settleNormals } from '../../src/core/reconstruct/fair';
 import { fieldBlur, neighbourhood, scanOf, withPositions } from '../../src/core/reconstruct/scan';
 import { buildRefineMesh, buildTopology } from '../../src/core/refine-mesh';
 import { cleanSurface, cleanDefaults } from '../../src/core/refine-clean';
@@ -335,5 +335,51 @@ describe('Refine shape fitting', () => {
     c.release();
     await Promise.resolve();
     expect(kernels.fitEquations(points, 5)!.current.buffer).not.toBe(c.current.buffer);
+  });
+});
+
+describe('Reconstruction smoothing', () => {
+  it('keeps coordinates and progress identical across pins, large fans and isolated vertices', () => {
+    const { mesh, step } = modelOf(new SphereGeometry(3, 96, 64));
+    const n = mesh.weldedCount;
+    const paint = new Uint8Array(mesh.triangleCount).fill(1);
+    for (let i = 0; i < mesh.corners.length; i++)
+      if (mesh.weldOf[mesh.corners[i]] === 108) paint[Math.floor(i / 3)] = 0;
+    const topology = buildTopology(mesh, paint);
+    expect(topology.neighbourStart[108]).toBe(topology.neighbourStart[109]);
+    const scan = scanOf(mesh, topology, step, () => {});
+    const pin = Float32Array.from({ length: n }, (_, v) => [0, 0.18, 0.31, 0.45, 0.8, 1, 0][v % 7]);
+    const goal = mesh.position.map((x, i) => x + Math.sin(i) * 0.02);
+    const profiles = { pin, goal, angle: new Float32Array(n), arcs: [] };
+    const prepare = vi.spyOn(kernels, 'fairKernel');
+    const blur = vi.spyOn(kernels, 'bendKernel');
+    const run = () => {
+      const steps: number[] = [];
+      const out = fair(scan, profiles, (f) => steps.push(f));
+      expect(out.mesh.position.buffer.byteLength).toBe(mesh.position.byteLength);
+      return { steps, positions: Buffer.from(out.mesh.position.buffer) };
+    };
+    try {
+      const actual = run();
+      expect(prepare).toHaveReturnedWith(expect.objectContaining({ move: expect.any(Function) }));
+      expect(blur).toHaveReturnedWith(true);
+      expect(blur.mock.calls[0].at(-1)).toBe(prepare.mock.results[0].value);
+      expect(actual.positions.equals(Buffer.from(mesh.position.buffer))).toBe(false);
+      expect(() =>
+        fair(scan, profiles, (f) => {
+          if (f >= 0.45) throw new Error('cancelled');
+        }),
+      ).toThrow('cancelled');
+      vi.stubGlobal('WebAssembly', undefined);
+      const expected = run();
+      expect(actual.positions.equals(expected.positions)).toBe(true);
+      expect(actual.steps).toEqual(expected.steps);
+      expect(prepare).toHaveLastReturnedWith(null);
+      expect(blur).toHaveLastReturnedWith(false);
+    } finally {
+      prepare.mockRestore();
+      blur.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 });
