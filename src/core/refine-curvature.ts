@@ -53,9 +53,14 @@ export function vertexCurvature(
     k2 = new Float32Array(count),
     along = new Float32Array(count * 3);
   if (count) visit?.(0);
+  // A painted topology contains links for the paint alone. Even a small
+  // patch can have dense rings. Avoid copying the mesh for sparse samples
+  // of a full graph, and when the query covers less than 1/128 of the mesh.
+  const dense =
+    !vertices ||
+    (count >= Math.max(1024, mesh.weldedCount / 128) && topology.neighbours.length <= count * 12);
   const ring =
-    (!vertices && curvatureKernel(mesh, topology, normals)) ||
-    curvatureRing(mesh, topology, normals);
+    (dense && curvatureKernel(mesh, topology, normals)) || curvatureRing(mesh, topology, normals);
   const r2 = scale * scale;
   for (let i = 0; i < count; i++) {
     if (visit && i > 0 && (i & 1023) === 0) visit(i);

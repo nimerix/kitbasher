@@ -24,7 +24,7 @@ function createKernel(bytes: number) {
   }
 }
 
-/** Use the compiled inner loop only for whole meshes large enough to amortize copying. */
+/** Use the compiled inner loop only for meshes large enough to amortize copying. */
 export function curvatureKernel(
   mesh: RefineMesh,
   topology: RefineTopology,
@@ -56,13 +56,14 @@ export function curvatureKernel(
     offset += array.byteLength;
     return address;
   };
-  for (let i = 0; i < count; i++) normals.of(i);
+  for (let i = 0; i < count; i++) if (neighbourStart[i] !== neighbourStart[i + 1]) normals.of(i);
   const points = copy(position),
     directions = copy(n),
     starts = copy(neighbourStart),
     links = copy(neighbours);
   // Each vertex can be enqueued at most once per ring. The stamp array
-  // starts at zero, so use v + 1 as a unique mark for a whole-mesh search.
+  // starts at zero. Give repeated visits to the same vertex independent marks.
+  let mark = 0;
   const queue = offset,
     stamps = queue + count * 4;
   return (
@@ -77,7 +78,7 @@ export function curvatureKernel(
   ) => {
     ring(
       v,
-      v + 1,
+      ++mark,
       limit,
       ex,
       ey,

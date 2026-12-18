@@ -198,10 +198,11 @@ export function sliverTriangle(mesh: RefineMesh, t: number, twiceArea = 2 * tria
   return twiceArea > 0 && twiceArea < 0.04 * Math.max(length2(a, b), length2(b, c), length2(a, c));
 }
 
-function trianglesAround(mesh: RefineMesh) {
+function trianglesAround(mesh: RefineMesh, painted?: Uint8Array) {
   const { weldedCount, triangleCount, weldOf, corners } = mesh;
   const start = new Uint32Array(weldedCount + 1);
   for (let t = 0; t < triangleCount; t++) {
+    if (painted && !painted[t]) continue;
     const a = weldOf[corners[t * 3]],
       b = weldOf[corners[t * 3 + 1]],
       c = weldOf[corners[t * 3 + 2]];
@@ -214,6 +215,7 @@ function trianglesAround(mesh: RefineMesh) {
   // Fill in reverse so each list stays in triangle order and the final
   // write pointer is the start of that vertex's incidence list.
   for (let t = triangleCount - 1; t >= 0; t--) {
+    if (painted && !painted[t]) continue;
     const a = weldOf[corners[t * 3]],
       b = weldOf[corners[t * 3 + 1]],
       c = weldOf[corners[t * 3 + 2]];
@@ -244,8 +246,9 @@ export function medianEdgeLength(mesh: RefineMesh): number {
   return lengths.length ? lengths[lengths.length >> 1] : 0;
 }
 
-export function buildTopology(mesh: RefineMesh): RefineTopology {
-  const { triangleStart, trianglesOf } = trianglesAround(mesh);
+/** Topology of the mesh or just the marked triangles, retaining global IDs. */
+export function buildTopology(mesh: RefineMesh, painted?: Uint8Array): RefineTopology {
+  const { triangleStart, trianglesOf } = trianglesAround(mesh, painted);
   const { weldedCount, weldOf, corners } = mesh;
   // Each incident triangle contributes at most two neighbours. Remove
   // duplicates while gathering so only unique neighbours need sorting.

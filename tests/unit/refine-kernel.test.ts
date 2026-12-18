@@ -28,6 +28,18 @@ describe('Refine curvature kernel', () => {
     }
   });
 
+  it('keeps repeated vertex queries independent on a large selection', () => {
+    const { mesh, topology, step } = modelOf(new SphereGeometry(3, 96, 64));
+    const all = vertexCurvature(mesh, topology, 3 * step);
+    const selected = Uint32Array.from({ length: mesh.weldedCount }, (_, i) => i % 201);
+    const local = vertexCurvature(mesh, topology, 3 * step, selected);
+    for (const i of [1, 50, 90, 201, 356, 401, 5501]) {
+      const v = selected[i];
+      expect(local.k1[i]).toBe(all.k1[v]);
+      expect(local.k2[i]).toBe(all.k2[v]);
+      expect(local.along.slice(i * 3, i * 3 + 3)).toEqual(all.along.slice(v * 3, v * 3 + 3));
+    }
+  });
   it('keeps subsets lazy and checks cancellation before preparing the whole mesh', () => {
     const { mesh, topology, step } = modelOf(new SphereGeometry(3, 96, 64));
     const normals = new VertexNormals(mesh, topology);

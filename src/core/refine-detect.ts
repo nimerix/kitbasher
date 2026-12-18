@@ -13,6 +13,7 @@ import {
 import {
   type RefineMesh,
   type RefineTopology,
+  buildTopology,
   medianEdgeLength,
   triangleArea,
   weldedCorner,
@@ -212,7 +213,10 @@ export function detectFeatures(
   const step = medianEdgeLength(mesh);
   const { inScope, scope, triangleInScope } = scopeOf(mesh, options.triangles);
   // With paint, everything reads only the painted triangles: a gap in the paint is a gap in the mesh.
-  const looked = triangleInScope ? paintedTopology(mesh, topology, triangleInScope) : topology;
+  const looked =
+    triangleInScope && triangleInScope.includes(0)
+      ? buildTopology(mesh, triangleInScope)
+      : topology;
   const normals = new VertexNormals(mesh, looked);
   // Full-mesh output already uses welded indices. A painted subset is packed
   // in scope order and is the only case that needs to scatter the results.
@@ -287,58 +291,20 @@ function scopeOf(mesh: RefineMesh, triangles: Uint32Array | null) {
   const inScope = new Uint8Array(mesh.weldedCount);
   if (!triangles) {
     inScope.fill(1);
-    return {
-      inScope,
-      scope: Uint32Array.from({ length: mesh.weldedCount }, (_, v) => v),
-      triangleInScope: null,
-    };
+    const scope = new Uint32Array(mesh.weldedCount);
+    for (let i = 0; i < scope.length; i++) scope[i] = i;
+    return { inScope, scope, triangleInScope: null };
   }
   const triangleInScope = new Uint8Array(mesh.triangleCount);
   for (const t of triangles) {
     triangleInScope[t] = 1;
     for (const k of [0, 1, 2] as const) inScope[weldedCorner(mesh, t, k)] = 1;
   }
-  const scope: number[] = [];
-  for (let v = 0; v < mesh.weldedCount; v++) if (inScope[v]) scope.push(v);
-  return { inScope, scope: Uint32Array.from(scope), triangleInScope };
-}
-
-/** The topology of the painted triangles alone: the painted triangles and edges around each vertex. */
-function paintedTopology(
-  mesh: RefineMesh,
-  topology: RefineTopology,
-  painted: Uint8Array,
-): RefineTopology {
-  const n = mesh.weldedCount;
-  const triangleStart = new Uint32Array(n + 1);
-  const triangles: number[] = [];
-  const neighbourStart = new Uint32Array(n + 1);
-  const neighbours: number[] = [];
-  const near: number[] = [];
-  for (let v = 0; v < n; v++) {
-    near.length = 0;
-    for (let i = topology.triangleStart[v]; i < topology.triangleStart[v + 1]; i++) {
-      const t = topology.trianglesOf[i];
-      if (!painted[t]) continue;
-      triangles.push(t);
-      for (const k of [0, 1, 2] as const) {
-        const w = weldedCorner(mesh, t, k);
-        if (w !== v) near.push(w);
-      }
-    }
-    near.sort((a, b) => a - b);
-    near.forEach((w, i) => {
-      if (i === 0 || w !== near[i - 1]) neighbours.push(w);
-    });
-    triangleStart[v + 1] = triangles.length;
-    neighbourStart[v + 1] = neighbours.length;
-  }
-  return {
-    triangleStart,
-    trianglesOf: Uint32Array.from(triangles),
-    neighbourStart,
-    neighbours: Uint32Array.from(neighbours),
-  };
+  let count = 0;
+  for (let v = 0; v < mesh.weldedCount; v++) count += inScope[v];
+  const scope = new Uint32Array(count);
+  for (let v = 0, i = 0; v < mesh.weldedCount; v++) if (inScope[v]) scope[i++] = v;
+  return { inScope, scope, triangleInScope };
 }
 
 function areaOf(mesh: RefineMesh, triangleInScope: Uint8Array | null) {
@@ -1575,7 +1541,8 @@ function sampleOf(
   for (let i = 0; i < take; i++) {
     const v = vertices[Math.floor((i * count) / take)];
     for (let k = 0; k < 3; k++) points[i * 3 + k] = context.mesh.position[v * 3 + k];
-    directions.set(normals.of(v).subarray(v * 3, v * 3 + 3), i * 3);
+    const n = normals.of(v);
+    for (let k = 0; k < 3; k++) directions[i * 3 + k] = n[v * 3 + k];
   }
   return { points, directions };
 }
@@ -1617,40 +1584,34 @@ function tryFit(
   }
 }
 
-/** Triangles in scope whose three corners are all in region `label`. */
-function regionTriangles(
-  mesh: RefineMesh,
-  region: Int32Array,
-  label: number,
-  members: Uint32Array,
-  count: number,
-  topology: RefineTopology,
-  triangleInScope: Uint8Array | null,
-) {
-  const triangles: number[] = [];
-  const seen = new Set<number>();
-  for (let i = 0; i < count; i++) {
-    const v = members[i];
-    for (let j = topology.triangleStart[v]; j < topology.triangleStart[v + 1]; j++) {
-      const t = topology.trianglesOf[j];
-      if (seen.has(t)) continue;
-      seen.add(t);
-      if (triangleInScope && !triangleInScope[t]) continue;
-      if (
-        region[weldedCorner(mesh, t, 0)] === label &&
-        region[weldedCorner(mesh, t, 1)] === label &&
-        region[weldedCorner(mesh, t, 2)] === label
-      )
-        triangles.push(t);
+/** Stable order by absolute curvature. Nonnegative float32 bits have the
+ * same order as unsigned integers, so two counting passes suffice. */
+function curvatureOrder(scope: Uint32Array, k1: Float32Array) {
+  const order = scope.slice();
+  if (scope.length < 16384 || k1.includes(NaN))
+    return order.sort((a, b) => Math.abs(k1[a]) - Math.abs(k1[b]));
+  const bits = new Uint32Array(k1.buffer, k1.byteOffset, k1.length);
+  const counts = new Uint32Array(1 << 16);
+  const sort = (input: Uint32Array, output: Uint32Array, shift: number, mask: number) => {
+    counts.fill(0);
+    for (let i = 0; i < input.length; i++) counts[(bits[input[i]] >>> shift) & mask]++;
+    let at = 0;
+    for (let i = 0; i <= mask; i++) {
+      const count = counts[i];
+      counts[i] = at;
+      at += count;
     }
-  }
-  return triangles;
-}
-
-function regionArea(...args: Parameters<typeof regionTriangles>) {
-  let area = 0;
-  for (const t of regionTriangles(...args)) area += triangleArea(args[0], t);
-  return area;
+    for (let i = 0; i < input.length; i++) {
+      const v = input[i],
+        key = (bits[v] >>> shift) & mask;
+      output[counts[key]++] = v;
+    }
+  };
+  // Scope order breaks ties (including -0 and +0).
+  const low = new Uint32Array(scope.length);
+  sort(scope, low, 0, 0xffff);
+  sort(low, order, 16, 0x7fff);
+  return order;
 }
 
 function proposeRegions(
@@ -1662,7 +1623,7 @@ function proposeRegions(
   const { mesh, topology, scope, inScope, k1, kMin, noise, progress, triangleInScope } = context;
   const { minLength } = context.options;
   const { normals } = context;
-  const order = Uint32Array.from(scope).sort((a, b) => Math.abs(k1[a]) - Math.abs(k1[b]));
+  const order = curvatureOrder(scope, k1);
   const region = new Int32Array(mesh.weldedCount).fill(-1);
   const tried = new Uint8Array(mesh.weldedCount);
   let consumed = 0;
@@ -1676,6 +1637,34 @@ function proposeRegions(
   let members = new Uint32Array(1024);
   const proposals: RegionInput[] = [];
   const found: { kind: ShapeKind; triangles: number[] }[] = [];
+  // Visit candidate faces in discovery order, at most once per test. Before
+  // refitting we only need to know whether the area exceeds the minimum.
+  const visited = new Int32Array(mesh.triangleCount);
+  const minimum = minLength * minLength;
+  let pass = 0;
+  const largeEnough = (label: number, count: number, keep?: number[]) => {
+    let area = 0;
+    pass++;
+    for (let i = 0; i < count; i++) {
+      const v = members[i];
+      for (let j = topology.triangleStart[v]; j < topology.triangleStart[v + 1]; j++) {
+        const t = topology.trianglesOf[j];
+        if (visited[t] === pass) continue;
+        visited[t] = pass;
+        if (
+          (triangleInScope && !triangleInScope[t]) ||
+          region[weldedCorner(mesh, t, 0)] !== label ||
+          region[weldedCorner(mesh, t, 1)] !== label ||
+          region[weldedCorner(mesh, t, 2)] !== label
+        )
+          continue;
+        keep?.push(t);
+        if (area <= minimum) area += triangleArea(mesh, t);
+        if (!keep && area > minimum) return true;
+      }
+    }
+    return area > minimum;
+  };
   let id = 0;
   for (const seed of order) {
     report();
@@ -1763,11 +1752,7 @@ function proposeRegions(
           head = -1;
         }
       }
-      final =
-        regionArea(mesh, region, label, members, count, topology, triangleInScope) >
-        minLength * minLength
-          ? tryFit(context, normals, members, count)
-          : null;
+      final = largeEnough(label, count) ? tryFit(context, normals, members, count) : null;
       if (stopped || !final?.within || final.shape.kind === shape.kind || switches === maxSwitches)
         break;
       shape = final.shape;
@@ -1786,27 +1771,17 @@ function proposeRegions(
       }
       count = kept;
     }
-    const triangles = regionTriangles(
-      mesh,
-      region,
-      label,
-      members,
-      count,
-      topology,
-      triangleInScope,
-    );
-    let area = 0;
-    for (const t of triangles) area += triangleArea(mesh, t);
-    if (!final?.within || area <= minLength * minLength) {
+    const triangles: number[] = [];
+    if (!final?.within || !largeEnough(label, count, triangles)) {
       release();
       continue;
     }
     found.push({ kind: final.shape.kind, triangles });
   }
-  const kept = fillHoles(context, found, proposed);
+  const kept = fillHoles(context, found, proposed, visited);
   for (const { kind, triangles } of kept)
     proposals.push({
-      triangles: Uint32Array.from(triangles.sort((a, b) => a - b)),
+      triangles: Uint32Array.from(triangles).sort(),
       treatment: kind === 'plane' ? 'flatten' : 'shape',
       shape: kind === 'plane' ? 'auto' : kind,
       strength: 1,
@@ -1820,16 +1795,23 @@ function proposeRegions(
 
 /** The triangle across each edge of `t`, or -1 where the mesh, or the paint, ends there. */
 function acrossEdges(context: Context, t: number, out: Int32Array) {
-  const { mesh, topology } = context;
-  const { triangleStart, trianglesOf } = topology;
+  const { corners, weldOf } = context.mesh;
+  const { triangleStart, trianglesOf } = context.topology;
   for (let k = 0; k < 3; k++) {
-    const a = weldedCorner(mesh, t, k as 0 | 1 | 2),
-      b = weldedCorner(mesh, t, ((k + 1) % 3) as 0 | 1 | 2);
+    const a = weldOf[corners[3 * t + k]],
+      b = weldOf[corners[3 * t + ((k + 1) % 3)]];
     out[k] = -1;
-    for (let i = triangleStart[a]; i < triangleStart[a + 1] && out[k] < 0; i++) {
+    for (let i = triangleStart[a]; i < triangleStart[a + 1]; i++) {
       const u = trianglesOf[i];
       if (u === t) continue;
-      for (const j of [0, 1, 2] as const) if (weldedCorner(mesh, u, j) === b) out[k] = u;
+      if (
+        weldOf[corners[u * 3]] === b ||
+        weldOf[corners[u * 3 + 1]] === b ||
+        weldOf[corners[u * 3 + 2]] === b
+      ) {
+        out[k] = u;
+        break;
+      }
     }
   }
 }
@@ -1844,17 +1826,19 @@ function fillHoles(
   context: Context,
   regions: { kind: ShapeKind; triangles: number[] }[],
   proposed: Uint8Array,
+  owner: Int32Array,
 ) {
   const { mesh, options } = context;
   const { neighbourStart, neighbours } = context.topology;
-  const owner = new Int32Array(mesh.triangleCount).fill(-1);
+  owner.fill(-1);
   regions.forEach((r, i) => r.triangles.forEach((t) => (owner[t] = i)));
   const order = regions
     .map((_, i) => i)
     .sort((a, b) => regions[b].triangles.length - regions[a].triangles.length);
   // Per triangle: 2 * pass while being flooded, 2 * pass + 1 once known to reach outside.
   const seen = new Int32Array(mesh.triangleCount).fill(-1);
-  const across = new Int32Array(3);
+  const across = new Int32Array(3),
+    outer = new Int32Array(3);
   const inScope = (t: number) => !context.triangleInScope || context.triangleInScope[t] === 1;
   order.forEach((r, pass) => {
     const region = regions[r];
@@ -1863,8 +1847,8 @@ function fillHoles(
       outside = 2 * pass + 1;
     const holes: number[][] = [];
     for (const t of region.triangles) {
-      acrossEdges(context, t, across);
-      for (const start of across) {
+      acrossEdges(context, t, outer);
+      for (const start of outer) {
         if (start < 0 || owner[start] === r || seen[start] === flooding || seen[start] === outside)
           continue;
         const hole = [start];
@@ -1883,14 +1867,14 @@ function fillHoles(
         }
         if (open) for (const u of hole) seen[u] = outside;
         else holes.push(hole);
-        acrossEdges(context, t, across);
       }
     }
     if (!holes.length) return;
-    const onRegion = new Uint8Array(mesh.weldedCount);
+    const onRegion = context.stamp,
+      mark = ++context.mark;
     for (const t of region.triangles)
-      for (const k of [0, 1, 2] as const) onRegion[weldedCorner(mesh, t, k)] = 1;
-    const taken = new Set<number>();
+      for (const k of [0, 1, 2] as const) onRegion[weldedCorner(mesh, t, k)] = mark;
+    const changed = new Set<number>();
     for (const hole of holes) {
       // The rim: the hole's corners on the region. A rim corner is on an edge when it or a
       // neighbour belongs to a band that was proposed.
@@ -1898,7 +1882,7 @@ function fillHoles(
       for (const t of hole)
         for (const k of [0, 1, 2] as const) {
           const v = weldedCorner(mesh, t, k);
-          if (onRegion[v]) rim.add(v);
+          if (onRegion[v] === mark) rim.add(v);
         }
       let edge = 0;
       for (const v of rim) {
@@ -1909,19 +1893,21 @@ function fillHoles(
       }
       if (2 * edge >= rim.size) continue;
       for (const t of hole) {
-        if (owner[t] >= 0) taken.add(t);
+        if (owner[t] >= 0) changed.add(owner[t]);
         owner[t] = r;
         region.triangles.push(t);
       }
     }
-    if (taken.size)
-      for (const other of regions)
-        if (other !== region) other.triangles = other.triangles.filter((t) => !taken.has(t));
+    for (const i of changed)
+      regions[i].triangles = regions[i].triangles.filter((t) => owner[t] === i);
   });
   const least = options.minLength * options.minLength;
   return regions.filter((r) => {
     let area = 0;
-    for (const t of r.triangles) area += triangleArea(mesh, t);
-    return r.triangles.length > 0 && area > least;
+    for (const t of r.triangles) {
+      area += triangleArea(mesh, t);
+      if (area > least) return true;
+    }
+    return false;
   });
 }

@@ -104,6 +104,12 @@ it('keeps each incident triangle and neighbour once on repeated and collapsed fa
   expect([...topology.trianglesOf]).toEqual([0, 1, 0, 1, 2, 0, 1, 2, 3]);
   expect([...topology.neighbourStart]).toEqual([0, 2, 4, 6, 6]);
   expect([...topology.neighbours]).toEqual([1, 2, 0, 2, 0, 1]);
+
+  const painted = buildTopology(mesh, new Uint8Array([0, 0, 1, 1]));
+  expect([...painted.triangleStart]).toEqual([0, 0, 1, 2, 3]);
+  expect([...painted.trianglesOf]).toEqual([2, 2, 3]);
+  expect([...painted.neighbourStart]).toEqual([0, 0, 1, 2, 2]);
+  expect([...painted.neighbours]).toEqual([2, 1]);
 });
 
 const cases = [
