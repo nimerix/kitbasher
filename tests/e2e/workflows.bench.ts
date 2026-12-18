@@ -323,3 +323,65 @@ test('previews and applies painted contact and flush fits', async ({ page }) => 
   });
   report(samples);
 });
+
+test('packs and opens dense scans in Chrome', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const {
+      PlaneGeometry,
+      sceneFileBlob,
+      readSceneFile,
+    }: typeof import('three') & typeof import('../../src/core/scene-file') = (window as any)
+      .__workflows;
+    const scan = new PlaneGeometry(100, 100, 512, 512).toNonIndexed();
+    scan.deleteAttribute('uv');
+    const { position } = scan.attributes;
+    const color = position.clone();
+    for (let i = 0; i < position.count; i++) {
+      position.setZ(i, Math.sin(position.getX(i)) * Math.cos(position.getY(i)));
+      color.setXYZ(i, (Math.floor(i / 3) % 31) / 31, 0.5, 0.25);
+    }
+    scan.computeVertexNormals();
+    const samples: Record<string, number[]> = {};
+    const sizes: Record<string, number> = {};
+    for (const kind of ['scan', 'colored']) {
+      if (kind === 'colored') scan.setAttribute('color', color);
+      for (let run = 0; run <= 9; run++) {
+        // Change the mesh identity so every timed save actually packs its attributes.
+        const geometry = new PlaneGeometry().setIndex(null);
+        geometry.deleteAttribute('uv');
+        for (const [key, attr] of Object.entries(scan.attributes)) geometry.setAttribute(key, attr);
+        const part = { ...editor().scene.parts[0], geometry };
+        const model = { name: kind, parts: [part], joints: [] };
+        const start = performance.now();
+        const file = await sceneFileBlob(model);
+        const packed = performance.now();
+        const opened = await readSceneFile(file);
+        const restored = opened.parts[0].geometry;
+        if (!restored.boundingBox) restored.computeBoundingBox();
+        const end = performance.now();
+        if (run) {
+          (samples[kind + 'Save'] ??= []).push(packed - start);
+          (samples[kind + 'Open'] ??= []).push(end - packed);
+        }
+        if (run && file.size !== sizes[kind]) throw Error('Inconsistent file size');
+        sizes[kind] = file.size;
+        for (const [name, attr] of Object.entries(scan.attributes)) {
+          const output = restored.getAttribute(name);
+          if (attr.count !== output.count) throw Error('Missing corners');
+          for (let i = 0; i < attr.array.length; i++) {
+            if (!Object.is(attr.array[i], output.array[i]))
+              throw Error('Changed ' + name + ' at ' + i);
+          }
+        }
+        geometry.dispose();
+        restored.dispose();
+      }
+    }
+    scan.dispose();
+    return { samples, sizes };
+  });
+  console.log(JSON.stringify(result.sizes));
+  report(result.samples);
+});
