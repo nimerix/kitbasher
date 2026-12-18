@@ -1,5 +1,5 @@
 import { BufferAttribute, BufferGeometry, Matrix3, Matrix4, Triangle, Vector3 } from 'three';
-import type { MeshBVH } from 'three-mesh-bvh';
+import { pointQuery } from './point-query';
 import { buildSpatialIndex } from './spatial-index';
 import { partMatrix, rigidAlignment, triangleCount } from './geometry';
 import { completedSurfacePairs, readFace } from './surfaces';
@@ -8,7 +8,7 @@ import type { AssemblyOperation, Part, SurfacePatch } from './types';
 type Sample = { point: Vector3; normal: Vector3 };
 type Patch = {
   geometry: BufferGeometry;
-  tree: MeshBVH;
+  query: ReturnType<typeof pointQuery>;
   samples: Sample[];
   center: Vector3;
   normal: Vector3;
@@ -73,7 +73,7 @@ function buildPatch(part: Part, patch: SurfacePatch): Patch {
   }
   // Normals are indexed by the original (indirect) face index.
   geometry.userData.normals = normals;
-  return { geometry, tree, samples, center, normal, area };
+  return { geometry, query: pointQuery(tree), samples, center, normal, area };
 }
 
 function buildPairs(source: Part, target: Part, operation: AssemblyOperation) {
@@ -96,7 +96,7 @@ function buildPairs(source: Part, target: Part, operation: AssemblyOperation) {
 }
 
 function nearest(patch: Patch, point: Vector3) {
-  const hit = patch.tree.closestPointToPoint(point)!;
+  const hit = patch.query.closest(point)!;
   return {
     point: hit.point,
     normal: (patch.geometry.userData.normals as Vector3[])[hit.faceIndex],

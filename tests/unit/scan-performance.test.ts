@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
 import { BoxGeometry, TorusGeometry } from 'three';
+import { pointQuery } from '../../src/core/point-query';
 import { clippingDepth, placeClear, treeOf } from '../../src/core/clipping';
 import { binaryGeometry } from '../../src/core/geometry';
 import type { Part } from '../../src/core/types';
@@ -10,7 +11,7 @@ it('reduces dense drag queries and settles on the original surface without chang
   const geometry = new BoxGeometry(10, 10, 10, 92, 92, 92);
   const before = binaryGeometry(geometry).positions.slice();
   const tree = treeOf(geometry)!;
-  const query = vi.spyOn(tree, 'closestPointToPoint');
+  const query = vi.spyOn(pointQuery(tree), 'closest');
   const part: Part = {
     id: 'a',
     name: 'Scan',

@@ -1,4 +1,5 @@
 import { Box3, Matrix3, Matrix4, Triangle, Vector3 } from 'three';
+import { pointQuery } from './point-query';
 import type { MeshBVH } from 'three-mesh-bvh';
 import { readFace } from './surfaces';
 import type { Part } from './types';
@@ -79,10 +80,9 @@ export function nearestSurface(
     const unit = Math.abs(qx * qx + qy * qy + qz * qz + qw * qw - 1) < 1e-15;
     if (unit) local.copy(point).applyMatrix4(n.inverse);
     if (!n.faces && sx === sy && sx === sz && unit) {
-      const hit = n.tree.closestPointToPoint(
+      const hit = pointQuery(n.tree).closest(
         local,
         undefined,
-        0,
         (Math.sqrt(bestSquared) + 1e-12) / sx,
       );
       if (!hit) continue;

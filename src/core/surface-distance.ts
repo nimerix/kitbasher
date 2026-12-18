@@ -1,4 +1,5 @@
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
+import { pointQuery } from './point-query';
 import { MeshBVH } from 'three-mesh-bvh';
 import { buildSpatialIndex } from './spatial-index';
 import type { ProximitySource, ProximityField } from './proximity';
@@ -227,12 +228,13 @@ export async function surfaceDistances(
     const result = new Float32Array(points.length / 3).fill(range);
     if (geometry.index?.count) {
       const tree = buildSpatialIndex(geometry, { targetLeafSize: 4 });
+      const query = pointQuery(tree);
       const point = new Vector3();
+      const hit = { point: new Vector3(), distance: 0, faceIndex: 0 };
       for (let i = 0; i < result.length; i++)
         result[i] = Math.min(
           range,
-          tree.closestPointToPoint(point.fromArray(points, i * 3), undefined, 0, range)?.distance ??
-            range,
+          query.closest(point.fromArray(points, i * 3), hit, range)?.distance ?? range,
         );
     }
     return { distances: result, backend: 'cpu' as const };

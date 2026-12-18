@@ -1,5 +1,6 @@
 import { it } from 'vitest';
 import { BoxGeometry, TorusGeometry } from 'three';
+import { pointQuery } from '../../src/core/point-query';
 import { MeshBVH } from 'three-mesh-bvh';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,8 +33,9 @@ it.skipIf(!process.env.KITBASHER_BENCH)(
       const tree = new MeshBVH(geometry, { indirect: true, targetLeafSize: 10 });
       geometry.boundsTree = tree;
       let queries = 0;
-      const original = tree.closestPointToPoint.bind(geometry.boundsTree);
-      tree.closestPointToPoint = (...args) => {
+      const query = pointQuery(tree);
+      const original = query.closest;
+      query.closest = (...args) => {
         queries++;
         return original(...args);
       };

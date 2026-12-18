@@ -1,4 +1,5 @@
 import { Box3, BufferGeometry, DoubleSide, Line3, Matrix3, Matrix4, Quaternion, Ray } from 'three';
+import { pointQuery } from './point-query';
 import { Triangle, Vector3 } from 'three';
 import { Matrix, solve } from 'ml-matrix';
 import type { MeshBVH } from 'three-mesh-bvh';
@@ -429,6 +430,7 @@ function probe(
   const toLocal = onto.inverse.clone().multiply(from.matrix);
   const epsilon = Math.max(1e-9, box.getSize(offset).length() * 1e-7);
   const memo = memoFor(from, onto, points.length / 6);
+  const query = pointQuery(onto.tree);
   for (let i = 0; i < points.length; i += stride) {
     const k = i / 6;
     local.set(points[i], points[i + 1], points[i + 2]).applyMatrix4(toLocal);
@@ -460,7 +462,7 @@ function probe(
     // Look a little farther for an exterior sample, amortizing the search over later
     // frames. Contacts still use exactly `reach`; this does not widen the collision band.
     const searchReach = exterior ? reach * 2 : reach;
-    const found = onto.tree.closestPointToPoint(local, closest, 0, searchReach);
+    const found = query.closest(local, closest, searchReach);
     const hit = found && found.distance <= reach ? found : null;
     world.set(points[i], points[i + 1], points[i + 2]).applyMatrix4(from.matrix);
     own
