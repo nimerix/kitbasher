@@ -18,5 +18,13 @@ export function idleWorker() {
     worker.onmessage = worker.onerror = worker.onmessageerror = null;
     idle = { worker, timer: setTimeout(release, 15_000) };
   }
-  return { keep, take, release };
+  /** One-way control messages do not extend the idle timeout. */
+  function notify(message: unknown) {
+    try {
+      idle?.worker.postMessage(message);
+    } catch {
+      release();
+    }
+  }
+  return { keep, take, release, notify };
 }

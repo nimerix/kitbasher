@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { keepRefineWorker, reconstructionPreview } from '../../src/core/reconstruct/preview';
 import type { CleanResult } from '../../src/core/refine-clean';
 import { cleanDefaults, reconstructionDefaults } from '../../src/core/refine-clean-settings';
@@ -78,4 +78,32 @@ it('drops a large snapshot and releases its worker instead of retaining a propos
   data.model.mesh.position = new Float64Array(2 * 1024 * 1024);
   expect(keepRefineWorker(data)).toBe(false);
   expect(reconstructionPreview()(data)).toBeUndefined();
+});
+
+it('discards a fit between sessions without sending a reply to the next job', async () => {
+  const messages: { fraction?: number; result?: CleanResult }[] = [];
+  type Message = Request | { type: 'release' };
+  const host = {
+    onmessage: null as ((e: MessageEvent<Message>) => void) | null,
+    postMessage: (data: (typeof messages)[number]) => messages.push(data),
+  };
+  vi.stubGlobal('self', host);
+  try {
+    await import('../../src/core/refine.worker');
+    const send = (data: Message) =>
+      host.onmessage!({ data: structuredClone(data) } as MessageEvent<Message>);
+    const sample = request();
+    for (const reuse of [false, true, false]) {
+      if (!reuse) {
+        send({ type: 'release' });
+        expect(messages).toHaveLength(0);
+      }
+      send(sample);
+      expect(messages.at(-1)?.result?.moved.length).toBeGreaterThan(0);
+      expect(messages.some(({ fraction }) => fraction === 0.06)).toBe(!reuse);
+      messages.length = 0;
+    }
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

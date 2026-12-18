@@ -17,8 +17,14 @@ import {
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
 
-const { keep: keepWorker, take: takeWorker, release: releaseIdleRefineWorker } = idleWorker();
-export { releaseIdleRefineWorker };
+const workers = idleWorker();
+export const releaseIdleRefineWorker = workers.release;
+
+/** Drop the session's private scan and fit. Messages to this worker are
+ * ordered, so a subsequent build cannot race ahead of the release. */
+export function finishRefineSession() {
+  workers.notify({ type: 'release' });
+}
 
 /** Builds in a worker when available, in-thread otherwise. Transfers the input arrays. */
 export function buildRefineModelJob(
@@ -112,7 +118,7 @@ function run<T>(
       try {
         if (error) throw error;
         const value = unpack(result);
-        if (worker && keep) keepWorker(worker);
+        if (worker && keep) workers.keep(worker);
         else worker?.terminate();
         resolve(value);
       } catch (failure) {
@@ -124,7 +130,7 @@ function run<T>(
     signal.addEventListener('abort', cancel, { once: true });
     try {
       worker =
-        (keep ? takeWorker() : undefined) ??
+        (keep ? workers.take() : undefined) ??
         new Worker(new URL('./refine.worker.ts', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {
         if (data.type === 'progress') {
