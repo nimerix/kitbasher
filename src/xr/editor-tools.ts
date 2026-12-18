@@ -81,7 +81,17 @@ export function xrFinishAdjustment(gesture: XRAdjustmentGesture) {
     const start = gesture.baseline.find((part) => part.id === id);
     return current && start && current.geometry === start.geometry;
   });
-  if (patches.length) state.transformMany(patches, false, true, true, undefined, gesture.baseline);
+  if (!patches.length) return;
+  // A seated snap already consumed the stick delta. Run the full collision pass
+  // with that same request as the previous position so release adds no motion.
+  const last = patches[0];
+  const replay =
+    patches.length === 1 &&
+    last.patch.position &&
+    state.scene.joints.some((j) => j.childId === last.id && j.snap && isJointConnected(j))
+      ? { previous: last.patch.position }
+      : undefined;
+  state.transformMany(patches, false, true, true, undefined, gesture.baseline, false, replay);
 }
 
 const activePart = () => {
@@ -558,7 +568,19 @@ export function xrAdjust(
       },
     };
   });
+  // A held group may never checkpoint. Its prior request still identifies this
+  // gesture for the notice. Single-part stick moves are incremental.
+  const previous = patches.length > 1 ? gesture?.patches?.[0]?.patch.position : undefined;
   if (gesture) gesture.patches = patches;
-  state.transformMany(patches, checkpoint, true, false, 5);
+  state.transformMany(
+    patches,
+    checkpoint,
+    true,
+    false,
+    5,
+    undefined,
+    false,
+    previous ? { previous } : undefined,
+  );
   return useEditor.getState().scene.parts !== state.scene.parts;
 }
