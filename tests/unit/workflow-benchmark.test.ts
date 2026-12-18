@@ -96,7 +96,7 @@ it.skipIf(!runs)(
         ];
         const combined = await measure('combine', () => {
           const part = mergedPart(combineParts(pair), 'Pair', 'benchmark');
-          part.geometry.computeBoundingSphere();
+          if (!part.geometry.boundingSphere) part.geometry.computeBoundingSphere();
           return part;
         });
         expect(triangleCount(combined.geometry)).toBe(540000);

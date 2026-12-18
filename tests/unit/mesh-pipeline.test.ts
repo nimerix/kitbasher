@@ -57,8 +57,23 @@ describe('lossless mesh preparation', () => {
       const triangles = combined.toNonIndexed();
       for (const name of ['position', 'normal', 'color'])
         expect(triangles.getAttribute(name).array).toEqual(reference.getAttribute(name).array);
-      const a = mergedPart(reference, 'Reference', 'test');
+      reference.computeBoundingBox();
+      const center = reference.boundingBox!.getCenter(new Vector3());
+      reference.translate(-center.x, -center.y, -center.z);
+      reference.computeBoundingSphere();
+      const a: Part = {
+        ...part(reference),
+        position: center.toArray(),
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+      };
       const b = mergedPart(combined, 'Optimized', 'test');
+      expect(b.position).toEqual(a.position);
+      expect(b.geometry.boundingBox).toEqual(reference.boundingBox);
+      expect(b.geometry.boundingSphere).toEqual(reference.boundingSphere);
+      const result = b.geometry.toNonIndexed();
+      for (const name of ['position', 'normal', 'color'])
+        expect(result.getAttribute(name).array).toEqual(reference.getAttribute(name).array);
       expect(new Uint8Array(exportStl([b]))).toEqual(new Uint8Array(exportStl([a])));
       for (let i = 0; i < inputs.length; i++) {
         expect(inputs[i].geometry.index?.array).toEqual(originals[i].index?.array);
@@ -68,6 +83,23 @@ describe('lossless mesh preparation', () => {
       }
     },
   );
+
+  it('centers the rounded scan surface exactly even far from the origin', () => {
+    const scan = new SphereGeometry(1, 16, 10).toNonIndexed();
+    const inputs = [part(scan), part(scan, true)];
+    inputs[0].position = [1e6 + 0.3, -1e6 - 0.025, 1e-6];
+    inputs[1].position = [1e6 + 1.7, -1e6, 1e-4];
+    const reference = mergeGeometries(inputs.map((p) => bakedPartGeometry(p)))!;
+    reference.computeBoundingBox();
+    const center = reference.boundingBox!.getCenter(new Vector3());
+    reference.translate(-center.x, -center.y, -center.z);
+    reference.computeBoundingSphere();
+    const actual = mergedPart(combineParts(inputs), 'Scan', 'test');
+    expect(actual.position).toEqual(center.toArray());
+    expect(binaryGeometry(actual.geometry)).toEqual(binaryGeometry(reference));
+    expect(actual.geometry.boundingBox).toEqual(reference.boundingBox);
+    expect(actual.geometry.boundingSphere).toEqual(reference.boundingSphere);
+  });
 
   it('round-trips worker attributes without rounding Float64 positions or losing bounds', () => {
     const geometry = new BoxGeometry();

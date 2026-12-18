@@ -68,7 +68,6 @@ self.onmessage = (event: MessageEvent<MergeWorkerRequest>) => {
       name,
       `${mode === 'union' ? 'Boolean union' : 'Combined'} · ${parts.length} parts`,
     );
-    result.computeBoundingSphere();
     const snapshot = snapshotGeometry(result);
     self.postMessage(
       { part, geometry: snapshot, retain: mode === 'union' && processor.retainedBytes > 0 },

@@ -1,4 +1,16 @@
-import { Box3, Sphere, Vector3, type BufferGeometry } from 'three';
+import { Box3, BufferAttribute, Sphere, Vector3, type BufferGeometry } from 'three';
+
+/** Only bypass Three's attribute accessors for tightly packed XYZ floats. */
+export function packedVectors(geometry: BufferGeometry, name: string) {
+  const attribute = geometry.getAttribute(name);
+  if (
+    attribute instanceof BufferAttribute &&
+    attribute.itemSize === 3 &&
+    !attribute.normalized &&
+    attribute.array instanceof Float32Array
+  )
+    return attribute.array;
+}
 
 /** The same extrema and farthest-point radius as Three, without fetching
  * each vertex through attribute accessors or finding the box twice. */

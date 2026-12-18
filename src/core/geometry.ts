@@ -11,7 +11,7 @@ import {
 } from 'three';
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { computedNormals, positionBounds, setMeshBounds } from './mesh-arrays';
+import { computedNormals, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import type {
   AssemblyOperation,
   BinaryGeometry,
@@ -371,7 +371,106 @@ function canKeepIndex(geometry: BufferGeometry) {
   return remaining === 0;
 }
 
+/** Bake the common worker input directly into its final buffers. Keep the
+ * general Three path for unusual attribute storage and flat normal generation. */
+function bakePacked(parts: Part[]) {
+  let vertices = 0,
+    corners = 0,
+    indexed = false;
+  const inputs = [];
+  for (const part of parts) {
+    const geometry = part.geometry;
+    const points = packedVectors(geometry, 'position');
+    const normals = packedVectors(geometry, 'normal');
+    const colors = packedVectors(geometry, 'color');
+    const index = geometry.index;
+    if (
+      !points ||
+      !normals ||
+      normals.length !== points.length ||
+      (geometry.hasAttribute('color') && colors?.length !== points.length) ||
+      Object.keys(geometry.morphAttributes).length ||
+      (index && (index.normalized || !canKeepIndex(geometry)))
+    )
+      return;
+    const count = points.length / 3;
+    vertices += count;
+    corners += index?.count ?? count;
+    indexed ||= !!index;
+    inputs.push({ part, points, normals, colors, index: index?.array, count });
+  }
+  if (!inputs.length) return;
+  const positions = new Float32Array(vertices * 3);
+  const normals = new Float32Array(vertices * 3);
+  const colors = new Float32Array(vertices * 3);
+  const indices = indexed
+    ? vertices > 65535
+      ? new Uint32Array(corners)
+      : new Uint16Array(corners)
+    : null;
+  let base = 0,
+    offset = 0;
+  for (const input of inputs) {
+    const { part, index, count } = input;
+    const matrix = partMatrix(part);
+    const m = matrix.elements,
+      n = new Matrix3().getNormalMatrix(matrix).elements;
+    const tint = new Color(part.color);
+    const mirrored = isMirrored(part);
+    const reverse = mirrored && !index;
+    for (let i = 0; i < count; i++) {
+      // Reflect either the order of the expanded corners or the indices, once.
+      const vertex = reverse ? i + (i % 3 === 1 ? 1 : i % 3 === 2 ? -1 : 0) : i;
+      const from = vertex * 3,
+        to = (base + i) * 3;
+      // Part matrices are affine. Match Vector3's operation order, including
+      // normalization after applying the inverse transpose.
+      const x = input.points[from],
+        y = input.points[from + 1],
+        z = input.points[from + 2];
+      positions[to] = m[0] * x + m[4] * y + m[8] * z + m[12];
+      positions[to + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+      positions[to + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+      const a = input.normals[from],
+        b = input.normals[from + 1],
+        c = input.normals[from + 2];
+      const nx = n[0] * a + n[3] * b + n[6] * c;
+      const ny = n[1] * a + n[4] * b + n[7] * c;
+      const nz = n[2] * a + n[5] * b + n[8] * c;
+      const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+      normals[to] = nx * inv;
+      normals[to + 1] = ny * inv;
+      normals[to + 2] = nz * inv;
+      colors[to] = (input.colors?.[from] ?? 1) * tint.r;
+      colors[to + 1] = (input.colors?.[from + 1] ?? 1) * tint.g;
+      colors[to + 2] = (input.colors?.[from + 2] ?? 1) * tint.b;
+    }
+    if (indices) {
+      if (index) {
+        for (let i = 0; i < index.length; i += 3) {
+          indices[offset++] = base + index[i];
+          indices[offset++] = base + index[i + (mirrored ? 2 : 1)];
+          indices[offset++] = base + index[i + (mirrored ? 1 : 2)];
+        }
+      } else {
+        for (let i = 0; i < count; i++) indices[offset++] = base + i;
+      }
+    }
+    base += count;
+  }
+  const geometry = new BufferGeometry()
+    .setAttribute('position', new BufferAttribute(positions, 3))
+    .setAttribute('normal', new BufferAttribute(normals, 3))
+    .setAttribute('color', new BufferAttribute(colors, 3));
+  if (indices) geometry.setIndex(new BufferAttribute(indices, 1));
+  return geometry;
+}
+
 export function bakedPartGeometry(part: Part, preserveIndex = false) {
+  if (preserveIndex) {
+    const packed = bakePacked([part]);
+    if (packed) return packed;
+  }
   const indexed = preserveIndex && canKeepIndex(part.geometry);
   const geometry = (
     part.geometry.index && !indexed ? part.geometry.toNonIndexed() : part.geometry.clone()
@@ -413,6 +512,8 @@ export function bakedPartGeometry(part: Part, preserveIndex = false) {
 }
 
 export function combineParts(parts: Part[]): BufferGeometry {
+  const packed = bakePacked(parts);
+  if (packed) return packed;
   const geometries: BufferGeometry[] = [];
   // Use a shared index format when mixing scans and indexed meshes. This preserves
   // every triangle, including its order, without duplicating indexed vertex data.

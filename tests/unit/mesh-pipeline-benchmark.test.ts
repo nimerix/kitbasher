@@ -126,7 +126,7 @@ it.skipIf(!process.env.KITBASHER_MESH_BENCH)(
           'union',
         );
         const combined = mergedPart(result, 'Fused', 'benchmark');
-        combined.geometry.computeBoundingSphere();
+        if (!combined.geometry.boundingSphere) combined.geometry.computeBoundingSphere();
         const elapsed = performance.now() - started;
         combined.geometry.dispose();
         return elapsed;
