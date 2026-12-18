@@ -2,7 +2,7 @@ import { VertexNormals } from '../refine-curvature';
 import { relaxKernel } from '../refine-kernel';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
-import { along, dot, ease, rings, withPositions, type Field, type Scan } from './scan';
+import { along, dot, ease, fieldBlur, rings, withPositions, type Field, type Scan } from './scan';
 
 /** First extend the displacement of the fitted curves. Smoothing positions
  * before this step would pull the scan back over the edges we just recovered.
@@ -266,25 +266,6 @@ function relaxNormals(
   }
 }
 
-function blur(
-  { mesh: { weldedCount: n }, topology: { neighbourStart: start, neighbours: nb } }: Scan,
-  values: Float32Array,
-  steps: number,
-) {
-  let spare: Float32Array = new Float32Array(n);
-  for (let i = 0; i < steps; i++) {
-    for (let v = 0; v < n; v++) {
-      let sum = 0;
-      const from = start[v],
-        to = start[v + 1];
-      for (let j = from; j < to; j++) sum += values[nb[j]];
-      spare[v] = 0.3 * values[v] + (0.7 * sum) / Math.max(1, to - from);
-    }
-    [values, spare] = [spare, values];
-  }
-  return values;
-}
-
 /** Retain small relief only where the smooth reconstruction has actually
  * flattened dense changes of curvature. A single seam or the flank of an
  * already fitted profile should not get its scan noise added back. */
@@ -322,12 +303,13 @@ export function keepDetail(
   }
   for (const patch of seats) for (const v of patch) fixed.push(v);
   const depth = rings(source, fixed, 6);
-  const density = blur(source, activity, 13);
+  const blur = fieldBlur(source.topology, 0.3);
+  const density = blur(activity, 13);
   check();
   for (let v = 0; v < n; v++) density[v] = ease((density[v] - 0.56) / 0.48) * ease(depth[v] / 4);
-  const weight = blur(source, density, 3),
-    base = blur(source, slope.slice(), 10),
-    signal = blur(source, slope, 1);
+  const weight = blur(density, 3),
+    base = blur(slope.slice(), 10),
+    signal = blur(slope, 1);
   for (let v = 0; v < n; v++) {
     const i = 3 * v;
     const amount = Math.min(1, weight[v] * 1.13) * ease((depth[v] - 0.75) / 3.5) * detail;
@@ -342,7 +324,7 @@ export function keepDetail(
   // XYZ residual would also undo the tangential spacing around a tight
   // bend, pulling adjacent samples back into spikes and folds.
   if (detail) {
-    const rise = blur(source, weight, 2);
+    const rise = blur(weight, 2);
     const normals = new VertexNormals(result.mesh, result.topology);
     for (let v = 0; v < n; v++) if (rise[v]) normals.of(v);
     for (let v = 0; v < n; v++) {
@@ -398,16 +380,17 @@ export function retainRecesses(
   const loss = new Float32Array(n);
   const variance = new Float32Array(n);
   for (let v = 0; v < n; v++) loss[v] = along(a, 3 * v, p, 3 * v, normals.normals, 3 * v) / h;
-  const rise = blur(source, loss, 2);
+  const blur = fieldBlur(source.topology, 0.3);
+  const rise = blur(loss, 2);
   // For unit vectors the variance is one minus the squared length of their mean.
   const component = new Float32Array(n),
     other = new Float32Array(n);
   for (let k = 0; k < 3; k++) {
     source.check();
     for (let v = 0; v < n; v++) component[v] = field.ns[3 * v + k];
-    const before = blur(source, component, 5);
+    const before = blur(component, 5);
     for (let v = 0; v < n; v++) other[v] = normals.normals[3 * v + k];
-    const after = blur(source, other, 5);
+    const after = blur(other, 5);
     for (let v = 0; v < n; v++) variance[v] += after[v] ** 2 - before[v] ** 2;
   }
   for (let v = 0; v < n; v++)
@@ -420,15 +403,15 @@ export function retainRecesses(
   const depth = rings(source, [...reserved], 10);
   const pocket = new Float32Array(n);
   for (let v = 0; v < n; v++) if (depth[v] >= 6) pocket[v] = ease((-field.k1[v] * h - 0.22) / 0.15);
-  const near = blur(source, pocket, 3);
+  const near = blur(pocket, 3);
   const seeds: number[] = [];
   for (let v = 0; v < n; v++) if (near[v] > 0.29) seeds.push(v);
   const distance = rings(source, seeds, 12);
-  const lost = blur(source, variance, 4);
+  const lost = blur(variance, 4);
   for (let v = 0; v < n; v++) lost[v] = ease((lost[v] - 0.07) * 5);
   // Feather once more after thresholding so the edge of a restored
   // pocket doesn't leave a ridge around a fitted tab.
-  const weight = blur(source, lost, 4);
+  const weight = blur(lost, 4);
   for (let v = 0; v < n; v++)
     weight[v] = Math.max(
       Math.min(1, 1.35 * weight[v]),

@@ -1,8 +1,8 @@
 import { Matrix4, SphereGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { settleNormals } from '../../src/core/reconstruct/fair';
-import { neighbourhood, scanOf, withPositions } from '../../src/core/reconstruct/scan';
-import { buildTopology } from '../../src/core/refine-mesh';
+import { fieldBlur, neighbourhood, scanOf, withPositions } from '../../src/core/reconstruct/scan';
+import { buildRefineMesh, buildTopology } from '../../src/core/refine-mesh';
 import { cleanSurface, cleanDefaults } from '../../src/core/refine-clean';
 import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature';
 import { smoothTargets } from '../../src/core/refine-smooth';
@@ -237,6 +237,45 @@ describe('Reconstruction neighbourhoods', () => {
       expect(actual[5]).toEqual(new Uint32Array([0]));
       vi.stubGlobal('WebAssembly', undefined);
       expect(run()).toEqual(actual);
+      expect(prepare).toHaveLastReturnedWith(null);
+    } finally {
+      prepare.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('Reconstruction field blur', () => {
+  it('preserves empty rows, short fans, overflow and cancellation points across both blends', () => {
+    const mesh = buildRefineMesh(new SphereGeometry(1, 4105, 2), new Matrix4());
+    const paint = new Uint8Array(mesh.triangleCount).fill(1);
+    for (let i = 0; i < mesh.corners.length; i++)
+      if (mesh.weldOf[mesh.corners[i]] === 3) paint[Math.floor(i / 3)] = 0;
+    const topology = buildTopology(mesh, paint);
+    expect(topology.neighbourStart[4]).toBe(topology.neighbourStart[3]);
+    const prepare = vi.spyOn(kernels, 'diffuseKernel');
+    const run = (keep: 0.2 | 0.3) => {
+      const check = vi.fn();
+      const blur = fieldBlur(topology, keep, check);
+      const outputs = [13, 1, 6, 32].map((steps) => {
+        const signal = Float32Array.from(
+          { length: mesh.weldedCount },
+          (_, v) => Math.sin(steps * v) * 100,
+        );
+        expect(blur(signal, steps)).toBe(signal);
+        return Buffer.from(signal.buffer);
+      });
+      expect(check).toHaveBeenCalledTimes(8);
+      return Buffer.concat(outputs);
+    };
+    try {
+      const a = run(0.2),
+        b = run(0.3);
+      expect(prepare).toHaveReturnedWith(expect.any(Function));
+      expect(a.equals(b)).toBe(false);
+      vi.stubGlobal('WebAssembly', undefined);
+      expect(a.equals(run(0.2))).toBe(true);
+      expect(b.equals(run(0.3))).toBe(true);
       expect(prepare).toHaveLastReturnedWith(null);
     } finally {
       prepare.mockRestore();

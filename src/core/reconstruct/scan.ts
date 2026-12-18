@@ -1,5 +1,5 @@
-import { connectedKernel } from '../refine-kernel';
 import { VertexNormals, vertexCurvature } from '../refine-curvature';
+import { connectedKernel, diffuseKernel } from '../refine-kernel';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import type { Vec3 } from '../types';
 
@@ -180,4 +180,31 @@ export function measure({ mesh, topology, step, check }: Scan) {
     across[j + 2] = tangent[j] * ns[j + 1] - tangent[j + 1] * ns[j];
   }
   return { ns, k1, k2, tangent, across };
+}
+
+/** Diffuse each scalar field in place on the same graph. Reuse both
+ * scratch space and the neighbour order across successive fields. */
+export function fieldBlur(topology: RefineTopology, keep: 0.2 | 0.3, check?: () => void) {
+  const spread = 1 - keep;
+  const diffuse = diffuseKernel(topology, keep, spread, check);
+  if (diffuse) return diffuse;
+  const { neighbourStart: start, neighbours: nb } = topology;
+  const scratch = new Float32Array(start.length - 1);
+  return (values: Float32Array, steps: number) => {
+    let a = values,
+      b: Float32Array = scratch;
+    for (let t = 0; t < steps; t++) {
+      if ((t & 7) === 0) check?.();
+      for (let v = 0; v < a.length; v++) {
+        const from = start[v],
+          to = start[v + 1];
+        let sum = 0;
+        for (let j = from; j < to; j++) sum += a[nb[j]];
+        b[v] = keep * a[v] + (spread * sum) / Math.max(1, to - from);
+      }
+      [a, b] = [b, a];
+    }
+    if (a !== values) values.set(a);
+    return values;
+  };
 }

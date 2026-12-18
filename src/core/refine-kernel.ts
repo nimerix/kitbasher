@@ -308,3 +308,49 @@ export function connectedKernel(mesh: RefineMesh, topology: RefineTopology, limi
     return ids.subarray(0, end);
   };
 }
+
+/** Prepare one graph for many diffusion passes on different fields. */
+export function diffuseKernel(
+  topology: RefineTopology,
+  keep: number,
+  spread: number,
+  check?: () => void,
+) {
+  const { neighbourStart, neighbours } = topology;
+  const count = neighbourStart.length - 1;
+  if (count < 4096) return null;
+  // Pad the common rows so the WebAssembly loop can always read eight
+  // values. Keep every remaining neighbour in original order after them.
+  let size = 8 * count;
+  for (let v = 0; v < count; v++)
+    size += Math.max(0, neighbourStart[v + 1] - neighbourStart[v] - 8);
+  const kernel = createKernel(neighbourStart.byteLength + size * 4 + (count + 1) * 8);
+  if (!kernel) return null;
+  const { buffer, exports } = kernel;
+  const [start, nb] = copyArrays(buffer, page, [neighbourStart]);
+  const ids = new Uint32Array(buffer, nb, size);
+  let extra = 8 * count;
+  for (let v = 0; v < count; v++) {
+    let j = neighbourStart[v];
+    const end = neighbourStart[v + 1];
+    for (let k = 0; k < 8; k++) ids[8 * v + k] = j < end ? neighbours[j++] : count;
+    while (j < end) ids[extra++] = neighbours[j++];
+  }
+  // Both arrays have a zero sentinel element outside the visible view.
+  const a = nb + size * 4;
+  const src = new Float32Array(buffer, a, count),
+    dst = new Float32Array(buffer, a + 4 * (count + 1), count);
+  const diffuse = exports.diffuse as (...args: number[]) => void;
+  return (values: Float32Array, steps: number) => {
+    src.set(values);
+    let from = src,
+      to = dst;
+    for (let t = 0; t < steps; t++) {
+      if (!(t & 7)) check?.();
+      diffuse(count, start, nb, from.byteOffset, to.byteOffset, keep, spread);
+      [from, to] = [to, from];
+    }
+    values.set(from);
+    return values;
+  };
+}

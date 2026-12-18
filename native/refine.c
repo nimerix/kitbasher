@@ -365,3 +365,20 @@ u32 ball(u32 v, u32 mark, double r2, u32 limit,
     }
     return tail;
 }
+
+// Rows begin with eight slots in vertex order, then a common stream
+// holds the extra neighbours of the larger fans. The padding addresses
+// the zero immediately after the signal. Keep double accumulation order.
+void diffuse(u32 count, const u32 *restrict start, const u32 *restrict neighbours,
+             const float *restrict from, float *restrict to, double keep, double spread) {
+    u32 extra = 8 * count;
+    for (u32 v = 0; v < count; v++) {
+        const u32 degree = start[v + 1] - start[v];
+        double sum = 0;
+        for (u32 k = 0; k < 8; k++)
+            sum += from[neighbours[8 * v + k]];
+        for (u32 k = 8; k < degree; k++)
+            sum += from[neighbours[extra++]];
+        to[v] = keep * from[v] + spread * sum / (degree ? degree : 1);
+    }
+}
