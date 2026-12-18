@@ -3,7 +3,7 @@ import {
   anchorError,
   carriedPartIds,
   isJointConnected,
-  movesWithAncestor,
+  movingDescendants,
   translationIsPinned,
 } from './constraints';
 import { partMatrix, partSize, poseAtPivot, quat, uid, vec } from './geometry';
@@ -86,9 +86,9 @@ export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
 export function snapMoveNotice(scene: SceneDocument, moving: ReadonlySet<string>) {
   const { parts, joints } = scene;
   if (moving.size < 2 || !joints.some((j) => j.snap && moving.has(j.childId))) return null;
+  const carriedByAncestor = movingDescendants(joints, moving);
   const drivers = joints.filter(
-    (j) =>
-      isJointConnected(j) && moving.has(j.childId) && !movesWithAncestor(joints, j.childId, moving),
+    (j) => isJointConnected(j) && moving.has(j.childId) && !carriedByAncestor.has(j.childId),
   );
   let held = drivers.filter((j) => j.snap);
   for (const joint of drivers) {

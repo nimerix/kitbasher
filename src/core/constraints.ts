@@ -3,21 +3,32 @@ import { partMatrix, quat, transformFromMatrix, vec } from './geometry';
 import type { Joint, Part } from './types';
 import { applyPinCorrection, hardPinsSatisfied, pinCorrection } from './pins';
 
-export function validateJoint(joints: Joint[], parentId: string, childId: string) {
-  if (parentId === childId) throw new Error('Choose two different parts.');
-  if (joints.some((j) => j.childId === childId))
-    throw new Error('This part already has a parent joint. Remove that joint first.');
-  const descendants = new Set([childId]);
-  let changed = true;
-  while (changed) {
-    changed = false;
-    for (const joint of joints)
-      if (descendants.has(joint.parentId) && !descendants.has(joint.childId)) {
-        descendants.add(joint.childId);
-        changed = true;
-      }
+/** Validate a whole stream in file order, including temporarily released links. */
+export class JointForest {
+  private roots = new Map<string, string>();
+
+  add(parentId: string, childId: string) {
+    if (parentId === childId) throw new Error('Choose two different parts.');
+    if (this.roots.has(childId))
+      throw new Error('This part already has a parent joint. Remove that joint first.');
+    // Only a root can become a child. Linking it within its own tree creates
+    // a cycle. Shorten the path while looking up the proposed parent's root.
+    let root = parentId;
+    while (this.roots.has(root)) {
+      const parent = this.roots.get(root)!;
+      const next = this.roots.get(parent) ?? parent;
+      this.roots.set(root, next);
+      root = next;
+    }
+    if (root === childId) throw new Error('This joint would create a circular assembly.');
+    this.roots.set(childId, root);
   }
-  if (descendants.has(parentId)) throw new Error('This joint would create a circular assembly.');
+}
+
+export function validateJoint(joints: Joint[], parentId: string, childId: string) {
+  const forest = new JointForest();
+  for (const joint of joints) forest.add(joint.parentId, joint.childId);
+  forest.add(parentId, childId);
 }
 
 /** Snap guide ids are scoped to their own part, including in a duplicated assembly. */
@@ -35,40 +46,51 @@ export function validSnapReferences(joint: Joint, parent: Part, child: Part) {
 /** Missing flags in older in-memory documents retain the original anchored behavior. */
 export const isJointConnected = (joint: Joint) => joint.keepConnected !== false;
 
-/** A selected ancestor already carries this part, even if an intermediate part is omitted. */
-export function movesWithAncestor(joints: Joint[], id: string, moving: ReadonlySet<string>) {
-  const checked = new Set<string>();
-  let ancestor = id;
-  while (!checked.has(ancestor)) {
-    checked.add(ancestor);
-    const parent = joints.find((j) => j.childId === ancestor && isJointConnected(j))?.parentId;
-    if (!parent) return false;
-    if (moving.has(parent)) return true;
-    ancestor = parent;
+function childrenByParent(joints: Joint[]) {
+  const children = new Map<string, Joint[]>();
+  for (const joint of joints) {
+    if (!isJointConnected(joint)) continue;
+    const list = children.get(joint.parentId);
+    if (list) list.push(joint);
+    else children.set(joint.parentId, [joint]);
   }
-  return false;
+  return children;
 }
 
-export function connectedPartIds(joints: Joint[], id: string): Set<string> {
-  const ids = new Set([id]);
-  const queue = [id];
-  const active = joints.filter(isJointConnected);
-  while (queue.length) {
-    const current = queue.shift()!;
-    for (const joint of active) {
-      const neighbor =
-        joint.parentId === current
-          ? joint.childId
-          : joint.childId === current
-            ? joint.parentId
-            : null;
-      if (neighbor && !ids.has(neighbor)) {
-        ids.add(neighbor);
-        queue.push(neighbor);
-      }
-    }
+/** A selected ancestor carries all its descendants, even across unselected parts. */
+export function movingDescendants(joints: Joint[], moving: ReadonlySet<string>) {
+  const carried = new Set<string>();
+  if (!joints.length) return carried;
+  const children = childrenByParent(joints);
+  const addChildren = (id: string) => {
+    for (const joint of children.get(id) ?? []) carried.add(joint.childId);
+  };
+  for (const id of moving) addChildren(id);
+  // Set iterators also visit new entries, once each, in insertion order.
+  for (const id of carried) addChildren(id);
+  return carried;
+}
+
+export function connectedParts(joints: Joint[], initial: Iterable<string>) {
+  const ids = new Set(initial);
+  if (!joints.length) return ids;
+  const neighbors = new Map<string, string[]>();
+  const link = (a: string, b: string) => {
+    const list = neighbors.get(a);
+    if (list) list.push(b);
+    else neighbors.set(a, [b]);
+  };
+  for (const joint of joints) {
+    if (!isJointConnected(joint)) continue;
+    link(joint.parentId, joint.childId);
+    link(joint.childId, joint.parentId);
   }
+  for (const id of ids) for (const neighbor of neighbors.get(id) ?? []) ids.add(neighbor);
   return ids;
+}
+
+export function connectedPartIds(joints: Joint[], id: string) {
+  return connectedParts(joints, [id]);
 }
 
 export function translationIsPinned(parts: Part[], joints: Joint[], id: string) {
@@ -97,7 +119,8 @@ export function carriedPartIds(
   return connected;
 }
 
-function sameTransform(a: Part, b: Part) {
+export function sameTransform(a: Part, b: Part) {
+  if (a === b) return true;
   const bMatrix = partMatrix(b);
   return partMatrix(a).elements.every((value, i) => Math.abs(value - bMatrix.elements[i]) < 1e-9);
 }
@@ -148,31 +171,31 @@ export function transformAssembly(
       }
     }
   }
-  const results = new Map(baseline.map((p) => [p.id, p]));
+  const originals = new Map(baseline.map((p) => [p.id, p]));
+  const results = new Map(originals);
   let next = requested;
   if (parentJoint) {
     const parent = results.get(parentJoint.parentId);
     if (parent) next = constrainPart(next, parent, parentJoint);
   }
   results.set(id, next);
-  const queue = [id],
-    visited = new Set<string>();
-  while (queue.length) {
-    const parentId = queue.shift()!;
-    if (visited.has(parentId)) continue;
-    visited.add(parentId);
-    const oldParent = baseline.find((p) => p.id === parentId)!,
+  const children = childrenByParent(active);
+  const visited = new Set([id]);
+  for (const parentId of visited) {
+    const links = children.get(parentId);
+    if (!links) continue;
+    const oldParent = originals.get(parentId)!,
       newParent = results.get(parentId)!;
     const delta = new Matrix4().multiplyMatrices(
       partMatrix(newParent),
       partMatrix(oldParent).invert(),
     );
-    for (const joint of active.filter((j) => j.parentId === parentId)) {
+    for (const joint of links) {
       const child = results.get(joint.childId);
       if (!child) continue;
       const moved = transformFromMatrix(child, delta.clone().multiply(partMatrix(child)));
       results.set(child.id, constrainPart(moved, newParent, joint));
-      queue.push(child.id);
+      visited.add(child.id);
     }
   }
   if (

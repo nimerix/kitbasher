@@ -118,8 +118,11 @@ export function partTree(scene: GroupedScene, query = ''): PartTreeEntry[] {
   const groups = new Map(liveGroups(scene).map((group) => [group.id, group]));
   const members = new Map<string, Part[]>();
   for (const part of scene.parts)
-    if (part.groupId && groups.has(part.groupId))
-      members.set(part.groupId, [...(members.get(part.groupId) ?? []), part]);
+    if (part.groupId && groups.has(part.groupId)) {
+      const list = members.get(part.groupId);
+      if (list) list.push(part);
+      else members.set(part.groupId, [part]);
+    }
   const entries: PartTreeEntry[] = [];
   const placed = new Set<string>();
   for (const part of scene.parts) {
@@ -153,11 +156,18 @@ export function selectionRange(
   anchor: string | null | undefined,
   target: string[],
 ) {
-  const at = target.map((id) => order.indexOf(id)).filter((index) => index >= 0);
   const from = anchor ? order.indexOf(anchor) : -1;
-  if (!at.length || from < 0) return target;
-  const low = Math.min(from, ...at),
-    high = Math.max(from, ...at);
+  if (from < 0) return target;
+  const pending = new Set(target);
+  const count = pending.size;
+  let low = from,
+    high = from;
+  for (let i = 0; pending.size && i < order.length; i++) {
+    if (!pending.delete(order[i])) continue;
+    low = Math.min(low, i);
+    high = Math.max(high, i);
+  }
+  if (pending.size === count) return target;
   const range = order.slice(low, high + 1);
   if (from === high) return range.reverse();
   return [order[from], ...range.filter((id) => id !== order[from])];

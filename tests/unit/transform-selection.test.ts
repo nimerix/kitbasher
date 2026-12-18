@@ -44,6 +44,28 @@ beforeEach(() => {
 afterEach(() => useEditor.setState(original, true));
 
 describe('precise transform adjustments', () => {
+  it('applies independent poses in order, leaving locked and sub-tolerance parts untouched', () => {
+    setup([part('a'), part('b'), part('c', { locked: true }), part('d')]);
+    const before = state().scene.parts;
+    state().transformMany([
+      { id: 'a', patch: { position: [5, 0, 0] } },
+      { id: 'c', patch: { position: [4, 0, 0] } },
+      { id: 'missing', patch: { position: [3, 0, 0] } },
+      { id: 'b', patch: { position: [1e-10, 0, 0] } },
+      { id: 'a', patch: { scale: [2, 2, 2] } },
+      { id: 'd', patch: { position: [1, 2, 3] } },
+    ]);
+    const [a, b, c, d] = state().scene.parts;
+    expect(a.position).toEqual(before[0].position);
+    expect(a.scale).toEqual([2, 2, 2]);
+    expect(b).toBe(before[1]);
+    expect(c).toBe(before[2]);
+    expect(d.position).toEqual([1, 2, 3]);
+    expect(state().past).toHaveLength(1);
+    state().undo();
+    expect(state().scene.parts).toEqual(before);
+  });
+
   it.each(['translate', 'rotate', 'scale'] as const)(
     'keeps the %s tool through undo and redo',
     (tool) => {

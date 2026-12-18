@@ -1,4 +1,4 @@
-import { constrainPart, isJointConnected, validateJoint, validSnapReferences } from './constraints';
+import { constrainPart, isJointConnected, JointForest, validSnapReferences } from './constraints';
 import { partMatrix, triangleCount } from './geometry';
 import { solvePlaneConstraints, validatePlaneConstraints } from './plane-constraints';
 import { sceneMetadata } from './scene-file';
@@ -330,21 +330,15 @@ function sameTransform(a: Part, b: Part) {
  * and plane constraints are solved. Throws if the relationships themselves conflict.
  */
 export function reconcile(scene: SceneDocument): SceneDocument {
-  const checked: Joint[] = [];
-  for (const joint of scene.joints) {
-    validateJoint(checked, joint.parentId, joint.childId);
-    checked.push(joint);
-  }
-  validatePlaneConstraints(scene);
+  const forest = new JointForest();
+  for (const joint of scene.joints) forest.add(joint.parentId, joint.childId);
+  const order = validatePlaneConstraints(scene);
   const parts = new Map(scene.parts.map((part) => [part.id, part]));
   const connected = scene.joints.filter(isJointConnected);
   const parentJoint = new Map(connected.map((joint) => [joint.childId, joint]));
-  const depth = (id: string) => {
-    let levels = 0;
-    for (let joint = parentJoint.get(id); joint; joint = parentJoint.get(joint.parentId)) levels++;
-    return levels;
-  };
-  for (const joint of [...connected].sort((a, b) => depth(a.childId) - depth(b.childId))) {
+  for (const id of order) {
+    const joint = parentJoint.get(id);
+    if (!joint) continue;
     const child = parts.get(joint.childId)!;
     if (child.locked) continue;
     const seated = constrainPart(child, parts.get(joint.parentId)!, joint);

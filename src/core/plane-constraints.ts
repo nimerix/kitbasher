@@ -72,20 +72,33 @@ export function validatePlaneConstraints(scene: SceneDocument) {
   const visited = new Set<string>(),
     visiting = new Set<string>(),
     order: string[] = [];
-  const visit = (id: string) => {
+  // Preserve depth-first ordering on long assemblies without using the call
+  // stack or shifting the whole result for every completed part.
+  const stack: { id: string; children: Iterator<string> }[] = [];
+  const enter = (id: string) => {
     if (visiting.has(id))
       throw new Error(
         'This relationship would create a circular dependency. Choose the same moving/target direction as the existing joints and constraints.',
       );
     if (visited.has(id)) return;
     visiting.add(id);
-    for (const child of edges.get(id) ?? []) visit(child);
-    visiting.delete(id);
-    visited.add(id);
-    order.unshift(id);
+    stack.push({ id, children: (edges.get(id) ?? []).values() });
   };
-  for (const id of ids) visit(id);
-  return order;
+  for (const id of ids) {
+    enter(id);
+    while (stack.length) {
+      const frame = stack[stack.length - 1];
+      const child = frame.children.next();
+      if (!child.done) enter(child.value);
+      else {
+        visiting.delete(frame.id);
+        visited.add(frame.id);
+        order.push(frame.id);
+        stack.pop();
+      }
+    }
+  }
+  return order.reverse();
 }
 
 export function constraintsFromPatches(

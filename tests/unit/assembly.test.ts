@@ -27,11 +27,12 @@ import {
 } from '../../src/core/geometry';
 import {
   anchorError,
+  connectedPartIds,
   constrainPart,
   transformAssembly,
   validateJoint,
 } from '../../src/core/constraints';
-import { parseScene } from '../../src/core/scene-file';
+import { parseScene, parseSceneDocument } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
 import {
   arrangeForPrint,
@@ -223,6 +224,32 @@ describe('anchored joint constraints', () => {
     expect(() => validateJoint([joint()], 'b', 'a')).toThrow('circular');
     expect(() => validateJoint([joint()], 'c', 'b')).toThrow('already');
     expect(() => validateJoint([], 'a', 'a')).toThrow('different');
+  });
+  it('checks reversed joint chains including released joints before moving them', () => {
+    const base = part();
+    const parts = Array.from({ length: 12000 }, (_, i) => ({ ...base, id: String(i) }));
+    const joints = parts
+      .slice(1)
+      .map((p, i) => joint(String(i), p.id))
+      .reverse();
+    const data = { format: 'kitbasher', version: 1, units: 'mm', name: 'Chain', parts, joints };
+    const open = () => parseSceneDocument(data, 1, () => base.geometry);
+    expect(open().joints).toHaveLength(parts.length - 1);
+    joints.push({ ...joint('11999', '0'), keepConnected: false });
+    expect(open).toThrow('circular');
+    joints[joints.length - 1] = joint('0', '11999');
+    expect(open).toThrow('already has a parent');
+  });
+  it('traverses an assembly in joint order without crossing released links', () => {
+    const joints = [
+      joint('b', 'c'),
+      joint('a', 'b'),
+      joint('b', 'd'),
+      joint('a', 'e'),
+      { ...joint('d', 'f'), keepConnected: false },
+    ];
+    expect([...connectedPartIds(joints, 'b')]).toEqual(['b', 'c', 'a', 'd', 'e']);
+    expect([...connectedPartIds(joints, 'f')]).toEqual(['f']);
   });
   it('does not move a directly locked part', () => {
     const a = { ...part(), locked: true };

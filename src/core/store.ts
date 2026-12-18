@@ -32,10 +32,11 @@ import { hasAssemblyLinks } from './cut';
 import { markInteraction } from './display-performance';
 import {
   anchorError,
-  connectedPartIds,
+  connectedParts,
   constrainPart,
   isJointConnected,
-  movesWithAncestor,
+  movingDescendants,
+  sameTransform,
   transformAssembly,
   validateJoint,
 } from './constraints';
@@ -5663,15 +5664,18 @@ export const useEditor = create<EditorState>((set, get) => ({
   ) =>
     set((state) => {
       const ids = new Set(patches.map((p) => p.id));
-      const driven = patches.filter(({ id }) => {
-        if (movesWithAncestor(state.scene.joints, id, ids)) return false;
-        const part = state.scene.parts.find((p) => p.id === id);
-        return !!part && !part.locked;
+      const carried = ids.size > 1 ? movingDescendants(state.scene.joints, ids) : undefined;
+      const indexes =
+        patches.length > 1 ? new Map(state.scene.parts.map((part, i) => [part.id, i])) : undefined;
+      const driven = patches.flatMap(({ id, patch }) => {
+        if (carried?.has(id)) return [];
+        const index = indexes
+          ? (indexes.get(id) ?? -1)
+          : state.scene.parts.findIndex((p) => p.id === id);
+        const part = state.scene.parts[index];
+        return !part || part.locked ? [] : [{ id, patch, index, part }];
       });
-      const target = driven.map(({ id, patch }) => ({
-        ...state.scene.parts.find((p) => p.id === id)!,
-        ...patch,
-      }));
+      const target = driven.map(({ part, patch }) => ({ ...part, ...patch }));
       const moving =
         patches.length === 1 &&
         driven.length === 1 &&
@@ -5682,18 +5686,36 @@ export const useEditor = create<EditorState>((set, get) => ({
       const move = moving ? snapMove(state, target[0], snapDrag) : undefined;
       if (move) target[0] = move.pose;
       const scene = move?.scene ?? state.scene;
+      // Independent poses need just one copy of the parts array per trial,
+      // including the intermediate poses tried by No clip. Keep joint and pin
+      // corrections on their normal sequential path.
+      const independent =
+        !move &&
+        !scene.joints.some(
+          (j) => isJointConnected(j) && (ids.has(j.parentId) || ids.has(j.childId)),
+        ) &&
+        target.every(
+          (p, i) =>
+            p.id === driven[i].id && !p.locked && !p.pins?.length && !driven[i].part.pins?.length,
+        );
       const place = (poses: Part[]) => {
         let parts = scene.parts;
-        driven.forEach(({ id }, i) => {
-          parts = transformAssembly(parts, scene.joints, id, poses[i], { moveConnected });
+        driven.forEach(({ id, index }, i) => {
+          if (!independent) {
+            parts = transformAssembly(parts, scene.joints, id, poses[i], { moveConnected });
+          } else if (!sameTransform(parts[index], poses[i])) {
+            if (parts === scene.parts) parts = parts.slice();
+            parts[index] = poses[i];
+          }
         });
         return solvePlaneConstraints(scene, parts);
       };
       let releaseBaseline: Part[] | undefined;
       if (settle && baseline) {
         const original = new Map(baseline.map((part) => [part.id, part]));
-        const related = new Set(
-          driven.flatMap(({ id }) => [...connectedPartIds(scene.joints, id)]),
+        const related = connectedParts(
+          scene.joints,
+          driven.map(({ id }) => id),
         );
         releaseBaseline = state.scene.parts.map((part) => {
           const start = original.get(part.id);
@@ -5736,9 +5758,8 @@ export const useEditor = create<EditorState>((set, get) => ({
       const firstPreview = preview && sceneChanged && state.scene === state.freeTransform?.baseline;
       let notice: string | null = null;
       if (moveConnected && ids.size > 1 && (firstMove || firstPreview)) {
-        const requested = driven.find(({ id, patch }) => {
+        const requested = driven.find(({ part, patch }) => {
           if (!patch.position || patch.quaternion || patch.scale) return false;
-          const part = state.scene.parts.find((p) => p.id === id)!;
           return patch.position.some((value, i) => Math.abs(value - part.position[i]) > 1e-9);
         });
         if (requested) {
@@ -5759,14 +5780,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (afterReleasedSculpt(() => get().patchParts(ids, patch, checkpoint))) return;
     set((state) => {
       const keys = Object.keys(patch) as (keyof Part)[];
+      const targets = new Set(ids);
       const differs = (part: Part) =>
-        ids.includes(part.id) && keys.some((key) => part[key] !== patch[key]);
+        targets.has(part.id) && keys.some((key) => part[key] !== patch[key]);
       if (!state.scene.parts.some(differs)) return {};
       return changed(
         state,
         {
           ...state.scene,
-          parts: state.scene.parts.map((p) => (ids.includes(p.id) ? { ...p, ...patch } : p)),
+          parts: state.scene.parts.map((p) => (targets.has(p.id) ? { ...p, ...patch } : p)),
         },
         checkpoint,
       );

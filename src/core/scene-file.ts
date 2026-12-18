@@ -1,6 +1,6 @@
 import type { BufferGeometry } from 'three';
 import { binaryGeometry, deserializeGeometry, triangleCount } from './geometry';
-import { validateJoint, validSnapReferences } from './constraints';
+import { JointForest, validSnapReferences } from './constraints';
 import { hexColor } from './appearance';
 import { sanitizeLighting } from './lighting';
 import { meshCodecs, packedMesh, unpackMesh, validatePacked } from './mesh-pack';
@@ -325,22 +325,24 @@ export function parseSceneDocument(
   }
   // Groups only organize the editor, so a bad one is dropped rather than refusing the scene.
   const groups: PartGroup[] = [];
+  const groupIds = new Set<string>();
   for (const group of Array.isArray(data.groups) ? data.groups : [])
     if (
       group &&
       typeof group.id === 'string' &&
       group.id &&
       typeof group.name === 'string' &&
-      !groups.some((known) => known.id === group.id)
-    )
+      !groupIds.has(group.id)
+    ) {
       groups.push({ id: group.id, name: group.name });
-  const groupIds = new Set(groups.map((group) => group.id));
-  const ids = new Set<string>();
+      groupIds.add(group.id);
+    }
+  const byId = new Map<string, Part>();
   const parts = data.parts.map((p) => {
     if (
       !p ||
       typeof p.id !== 'string' ||
-      ids.has(p.id) ||
+      byId.has(p.id) ||
       typeof p.name !== 'string' ||
       !finiteTuple(p.position, 3) ||
       !finiteTuple(p.quaternion, 4) ||
@@ -425,9 +427,8 @@ export function parseSceneDocument(
         } else throw invalid();
       }
     }
-    ids.add(p.id);
     const { displayColor, groupId, ...rest } = p;
-    return {
+    const part = {
       ...rest,
       // Editor-only, so a bad value is dropped rather than refusing the scene.
       ...(typeof displayColor === 'string' && hexColor.test(displayColor) ? { displayColor } : {}),
@@ -435,17 +436,20 @@ export function parseSceneDocument(
       source: typeof p.source === 'string' ? p.source : 'Scene',
       geometry,
     };
+    byId.set(p.id, part);
+    return part;
   });
   const jointIds = new Set<string>(),
-    joints: Joint[] = [];
+    joints: Joint[] = [],
+    forest = new JointForest();
   for (const j of data.joints) {
     if (
       !j ||
       typeof j.id !== 'string' ||
       jointIds.has(j.id) ||
       typeof j.name !== 'string' ||
-      !ids.has(j.parentId) ||
-      !ids.has(j.childId) ||
+      !byId.has(j.parentId) ||
+      !byId.has(j.childId) ||
       !finiteTuple(j.parentAnchor, 3) ||
       !finiteTuple(j.childAnchor, 3) ||
       !finiteTuple(j.restRotation, 4) ||
@@ -458,12 +462,12 @@ export function parseSceneDocument(
       throw new Error('The scene contains an invalid joint.');
     }
     if (j.snap !== undefined) {
-      const child = parts.find((p) => p.id === j.childId)!;
-      const parent = parts.find((p) => p.id === j.parentId)!;
+      const child = byId.get(j.childId)!;
+      const parent = byId.get(j.parentId)!;
       if (!validSnapReferences(j, parent, child))
         throw new Error('The scene contains an invalid snap connection.');
     }
-    validateJoint(joints, j.parentId, j.childId);
+    forest.add(j.parentId, j.childId);
     joints.push({ ...j, keepConnected: j.keepConnected ?? true });
     jointIds.add(j.id);
   }
@@ -506,6 +510,6 @@ export function parseSceneDocument(
   };
   const live = liveGroups({ parts, groups });
   if (live.length) scene.groups = live;
-  validatePlaneConstraints(scene);
+  if (constraints.length) validatePlaneConstraints(scene);
   return scene;
 }
