@@ -22,6 +22,14 @@ export function normalPairs(
   // bound. Rebuild after a flip in the same allocation if the actual
   // number of pairs fits, even when the degree bound went up slightly.
   const kernel = reuse?.first.length === n ? reuse : filterKernel(n, capacity);
+  if (kernel) {
+    const size = kernel.buildPairs(faceStart, faces, corners);
+    if (size !== null) {
+      if (size < 0) return null;
+      const { start, ids, first, values } = kernel;
+      return { start, ids, first, values, bias: kernel.bias.subarray(0, size), kernel };
+    }
+  }
   // A compiled pass has one 128 MiB limit including its face geometry.
   // The portable pass keeps its separate adjacency budget.
   if (!kernel && capacity * 12 + 20 * n + 4 > 64 * 1024 * 1024) return null;

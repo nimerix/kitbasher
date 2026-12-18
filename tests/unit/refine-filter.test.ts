@@ -63,6 +63,53 @@ it('reuses only a workspace that can fit every distinct pair', () => {
   expect(rows.ids[n - 1]).toBe(n - 2);
 });
 
+it('keeps weights across blocks when the last rows only reference earlier pairs', () => {
+  // Fill the table exactly, then visit the same pairs in reverse for
+  // several complete blocks and one partial block.
+  const half = 2051,
+    n = 2 * half;
+  const start = Uint32Array.from({ length: 3 * half + 1 }, (_, i) => 2 * i);
+  const faces = Uint32Array.from({ length: 3 * n }, (_, i) => Math.floor(i / 6) + (i % 2) * half);
+  const corners = Uint32Array.from({ length: 3 * n }, (_, i) => i % (3 * half));
+  const kernel = filterKernel(n, n)!;
+  const rows = filter.normalPairs(start, faces, corners, kernel)!;
+  expect(rows.kernel).toBe(kernel);
+  expect(rows.bias.length).toBe(half);
+  try {
+    vi.stubGlobal('WebAssembly', undefined);
+    const reference = filter.normalPairs(start, faces, corners)!;
+    expect(reference.kernel).toBeNull();
+    expect(rows.start).toEqual(reference.start);
+    expect(rows.first).toEqual(reference.first);
+    expect(rows.ids).toEqual(reference.ids.subarray(0, n));
+    const normals = Float64Array.from({ length: 3 * n }, (_, i) => Math.sin(i));
+    const area = Float64Array.from({ length: n }, (_, i) => 1 + (i % 5));
+    const progress = vi.fn();
+    for (const rounds of [1, 4, 5]) {
+      const centre = Float64Array.from(normals, (x) => (x * rounds) / 3);
+      const actual = filter.filterPairs(rows, normals, centre, area, 0.1, 0.3, rounds, progress);
+      const expected = filter.filterPairs(
+        reference,
+        normals.slice(),
+        centre,
+        area,
+        0.1,
+        0.3,
+        rounds,
+        () => {},
+      );
+      expect(
+        Buffer.from(actual.buffer, actual.byteOffset, actual.byteLength).equals(
+          Buffer.from(expected.buffer),
+        ),
+      ).toBe(true);
+    }
+    expect(progress).toHaveBeenCalledTimes(10);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
 it('bounds the table when many triangles share one vertex or edge', () => {
   const { mesh, topology, step, noise } = modelOf(new SphereGeometry(2, 128, 48));
   const run = () =>

@@ -195,88 +195,141 @@ double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
     return strength * clamp01((nearest - 0.55) / 0.35) * max(-limit, min(limit, height));
 }
 
-// Use the host's exponential so the bilateral weights round exactly as in JS.
-__attribute__((import_module("env"), import_name("exp")))
-extern double host_exp(double);
+typedef double v2 __attribute__((ext_vector_type(2)));
+// Two parallel lanes for X and Y, with the same 24-byte stride as the
+// caller's double-precision XYZ arrays. Preserve the sum order in each lane.
+typedef struct __attribute__((packed, aligned(8))) {
+    v2 xy;
+    double z;
+} Triplet;
+_Static_assert(sizeof(Triplet) == 24, "XYZ stride");
+
+// See normalPairs in refine-filter.ts. Record the incoming list in the space
+// that will hold pair weights. Each earlier neighbour then has a direct link
+// when we visit it in reverse. Return -1 if a reused table is too small.
+int pairs(u32 n, u32 capacity, const u32 *restrict row, const u32 *restrict faces,
+          const u32 *restrict corner, u32 *restrict start, u32 *restrict ids, u32 *restrict first,
+          u32 *restrict incoming, u32 *restrict stamp) {
+    u32 *prior = stamp + n, *lookup = stamp + 2 * n;
+    for (u32 i = 0; i < n; i++)
+        stamp[i] = prior[i] = ~0u;
+    u32 count = 0, total = 0;
+    start[0] = 0;
+    for (u32 f = 0; f < n; f++) {
+        for (u32 j = prior[f]; j != ~0u; j = incoming[2 * j + 1])
+            lookup[incoming[2 * j]] = j;
+        first[f] = total;
+        stamp[f] = f;
+        for (u32 k = 3 * f; k < 3 * f + 3; k++) {
+            const u32 v = corner[k];
+            for (u32 i = row[v]; i < row[v + 1]; i++) {
+                const u32 g = faces[i];
+                if (stamp[g] == f) continue;
+                stamp[g] = f;
+                if (count >= capacity * 2) return -1;
+                if (g > f) {
+                    if (total >= capacity || total - first[f] >= 4096) return -1;
+                    ids[count] = g;
+                    incoming[2 * total] = f;
+                    incoming[2 * total + 1] = prior[g];
+                    prior[g] = total++;
+                } else ids[count] = g | ((lookup[g] - first[g]) << 20);
+                count++;
+            }
+        }
+        start[f + 1] = count;
+    }
+    return total;
+}
 
 // The low 20 bits identify the neighbouring face. Reverse visits use the
 // high 12 bits to recover its earlier weight without a second lookup table.
-void bias(u32 n, const u32 *start, const u32 *ids, const double *centre,
-          double spatial, double *bias) {
+// Both bias and logWeights write before conditionally advancing the cursor.
+// Only the first visit (g > f) consumes a slot. A later pair overwrites a
+// reverse visit, or it lands in the spare double after the last pair.
+void bias(u32 n, const u32 *start, const u32 *ids, const double *centre, double spatial, double *bias) {
     u32 cursor = 0;
     for (u32 f = 0; f < n; f++) {
-        const double x = centre[3*f], y = centre[3*f+1], z = centre[3*f+2];
-        for (u32 i = start[f]; i < start[f+1]; i++) {
+        const double x = centre[3 * f], y = centre[3 * f + 1], z = centre[3 * f + 2];
+        for (u32 i = start[f]; i < start[f + 1]; i++) {
             const u32 g = ids[i] & 0xfffff;
-            if (g <= f) continue;
-            const double dx = centre[3*g] - x;
-            const double dy = centre[3*g+1] - y;
-            const double dz = centre[3*g+2] - z;
-            bias[cursor++] = -(dx*dx + dy*dy + dz*dz) * spatial;
+            const double dx = centre[3 * g] - x;
+            const double dy = centre[3 * g + 1] - y;
+            const double dz = centre[3 * g + 2] - z;
+            bias[cursor] = -(dx * dx + dy * dy + dz * dz) * spatial;
+            cursor += g > f;
         }
     }
 }
 
-void bilateral(u32 n, const u32 *start, const u32 *ids, const u32 *first,
-               const double *bias, double *values, const double *area,
-               double similar, const double *current, double *next) {
-    u32 cursor = 0;
-    for (u32 f = 0; f < n; f++) {
-        const double nx = current[3*f], ny = current[3*f+1], nz = current[3*f+2];
-        double sx = area[f]*nx, sy = area[f]*ny, sz = area[f]*nz;
-        for (u32 i = start[f]; i < start[f+1]; i++) {
+u32 logWeights(u32 begin, u32 end, const u32 *restrict start, const u32 *restrict ids,
+               const u32 *restrict first, const double *restrict bias, double *restrict values,
+               double similar, const double *restrict current) {
+    u32 cursor = first[begin];
+    for (u32 f = begin; f < end; f++) {
+        const double x = current[3 * f], y = current[3 * f + 1], z = current[3 * f + 2];
+        for (u32 i = start[f]; i < start[f + 1]; i++) {
             const u32 g = ids[i] & 0xfffff;
-            const double x = current[3*g], y = current[3*g+1], z = current[3*g+2];
-            double w;
-            if (g > f) {
-                const double dx = x - nx, dy = y - ny, dz = z - nz;
-                w = host_exp(bias[cursor] - (dx*dx + dy*dy + dz*dz) * similar);
-                values[cursor++] = w;
-            } else {
-                w = values[first[g] + (ids[i] >> 20)];
-            }
-            w *= area[g];
-            sx += w*x;
-            sy += w*y;
-            sz += w*z;
+            const double dx = current[3 * g] - x, dy = current[3 * g + 1] - y,
+                         dz = current[3 * g + 2] - z;
+            values[cursor] = bias[cursor] - (dx * dx + dy * dy + dz * dz) * similar;
+            cursor += g > f;
         }
-        const double len = __builtin_sqrt(sx*sx + sy*sy + sz*sz);
-        const double k = len > 0 ? 1/len : 0;
-        next[3*f] = sx*k;
-        next[3*f+1] = sy*k;
-        next[3*f+2] = sz*k;
+    }
+    return cursor;
+}
+
+void bilateral(u32 begin, u32 n, const u32 *restrict start, const u32 *restrict ids,
+               const u32 *restrict first, const double *restrict values, const double *restrict area,
+               const Triplet *restrict current, Triplet *restrict next) {
+    u32 cursor = first[begin];
+    for (u32 f = begin; f < n; f++) {
+        const Triplet p = current[f];
+        v2 xy = area[f] * p.xy;
+        double z = area[f] * p.z;
+        for (u32 i = start[f]; i < start[f + 1]; i++) {
+            const u32 id = ids[i], g = id & 0xfffff;
+            const Triplet q = current[g];
+            const u32 stored = first[g] + (id >> 20);
+            const u32 fresh = g > f;
+            const u32 slot = fresh ? cursor : stored;
+            cursor += fresh;
+            const double w = values[slot] * area[g];
+            xy += w * q.xy;
+            z += w * q.z;
+        }
+        const double length = __builtin_sqrt(xy.x * xy.x + xy.y * xy.y + z * z);
+        const double scale = length > 0 ? 1 / length : 0;
+        next[f] = (Triplet){xy * scale, z * scale};
     }
 }
 
 // Freeze the centroids once per pass. Updating positions in place is then
 // independent of vertex order. The faces in each row remain in input order.
-void fit(u32 n, u32 vertices, u32 rounds, double *restrict p,
-         const double *restrict normal, const float *restrict weight,
-         const u32 *restrict corners, const u32 *restrict start,
-         const u32 *restrict faces, double *restrict centre) {
+void fit(u32 n, u32 vertices, u32 rounds, Triplet *restrict p, const Triplet *restrict normal,
+         const float *restrict weight, const u32 *restrict corners, const u32 *restrict start,
+         const u32 *restrict faces, Triplet *restrict centre) {
     for (u32 r = 0; r < rounds; r++) {
-        for (u32 f = 0; f < 3*n; f += 3) {
-            const u32 a = corners[f]*3, b = corners[f+1]*3, c = corners[f+2]*3;
-            for (u32 j = 0; j < 3; j++)
-                centre[f+j] = (p[a+j] + p[b+j] + p[c+j]) / 3;
+        for (u32 f = 0; f < n; f++) {
+            const Triplet a = p[corners[3 * f]], b = p[corners[3 * f + 1]], c = p[corners[3 * f + 2]];
+            centre[f] = (Triplet){(a.xy + b.xy + c.xy) / 3.0, (a.z + b.z + c.z) / 3};
         }
         for (u32 v = 0; v < vertices; v++) {
             if (!weight[v]) continue;
-            const u32 i = 3*v, begin = start[v], end = start[v+1];
-            const double px = p[i], py = p[i+1], pz = p[i+2];
-            double dx = 0, dy = 0, dz = 0;
+            const u32 begin = start[v], end = start[v + 1];
+            const Triplet current = p[v];
+            v2 xy = {0, 0};
+            double z = 0;
             for (u32 j = begin; j < end; j++) {
-                const u32 k = 3*faces[j];
-                const double nx = normal[k], ny = normal[k+1], nz = normal[k+2];
-                const double d = nx*(centre[k] - px) + ny*(centre[k+1] - py) + nz*(centre[k+2] - pz);
-                dx += d*nx;
-                dy += d*ny;
-                dz += d*nz;
+                const u32 k = faces[j];
+                const Triplet m = normal[k], q = centre[k];
+                const v2 d = m.xy * (q.xy - current.xy);
+                const double depth = d.x + d.y + m.z * (q.z - current.z);
+                xy += m.xy * depth;
+                z += m.z * depth;
             }
-            const double scale = 1.0 / (end-begin);
-            p[i] = px + dx*scale;
-            p[i+1] = py + dy*scale;
-            p[i+2] = pz + dz*scale;
+            const double scale = 1.0 / (end - begin);
+            p[v] = (Triplet){current.xy + xy * scale, current.z + z * scale};
         }
     }
 }
@@ -382,8 +435,6 @@ void diffuse(u32 count, const u32 *restrict start, const u32 *restrict neighbour
         to[v] = keep * from[v] + spread * sum / (degree ? degree : 1);
     }
 }
-
-typedef double v2 __attribute__((ext_vector_type(2)));
 
 // Differential columns for two neighbouring parameter perturbations.
 // SIMD works across columns, preserving the addition order over samples.
@@ -498,14 +549,6 @@ void bendBlur(u32 count, const u32 *restrict start, const u32 *restrict neighbou
         to[v] = from[v] * 0.25 + mix * sum;
     }
 }
-
-// Two parallel lanes for X and Y, with the same 24-byte stride as the
-// caller's double-precision XYZ arrays. Preserve the sum order in each lane.
-typedef struct __attribute__((packed, aligned(8))) {
-    v2 xy;
-    double z;
-} Triplet;
-_Static_assert(sizeof(Triplet) == 24, "XYZ stride");
 
 static inline Triplet neighbours3(const Triplet *field, const u32 *row, const u32 *extra, u32 degree) {
     Triplet sum = {{0, 0}, 0};

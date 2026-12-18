@@ -13,7 +13,9 @@ for (const [name, exports] of Object.entries({
     'ring',
     'gather',
     'sharpen',
+    'pairs',
     'bias',
+    'logWeights',
     'bilateral',
     'fit',
     'relax',
@@ -70,7 +72,7 @@ for (const [name, exports] of Object.entries({
     const bytes = readFileSync(wasm);
     const memory = new WebAssembly.Memory({ initial: 2 });
     const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
-      env: { memory, exp: Math.exp, hypot: Math.hypot },
+      env: { memory, hypot: Math.hypot },
     });
     if (instance.exports.__heap_base.value > 65536)
       throw new Error(name + ' kernel exceeds its reserved page');

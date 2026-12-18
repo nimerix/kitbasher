@@ -180,18 +180,21 @@ export function smoothingKernel(count: number, edges: number, radius: number) {
  * The degree bound is even, so both banks of doubles are aligned. */
 export function filterKernel(count: number, capacity: number) {
   if (count < 4096) return null;
-  const kernel = createKernel(12 * capacity + 64 * count + 4);
+  // Each unordered pair can be visited twice. Bias and logWeights in
+  // refine.c each need one extra double for trailing reverse visits.
+  const kernel = createKernel(12 * capacity + 64 * count + 4 + 2 * 8);
   if (!kernel) return null;
   const { buffer, exports } = kernel;
   const values = new Float64Array(buffer, page, capacity / 2),
-    bias = new Float64Array(buffer, page + capacity * 4, capacity / 2),
-    normals = new Float64Array(buffer, page + capacity * 8, 3 * count),
+    bias = new Float64Array(buffer, values.byteOffset + values.byteLength + 8, capacity / 2),
+    normals = new Float64Array(buffer, bias.byteOffset + bias.byteLength + 8, 3 * count),
     centres = new Float64Array(buffer, normals.byteOffset + 24 * count, 3 * count),
     areas = new Float64Array(buffer, centres.byteOffset + 24 * count, count),
     start = new Uint32Array(buffer, areas.byteOffset + 8 * count, count + 1),
     ids = new Uint32Array(buffer, start.byteOffset + start.byteLength, capacity),
     first = new Uint32Array(buffer, ids.byteOffset + ids.byteLength, count);
   const prepare = exports.bias as (...args: number[]) => void;
+  const logWeights = exports.logWeights as (...args: number[]) => number;
   const bilateral = exports.bilateral as (...args: number[]) => void;
   function filter(
     normal: Float64Array,
@@ -209,18 +212,45 @@ export function filterKernel(count: number, capacity: number) {
     let current = normals,
       next = centres;
     for (let round = 0; round < rounds; round++) {
-      bilateral(
-        count,
-        start.byteOffset,
-        ids.byteOffset,
-        first.byteOffset,
-        bias.byteOffset,
-        values.byteOffset,
-        areas.byteOffset,
-        similar,
-        current.byteOffset,
-        next.byteOffset,
-      );
+      // Use the host's Math.exp for the same rounding as the portable
+      // path. Cross the Wasm boundary by block instead of once per pair.
+      for (let row = 0; row < count; row += 512) {
+        const end = Math.min(row + 512, count);
+        const to = logWeights(
+          row,
+          end,
+          start.byteOffset,
+          ids.byteOffset,
+          first.byteOffset,
+          bias.byteOffset,
+          values.byteOffset,
+          similar,
+          current.byteOffset,
+        );
+        let j = first[row];
+        for (; j + 3 < to; j += 4) {
+          const x = values[j],
+            y = values[j + 1],
+            z = values[j + 2],
+            w = values[j + 3];
+          values[j] = Math.exp(x);
+          values[j + 1] = Math.exp(y);
+          values[j + 2] = Math.exp(z);
+          values[j + 3] = Math.exp(w);
+        }
+        for (; j < to; j++) values[j] = Math.exp(values[j]);
+        bilateral(
+          row,
+          end,
+          start.byteOffset,
+          ids.byteOffset,
+          first.byteOffset,
+          values.byteOffset,
+          areas.byteOffset,
+          current.byteOffset,
+          next.byteOffset,
+        );
+      }
       [current, next] = [next, current];
       progress();
     }
@@ -247,8 +277,33 @@ export function filterKernel(count: number, capacity: number) {
     position.set(new Float64Array(buffer, p, position.length));
     return true;
   }
+
+  function buildPairs(faceStart: Uint32Array, faces: Uint32Array, corners: Uint32Array) {
+    // Borrow the not-yet-written face geometry for the inputs and three
+    // count-sized scratch arrays. Sparse graphs can still build in JS.
+    const needed = faceStart.byteLength + faces.byteLength + corners.byteLength + 12 * count;
+    if (needed > start.byteOffset - normals.byteOffset) return null;
+    const [row, facesAt, cs, scratch] = copyArrays(buffer, normals.byteOffset, [
+      faceStart,
+      faces,
+      corners,
+    ]);
+    const build = exports.pairs as (...args: number[]) => number;
+    return build(
+      count,
+      values.length,
+      row,
+      facesAt,
+      cs,
+      start.byteOffset,
+      ids.byteOffset,
+      first.byteOffset,
+      values.byteOffset,
+      scratch,
+    );
+  }
   const geometry = { normal: normals, centre: centres, area: areas };
-  return { values, bias, start, ids, first, geometry, filter, fit, scratch: kernel };
+  return { values, bias, start, ids, first, geometry, filter, fit, buildPairs, scratch: kernel };
 }
 
 /** On dense reconstruction passes, keep all rounds in the same private memory.
