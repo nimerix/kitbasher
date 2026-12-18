@@ -1,10 +1,19 @@
-import { Box3, BufferGeometry, DoubleSide, Line3, Matrix3, Matrix4, Quaternion, Ray } from 'three';
-import { pointQuery } from './point-query';
-import { Triangle, Vector3 } from 'three';
+import {
+  Box3,
+  BufferGeometry,
+  Line3,
+  Matrix3,
+  Matrix4,
+  Quaternion,
+  Ray,
+  Triangle,
+  Vector3,
+} from 'three';
 import { Matrix, solve } from 'ml-matrix';
 import type { MeshBVH } from 'three-mesh-bvh';
 import { isJointConnected } from './constraints';
 import { partMatrix, quat, triangleCount, vec } from './geometry';
+import { pointQuery, type SurfaceQuery } from './point-query';
 import { readFace } from './surfaces';
 import type { ClipSettings, Joint, Part } from './types';
 import { buildSpatialIndex, workerIndexTriangles } from './spatial-index';
@@ -318,15 +327,7 @@ function facesAround(tree: MeshBVH, at: Vector3, epsilon: number, normal: Vector
   return normal.lengthSq() > 0;
 }
 
-/** Counts surface crossings along a ray, which also holds for parts made of overlapping shells. */
-function enclosed(tree: MeshBVH, origin: Vector3, direction: Vector3) {
-  ray.origin.copy(origin);
-  ray.direction.copy(direction);
-  let winding = 0;
-  for (const hit of tree.raycast(ray, DoubleSide))
-    winding += Math.sign(hit.face!.normal.dot(direction));
-  return winding > 0;
-}
+const crossing = { point: new Vector3(), normal: new Vector3(), distance: 0, faceIndex: 0 };
 
 /**
  * How clear each sample was when last measured, in the other part's own space. A sample cannot
@@ -371,16 +372,16 @@ interface Exit {
  * nearest first. Finding the true nearest surface from that deep costs far more on a dense scan.
  * Returns nothing for a point that is outside, which never sees the inside of a face first.
  */
-function exitsFrom(tree: MeshBVH, origin: Vector3, behind: Vector3) {
+function exitsFrom(query: SurfaceQuery, origin: Vector3, behind: Vector3) {
   const exits: (Exit & { distance: number })[] = [];
   ray.origin.copy(origin);
   for (let i = 0; i < 7; i++) {
     ray.direction.copy(i ? axes[i - 1] : behind);
-    const hit = tree.raycastFirst(ray, DoubleSide);
-    if (hit && hit.face!.normal.dot(ray.direction) > 0)
+    const hit = query.first(ray, crossing);
+    if (hit && hit.normal.dot(ray.direction) > 0)
       exits.push({
         point: hit.point.clone(),
-        normal: hit.face!.normal.clone(),
+        normal: hit.normal.clone(),
         face: hit.faceIndex!,
         distance: hit.distance,
       });
@@ -437,15 +438,19 @@ function probe(
     // A sample stays outside for as long as it has moved less than its last known clearance.
     const known = memo.gap[k];
     const clearance =
-      known -
-      Math.hypot(
-        local.x - memo.at[k * 3],
-        local.y - memo.at[k * 3 + 1],
-        local.z - memo.at[k * 3 + 2],
-      ) -
-      epsilon;
+      known > 0
+        ? known -
+          Math.hypot(
+            local.x - memo.at[k * 3],
+            local.y - memo.at[k * 3 + 1],
+            local.z - memo.at[k * 3 + 2],
+          ) -
+          epsilon
+        : 0;
     const outside = clearance > 0;
-    local.toArray(memo.at, k * 3);
+    memo.at[k * 3] = local.x;
+    memo.at[k * 3 + 1] = local.y;
+    memo.at[k * 3 + 2] = local.z;
     // Distance to a surface cannot shrink by more than the sample moved. Reuse only
     // proven exterior clearance, and subtract motion each time so it cannot accumulate.
     if (clearance > reach) {
@@ -464,6 +469,10 @@ function probe(
     const searchReach = exterior ? reach * 2 : reach;
     const found = query.closest(local, closest, searchReach);
     const hit = found && found.distance <= reach ? found : null;
+    if (!hit && exterior) {
+      memo.gap[k] = found ? Math.min(found.distance, searchReach) : searchReach;
+      continue;
+    }
     world.set(points[i], points[i + 1], points[i + 2]).applyMatrix4(from.matrix);
     own
       .set(points[i + 3], points[i + 4], points[i + 5])
@@ -475,14 +484,9 @@ function probe(
       .negate();
     if (!hit) {
       memo.gap[k] = 0;
-      if (exterior) {
-        memo.gap[k] = found ? Math.min(found.distance, searchReach) : searchReach;
-        continue;
-      }
-      const exits = exitsFrom(onto.tree, local, back);
+      const exits = exitsFrom(query, local, back);
       if (!exits) continue;
       // Deep inside. Leave by the nearest way out, or by the way this surface came in.
-      memo.gap[k] = 0;
       const planes: Plane[] = [];
       for (const exit of [exits.nearest, exits.behind]) {
         const normal = exit.normal.clone().applyMatrix3(onto.normalMatrix).normalize();
@@ -508,7 +512,7 @@ function probe(
       side = offset.dot(pseudo);
     } else around.push(faceNormal.clone());
     let inside = side < 0;
-    if (inside && !enclosed(onto.tree, local, inward.copy(offset).normalize())) {
+    if (inside && query.winding(ray.set(local, inward.copy(offset).normalize())) <= 0) {
       // Behind an open sheet. A surface that came through from the front still faces forward;
       // anything else is resting against the back, which blocks it like the front does.
       if (pseudo.copy(around[0]).applyMatrix3(onto.normalMatrix).normalize().dot(own) > -0.3) {
@@ -526,9 +530,9 @@ function probe(
       // back out even when a nearer face lies off to the side.
       ray.origin.copy(local);
       ray.direction.copy(back);
-      const behind = onto.tree.raycastFirst(ray, DoubleSide);
-      if (behind && behind.face!.normal.dot(back) > 0) {
-        const normal = behind.face!.normal.clone().applyMatrix3(onto.normalMatrix).normalize();
+      const behind = query.first(ray, crossing);
+      if (behind && behind.normal.dot(back) > 0) {
+        const normal = behind.normal.clone().applyMatrix3(onto.normalMatrix).normalize();
         const gap = offset.copy(world).sub(behind.point.applyMatrix4(onto.matrix)).dot(normal);
         if (gap < 0 && !planes.some((plane) => plane.normal.dot(normal) > 0.9999))
           planes.push({ normal, gap, facing: -normal.dot(own) });
@@ -565,12 +569,13 @@ function collide(movers: Body[], obstacles: Placement[], band: number, coarse = 
         face: number,
       ) => {
         if (moving) for (const plane of planes) plane.normal.negate();
+        const probePoint = sample.clone();
         contacts.push({
           mover: mover.part.id,
           obstacle: obstacle.part.id,
-          point: point.clone(),
+          point: moving ? point.clone() : probePoint,
           distance,
-          probe: sample.clone(),
+          probe: probePoint,
           planes,
           limit: 0,
           onto: moving ? mover : obstacle,
@@ -727,6 +732,18 @@ function deepest(contacts: Contact[]) {
   return depth;
 }
 
+/** Three signed 16-bit cells and a three-way direction per axis fit in the exact
+ * integer range. Use the full cell coordinates for parts far from the origin. */
+function contactCell(point: Vector3, normal: Vector3, cell: number) {
+  const x = Math.round(point.x / cell);
+  const y = Math.round(point.y / cell);
+  const z = Math.round(point.z / cell);
+  const direction = Math.round(normal.x) * 9 + Math.round(normal.y) * 3 + Math.round(normal.z);
+  if (Math.abs(x) <= 32767 && Math.abs(y) <= 32767 && Math.abs(z) <= 32767)
+    return ((x * 65536 + y) * 65536 + z) * 27 + direction;
+  return `${x},${y},${z},${direction}`;
+}
+
 const pairKey = (contact: { mover: string; obstacle: string }) =>
   `${contact.mover}\n${contact.obstacle}`;
 
@@ -770,6 +787,7 @@ export function placeClear(options: {
   );
   const moversIn = (list: Part[]) => bodiesOf(list.filter((part) => moverIds.has(part.id)));
   const obstacles = parts.filter((part) => part.visible && !moverIds.has(part.id)).map(placementOf);
+  if (!obstacles.length || !moverIds.size) return { parts: open, report: null };
   const gesture = mode === 'drag';
   const bandMin = Math.max(0.5, overlap * 2);
   const sweepParts = gesture ? [...open, ...parts] : open;
@@ -797,9 +815,13 @@ export function placeClear(options: {
     }
   }
   const atTarget = moversIn(open);
-  if (!atTarget.length || !obstacles.length) return { parts: open, report: null };
+  if (!atTarget.length) return { parts: open, report: null };
 
-  const posesOf = (list: Part[]) => ids.map((id) => list.find((part) => part.id === id)!);
+  const posesOf = (list: Part[]) => {
+    if (ids.length < 8) return ids.map((id) => list.find((part) => part.id === id)!);
+    const poses = new Map(list.map((part) => [part.id, part]));
+    return ids.map((id) => poses.get(id)!);
+  };
   const target = posesOf(open);
   const radius = Math.max(1, unionBox(atTarget).getSize(new Vector3()).length() / 2);
   const slop = Math.max(0.002, overlap * 0.05);
@@ -875,7 +897,7 @@ export function placeClear(options: {
     const contacts = zones.length ? measured.filter((contact) => !exempt(contact)) : measured;
     let excess = 0;
     for (const contact of contacts) {
-      contact.limit = limits.get(pairKey(contact)) ?? overlap;
+      contact.limit = limits.size ? (limits.get(pairKey(contact)) ?? overlap) : overlap;
       excess = Math.max(excess, -contact.distance - contact.limit);
     }
     last = { placed, contacts, excess };
@@ -904,11 +926,12 @@ export function placeClear(options: {
     const step = Array<number>(size).fill(0);
     const move = new Vector3(),
       spin = new Vector3();
-    let chosen: number[] = [];
+    const travelled = new Vector3(),
+      turnAt = new Vector3();
     const pick = () =>
       candidates.map(({ contact, drift, arm }) => {
         if (contact.planes.length < 2) return 0;
-        const travelled = drift.clone().add(move).add(spin.clone().cross(arm));
+        travelled.copy(drift).add(move).add(turnAt.crossVectors(spin, arm));
         // A sample past the allowance leaves the way its own surface came in.
         const bias = -contact.distance - contact.limit > slop ? 0.3 * (0.05 - contact.distance) : 0;
         let best = 0,
@@ -923,34 +946,45 @@ export function placeClear(options: {
         return best;
       });
     const rowsFor = (picks: number[]) => {
-      const all = candidates
-        .map(({ contact, drift, arm }, i) => {
-          const plane = contact.planes[picks[i]];
-          return {
-            contact,
-            row: options.rotate
-              ? [
-                  ...plane.normal.toArray(),
-                  ...arm.clone().cross(plane.normal).divideScalar(radius).toArray(),
-                ]
-              : plane.normal.toArray(),
-            bound: -contact.limit - plane.gap - plane.normal.dot(drift),
-            normal: plane.normal,
-          };
-        })
-        .filter((candidate) => candidate.bound > -reach * 1.5)
-        .sort((a, b) => b.bound - a.bound);
-      // Thousands of samples can share one flat contact, so keep the tightest few in each area.
+      // A contact patch often has thousands of samples. Keep the tightest three
+      // per cell before sorting, preserving the original order for equal bounds.
+      type Candidate = { index: number; bound: number };
       const cell = radius / 4;
-      const used = new Map<string, number>();
-      return all
-        .filter(({ contact: { point }, normal }) => {
-          const key = `${Math.round(point.x / cell)},${Math.round(point.y / cell)},${Math.round(point.z / cell)},${Math.round(normal.x)},${Math.round(normal.y)},${Math.round(normal.z)}`;
-          const count = used.get(key) ?? 0;
-          used.set(key, count + 1);
-          return count < 3;
-        })
-        .slice(0, 240);
+      const bins = new Map<string | number, Candidate[]>();
+      for (let i = 0; i < candidates.length; i++) {
+        const { contact, drift } = candidates[i];
+        const { normal, gap } = contact.planes[picks[i]];
+        const bound = -contact.limit - gap - normal.dot(drift);
+        if (!(bound > -reach * 1.5)) continue;
+        const key = contactCell(contact.point, normal, cell);
+        const bin = bins.get(key);
+        if (!bin) bins.set(key, [{ index: i, bound }]);
+        else if (bin.length < 3 || bin[2].bound < bound) {
+          let slot = Math.min(bin.length, 2);
+          while (slot > 0 && bin[slot - 1].bound < bound) {
+            bin[slot] = bin[slot - 1];
+            slot--;
+          }
+          bin[slot] = { index: i, bound };
+        }
+      }
+      const all: Candidate[] = [];
+      for (const bin of bins.values()) all.push(...bin);
+      all.sort((a, b) => b.bound - a.bound || a.index - b.index);
+      const rows = [];
+      const axis = new Vector3();
+      for (const { index, bound } of all) {
+        const { contact, arm } = candidates[index];
+        const { normal } = contact.planes[picks[index]];
+        const row = [normal.x, normal.y, normal.z];
+        if (options.rotate) {
+          axis.crossVectors(arm, normal).divideScalar(radius);
+          row.push(axis.x, axis.y, axis.z);
+        }
+        rows.push({ contact, bound, row });
+        if (rows.length === 240) break;
+      }
+      return rows;
     };
     const take = (rows: ReturnType<typeof rowsFor>) => {
       const solved = smallestStep(rows, size);
@@ -959,22 +993,29 @@ export function placeClear(options: {
       move.set(step[0], step[1], step[2]);
       if (options.rotate) spin.set(step[3], step[4], step[5]).divideScalar(radius);
     };
-    let rows = rowsFor(pick());
+    let chosen = pick();
+    let rows = rowsFor(chosen);
     for (let pass = 0; pass < 8; pass++) {
       let wider = false;
       for (const { contact, bound } of rows)
         if (bound > 0 && widen(contact, overlap * 1.5 + 0.02)) wider = true;
       if (!wider) break;
-      rows = rowsFor(pick());
+      chosen = pick();
+      rows = rowsFor(chosen);
     }
     // An edge is passed on one side or the other, and which side depends on the step itself. So
     // settle the contacts that have only one side first, then let the rest follow that step.
-    take(rows.filter(({ contact }) => contact.planes.length === 1));
+    const fixed = rows.filter(({ contact }) => contact.planes.length === 1);
+    take(fixed);
     for (let round = 0; round < 4; round++) {
       const picks = pick();
-      if (round && picks.every((value, i) => value === chosen[i])) break;
-      chosen = picks;
-      take(rowsFor(picks));
+      if (picks.every((value, i) => value === chosen[i])) {
+        if (round || fixed.length === rows.length) break;
+      } else {
+        chosen = picks;
+        rows = rowsFor(chosen);
+      }
+      take(rows);
     }
     let next = blended;
     if (Math.hypot(...step) > 1e-12) {
@@ -1039,8 +1080,9 @@ export function placeClear(options: {
 
 /** The deepest overlap between these parts and every other visible part, in mm. */
 export function clippingDepth(parts: Part[], ids: string[]) {
-  const movers = bodiesOf(parts.filter((part) => ids.includes(part.id)));
-  const obstacles = parts.filter((part) => part.visible && !ids.includes(part.id)).map(placementOf);
+  const selected = new Set(ids);
+  const movers = bodiesOf(parts.filter((part) => selected.has(part.id)));
+  const obstacles = parts.filter((part) => part.visible && !selected.has(part.id)).map(placementOf);
   return deepest(collide(movers, obstacles, 0.25));
 }
 
@@ -1048,8 +1090,8 @@ export function clippingDepth(parts: Part[], ids: string[]) {
 export function clipNote(report: ClipReport | null | undefined, parts: Part[]) {
   if (!report || (!report.unresolved && report.moved < 0.001)) return '';
   const names = report.blockers
-    .map((id) => parts.find((part) => part.id === id)?.name ?? id)
     .slice(0, 3)
+    .map((id) => parts.find((part) => part.id === id)?.name ?? id)
     .join(', ');
   return report.unresolved
     ? `still overlaps ${names || 'another part'} by ${report.depth.toFixed(2)} mm`
