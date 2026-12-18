@@ -1,3 +1,4 @@
+import { gzipSync, strToU8 } from 'fflate';
 import type { BufferGeometry } from 'three';
 import { uid } from './geometry';
 import { geometryBytes } from './history-budget';
@@ -15,6 +16,7 @@ import {
 import { useXR } from './xr-session';
 import { matchesSculptTarget, sculptHistoryBytes, type SculptTarget } from './sculpt-session';
 import {
+  gzipEditLimit,
   gzipMeshLimit,
   keepUnchanged,
   mergeScenes,
@@ -72,6 +74,7 @@ interface Message {
   version: number;
   epoch: number;
   gzipUploads?: boolean;
+  gzipEdits?: boolean;
   meshGroups?: boolean;
   replacementId?: string;
   scene: unknown;
@@ -101,12 +104,23 @@ function tabId() {
   }
 }
 
-const post = (path: string, body: unknown) =>
-  fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+// Bound the work before fetch. Streaming compression here can defer the
+// request until after the next render. Count UTF-8 bytes as well as code units.
+function compressedEdit(json: string) {
+  if (json.length < 16 * 1024 || json.length > gzipEditLimit) return;
+  const data = strToU8(json);
+  if (data.length > gzipEditLimit) return;
+  const compressed = gzipSync(data, { level: 1 });
+  if (compressed.length < data.length) return compressed;
+}
+
+function post(path: string, value: unknown, gzip = false) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const json = JSON.stringify(value);
+  const compressed = gzip ? compressedEdit(json) : undefined;
+  if (compressed) headers['Content-Encoding'] = 'gzip';
+  return fetch(path, { method: 'POST', headers, body: compressed ?? json });
+}
 
 const errorOf = async (response: Response) =>
   ((await response.json().catch(() => ({}))) as { error?: string }).error;
@@ -128,6 +142,7 @@ export function joinLiveSession() {
   /** Mesh keys the server already holds. */
   const known = new Set<string>();
   let gzipUploads = false;
+  let gzipEdits = false;
   const edits: QueuedEdit[] = [];
   const requests: HistoryRequest[] = [];
   /** The last scene the server sent. Unsent changes here are relative to it. */
@@ -285,6 +300,7 @@ export function joinLiveSession() {
     });
     for (const key of Object.keys(message.geometries)) known.add(key);
     gzipUploads = message.gzipUploads === true;
+    gzipEdits = message.gzipEdits === true;
     const state = useEditor.getState();
     const local = committedScene(state);
     const first = !confirmed;
@@ -566,16 +582,20 @@ export function joinLiveSession() {
       }
       if (!stillApplies()) return;
       if (replacementId) submittedReplacement = { id: replacementId, epoch };
-      const response = await post('live/edit', {
-        client,
-        base: base.version,
-        epoch,
-        checkpoint,
-        replace: !!replacementId,
-        replacementId,
-        sculpt,
-        scene: sharedScene(scene),
-      });
+      const response = await post(
+        'live/edit',
+        {
+          client,
+          base: base.version,
+          epoch,
+          checkpoint,
+          replace: !!replacementId,
+          replacementId,
+          sculpt,
+          scene: sharedScene(scene),
+        },
+        gzipEdits,
+      );
       if (response.ok) {
         awaited = ((await response.json()) as { version: number }).version;
         streamRetryDelay = firstStreamRetry;

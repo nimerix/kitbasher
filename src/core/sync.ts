@@ -20,6 +20,8 @@ import type {
 
 // Limit both packed and expanded bytes for uploads that use a second buffer.
 export const gzipMeshLimit = 2 ** 20;
+// Cap the synchronous encoding time for assembly changes.
+export const gzipEditLimit = 256 * 1024;
 // Limit grouped downloads to the same size and bound their request URL.
 export const meshGroupLimit = 32;
 

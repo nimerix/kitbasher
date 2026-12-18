@@ -18,7 +18,7 @@ import {
   readGeometry,
   validateLayout,
 } from '../src/core/scene-file';
-import { gzipMeshLimit, meshGroupLimit, sharedScene } from '../src/core/sync';
+import { gzipEditLimit, gzipMeshLimit, meshGroupLimit, sharedScene } from '../src/core/sync';
 import { versionedAsset } from '../src/site/routes';
 import type { GeometryLayout } from '../src/core/types';
 import { EditConflict, agent, sharedDocument } from './document';
@@ -354,6 +354,7 @@ export class LiveView {
       version,
       epoch,
       gzipUploads: true,
+      gzipEdits: true,
       meshGroups: true,
       replacementId,
       scene: sharedScene(scene),
@@ -420,7 +421,9 @@ export class LiveView {
 
   /** Trades the code a person typed for the address of the scene. */
   private async join(request: IncomingMessage, response: ServerResponse) {
-    const typed = Buffer.from(String((await this.json(request, 1024))?.code ?? '').trim());
+    const typed = Buffer.from(
+      String((await this.json(request, { limit: 1024 }))?.code ?? '').trim(),
+    );
     const code = Buffer.from(this.code);
     if (typed.length === code.length && timingSafeEqual(typed, code)) {
       this.misses = 0;
@@ -439,17 +442,19 @@ export class LiveView {
     response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   }
 
-  private async json(request: IncomingMessage, limit = maxEditBytes) {
-    const text = Buffer.concat(await readBody(request, limit)).toString('utf8');
+  private async json(request: IncomingMessage, { limit = maxEditBytes, allowGzip = false } = {}) {
+    const gzip = allowGzip && request.headers['content-encoding'] === 'gzip';
+    const data = Buffer.concat(await readBody(request, gzip ? gzipEditLimit : limit));
     try {
-      return JSON.parse(text);
+      const decoded = gzip ? await decompress(data, { maxOutputLength: gzipEditLimit }) : data;
+      return JSON.parse(decoded.toString('utf8'));
     } catch {
       throw new RequestError(400, 'The tab sent a change that could not be read.');
     }
   }
 
   private async edit(request: IncomingMessage, response: ServerResponse) {
-    const body = await this.json(request);
+    const body = await this.json(request, { allowGzip: true });
     const client = clientOf(body?.client);
     if (!Number.isSafeInteger(body.base) || !Number.isSafeInteger(body.epoch))
       throw new RequestError(400, 'The change does not say which version it was made on.');

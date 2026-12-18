@@ -669,6 +669,31 @@ async function captureStaleSharedStream(page: Page) {
   });
 }
 
+test('compresses large edits when the live host supports them', async ({ page }) => {
+  await call('add_parts', {
+    parts: Array.from({ length: 100 }, (_, i) => ({
+      name: 'Assembly piece ' + i,
+      position: [i, 0, 0],
+      shapes: [{ type: 'box', size: [1, 1, 1] }],
+    })),
+  });
+  const { url } = await call('open_live_view', { open_browser: false });
+  await page.goto(url);
+  await expect(page.locator('.part-row')).toHaveCount(100);
+  const rename = async (name: string) => {
+    await page.getByTitle('Rename assembly').click();
+    const field = page.getByRole('textbox', { name: 'Assembly name' });
+    await field.fill(name);
+    const posted = page.waitForResponse(/\/live\/edit$/);
+    await field.press('Enter');
+    const response = await posted;
+    expect(response.ok()).toBe(true);
+    expect((await call('get_scene')).name).toBe(name);
+    return response.request().headers()['content-encoding'];
+  };
+  expect(await rename('Compressed')).toBe('gzip');
+});
+
 test('retries only unconfirmed meshes after a partial batch upload', async ({ page }) => {
   await call('new_scene', { name: 'Shared batch' });
   const { url } = await call('open_live_view', { open_browser: false });

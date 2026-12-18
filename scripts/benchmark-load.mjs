@@ -70,6 +70,20 @@ async function measure(context, url, shaped, counts) {
         uploadThroughput: 5e6 / 8,
       });
     }
+    if (live && counts.length)
+      await page.addInitScript(() => {
+        // Observe the tab's actual stream. Another connection would duplicate
+        // the network traffic and compete with the upload under test.
+        window.EventSource = class extends EventSource {
+          constructor(...args) {
+            super(...args);
+            this.addEventListener('scene', (event) => {
+              if (event.data.includes('"name":"Benchmark assembly"'))
+                performance.mark('rename-echo');
+            });
+          }
+        };
+      });
     await page.addInitScript(() => {
       // The sample uses non-indexed meshes. Wait for a draw to the visible buffer
       // and the following animation frame, then verify that the mesh can be picked.
@@ -158,16 +172,36 @@ async function measure(context, url, shaped, counts) {
         await page.waitForFunction(() =>
           performance.getEntriesByType('resource').some((e) => e.name.endsWith('/live/edit')),
         );
-        results.uploadMs = await page.evaluate((count) => {
+        const upload = await page.evaluate((count) => {
           const start = performance.getEntriesByName('import-start')[0].startTime;
           const resources = performance
             .getEntriesByType('resource')
             .filter((e) => e.startTime >= start);
           const uploads = resources.filter((e) => e.name.includes('/live/geometry/'));
           const edit = resources.find((e) => e.name.endsWith('/live/edit'));
-          if (uploads.length !== count || !edit) throw Error('Incomplete mesh upload');
-          return edit.responseEnd - uploads[0].startTime;
+          const meshes = uploads.flatMap((e) => e.name.split('/').at(-1).split(','));
+          if (meshes.length !== count || new Set(meshes).size !== count || !edit)
+            throw Error('Incomplete mesh upload');
+          return {
+            uploadMs: edit.responseEnd - uploads[0].startTime,
+            uploadRequests: uploads.length,
+          };
         }, count);
+        Object.assign(results, upload);
+        await page.getByTitle('Rename assembly').click();
+        const name = page.getByRole('textbox', { name: 'Assembly name' });
+        await name.fill('Benchmark assembly');
+        await name.evaluate((field) =>
+          field.addEventListener('keydown', () => performance.mark('rename-start'), {
+            once: true,
+            capture: true,
+          }),
+        );
+        await name.press('Enter');
+        await page.waitForFunction(() => performance.getEntriesByName('rename-echo').length);
+        results.renameMs = await page.evaluate(
+          () => performance.measure('rename', 'rename-start', 'rename-echo').duration,
+        );
       }
     }
     if (errors.length) throw new Error(errors.join('\n'));
@@ -205,7 +239,11 @@ try {
             row.repeatPickMs = repeat.pickMs;
             row.repeatJsTransferBytes = repeat.jsTransferBytes;
             row.uploadMs = repeat.uploadMs;
+            row.uploadRequests = repeat.uploadRequests;
+            row.renameMs = repeat.renameMs;
             const scene = await build.call('get_scene', {});
+            if (scene.name !== 'Benchmark assembly')
+              throw Error('The host did not receive the rename');
             if (scene.part_count !== 35 + details)
               throw Error('The host did not receive all 20 imports');
             // Reset only the disposable MCP server started by this script.

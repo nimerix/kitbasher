@@ -12,7 +12,7 @@ import { LiveView } from '../../../mcp/live';
 import { Session } from '../../../mcp/session';
 import { createServer } from '../../../mcp/tools';
 import { appendGeometry, geometryLength, readGeometry } from '../../../src/core/scene-file';
-import { gzipMeshLimit, meshGroupLimit } from '../../../src/core/sync';
+import { gzipEditLimit, gzipMeshLimit, meshGroupLimit } from '../../../src/core/sync';
 import { releaseComputeWorkers } from '../../../mcp/compute';
 
 interface SharedPart {
@@ -181,6 +181,30 @@ const partIn = (scene: Message['scene'], id: string) => scene.parts.find((p) => 
 const pose = async (id: string) => (await call('get_scene', { ids: [id] })).parts[0];
 
 describe('editing from a tab', () => {
+  it('bounds compressed edit bodies before parsing and preserves their history', async () => {
+    const { version, epoch, scene } = await stream.current();
+    const send = (body: Buffer<ArrayBuffer>) =>
+      fetch(base + 'live/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+        body,
+      });
+    const json = JSON.stringify({
+      client: 'compressed',
+      base: version,
+      epoch,
+      scene: { ...scene, name: 'New assembly' },
+    });
+    expect((await send(Buffer.alloc(gzipEditLimit + 1))).status).toBe(413);
+    expect((await send(gzipSync(json.padEnd(gzipEditLimit + 1)))).status).toBe(400);
+    expect((await send(Buffer.from('invalid'))).status).toBe(400);
+    expect(sharedDocument.version).toBe(version);
+    expect((await send(gzipSync(json))).status).toBe(200);
+    const echoed = await stream.until((m) => m.version === version + 1);
+    expect(echoed.scene.name).toBe('New assembly');
+    expect(echoed.history.compressed).toEqual([1, 0]);
+  });
+
   it('reaches the agent, which is told what the user changed', async () => {
     const message = await stream.current();
     const result = await edit(message, (scene) => (partIn(scene, 'a').position = [5, 0, 0]));
