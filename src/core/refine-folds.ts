@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane, Vector3 } from 'three';
-import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
+import { ExtendedTriangle } from 'three-mesh-bvh';
+import { buildSpatialIndex } from './spatial-index';
 import {
   sliverTriangle,
   triangleNormal,
@@ -87,7 +88,7 @@ export function repairScanFolds(
   geometry.setAttribute('position', new BufferAttribute(p, 3));
   geometry.setIndex(new BufferAttribute(index, 1));
   check();
-  const tree = new MeshBVH(geometry, { indirect: true, setBoundingBox: false });
+  const tree = buildSpatialIndex(geometry, { setBoundingBox: false });
   const box = new Box3(),
     face = new ExtendedTriangle(),
     plane = new Plane();

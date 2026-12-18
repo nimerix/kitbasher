@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
   refine: ['ring', 'gather'],
+  spatial: ['build'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin'],
 })) {
   const dir = mkdtempSync(join(tmpdir(), `kitbasher-${name}-`));
@@ -20,7 +21,7 @@ for (const [name, exports] of Object.entries({
       [
         '--target=wasm32-unknown-unknown',
         '-O3',
-        ...(name === 'warp' ? ['-msimd128'] : []),
+        ...(name === 'warp' || name === 'spatial' ? ['-msimd128'] : []),
         '-ffp-contract=off',
         '-ffreestanding',
         '-fno-builtin',

@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { BoxGeometry, PlaneGeometry } from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import { treeOf } from '../../src/core/clipping';
 import { transformAssembly } from '../../src/core/constraints';
 import { arrangeForPrint, export3mf, exportStl, importModels } from '../../src/core/files';
 import {
@@ -113,10 +113,7 @@ it.skipIf(!runs)(
           g.dispose();
 
         const plane = new PlaneGeometry(100, 100, 360, 360).toNonIndexed();
-        plane.boundsTree = await measure(
-          'index',
-          () => new MeshBVH(plane, { indirect: true, targetLeafSize: 10 }),
-        );
+        expect(await measure('index', () => treeOf(plane))).toBeTruthy();
         const brush = { ...base, geometry: plane };
         const hit: SurfacePoint = { partId: base.id, point: [0, 0, 0], normal: [0, 0, 1] };
         const dab = () => facesUnderBrush(brush, hit, 2, 2 * (180 * 360 + 180));

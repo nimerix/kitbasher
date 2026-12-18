@@ -1,5 +1,6 @@
 import { Box3, BufferAttribute, BufferGeometry, Plane } from 'three';
-import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
+import { ExtendedTriangle } from 'three-mesh-bvh';
+import { buildSpatialIndex } from '../spatial-index';
 import { sliverTriangle, vertexNormal } from '../refine-mesh';
 import { along, dist, dist2, dot, ease, next, norm, rings, type Scan } from './scan';
 
@@ -203,7 +204,7 @@ function crossingTest({ mesh, index, step, check }: Scan, p: Float64Array) {
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(p, 3));
   geometry.setIndex(new BufferAttribute(index, 1));
-  const tree = new MeshBVH(geometry, { indirect: true, targetLeafSize: 6, setBoundingBox: false });
+  const tree = buildSpatialIndex(geometry, { targetLeafSize: 6, setBoundingBox: false });
   const face = new ExtendedTriangle(),
     before = new ExtendedTriangle(),
     otherBefore = new ExtendedTriangle();

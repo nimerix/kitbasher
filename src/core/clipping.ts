@@ -1,12 +1,12 @@
 import { Box3, BufferGeometry, DoubleSide, Line3, Matrix3, Matrix4, Quaternion, Ray } from 'three';
 import { Triangle, Vector3 } from 'three';
 import { Matrix, solve } from 'ml-matrix';
-import { MeshBVH } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
 import { isJointConnected } from './constraints';
 import { partMatrix, quat, triangleCount, vec } from './geometry';
 import { readFace } from './surfaces';
 import type { ClipSettings, Joint, Part } from './types';
-import { spatialIndexOptions, workerIndexTriangles } from './spatial-index';
+import { buildSpatialIndex, workerIndexTriangles } from './spatial-index';
 
 export const clipLimits = { min: 0, max: 5, step: 0.01 } as const;
 export const defaultClipSettings: ClipSettings = { enabled: true, overlap: 0.1 };
@@ -63,7 +63,7 @@ export type ClipMode =
   /** Find the nearest clear placement to the request. */
   | 'fit';
 
-// Building takes about 0.2 s per million triangles. Denser meshes are indexed in a worker.
+// Keep synchronous work bounded. Denser meshes are indexed in a worker.
 const syncTriangles = 1_000_000;
 const probeTarget = 3000;
 const sampledTriangles = 400_000;
@@ -75,7 +75,7 @@ export function treeOf(geometry: BufferGeometry) {
   const triangles = triangleCount(geometry);
   if (triangles < 1 || triangles > syncTriangles) return null;
   if (typeof Worker !== 'undefined' && triangles > workerIndexTriangles) return null;
-  geometry.boundsTree = new MeshBVH(geometry, spatialIndexOptions);
+  geometry.boundsTree = buildSpatialIndex(geometry);
   return geometry.boundsTree as MeshBVH;
 }
 

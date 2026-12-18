@@ -1,7 +1,8 @@
 import { Box3, BufferAttribute, BufferGeometry, Matrix4, Triangle, Vector3 } from 'three';
 import { Evaluator, INTERSECTION } from 'three-bvh-csg';
 import { PreparedBrush as Brush } from './boolean-topology';
-import { ExtendedTriangle, MeshBVH } from 'three-mesh-bvh';
+import { ExtendedTriangle, type MeshBVH } from 'three-mesh-bvh';
+import { buildSpatialIndex } from './spatial-index';
 import { assertClosed } from './merge';
 import type {
   InspectionMesh,
@@ -238,8 +239,7 @@ export function inspectMeshes(
     const bvh = geometries.map((geometry, i) => {
       const detail = `Indexing part ${i + 1} of ${geometries.length}: ${request.meshes[i].name}`;
       report('indexing', detail, 0);
-      return new MeshBVH(geometry, {
-        indirect: true,
+      return buildSpatialIndex(geometry, {
         targetLeafSize: 8,
         onProgress: (fraction) => report('indexing', detail, fraction),
       });

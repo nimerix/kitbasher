@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Matrix3, Matrix4, Triangle, Vector3 } from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
+import { buildSpatialIndex } from './spatial-index';
 import { partMatrix, rigidAlignment, triangleCount } from './geometry';
 import { completedSurfacePairs, readFace } from './surfaces';
 import type { AssemblyOperation, Part, SurfacePatch } from './types';
@@ -54,7 +55,7 @@ function buildPatch(part: Part, patch: SurfacePatch): Patch {
     triangle.c.toArray(positions, i * 9 + 6);
   });
   const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
-  const tree = new MeshBVH(geometry, { indirect: true });
+  const tree = buildSpatialIndex(geometry);
   const samples: Sample[] = [];
   let face = 0;
   for (let i = 0; i < sampleCount; i++) {

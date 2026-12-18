@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Vector3 } from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
+import type { MeshBVH } from 'three-mesh-bvh';
+import { buildSpatialIndex } from './spatial-index';
 import type { GuidePoint } from './refine-band';
 import { type RefineMesh, type RefineTopology, weldedCorner } from './refine-mesh';
 import type { Vec3 } from './types';
@@ -293,7 +294,7 @@ export function nearestTriangle(mesh: RefineMesh, p: ArrayLike<number>): GuidePo
         1,
       ),
     );
-    tree = new MeshBVH(geometry, { indirect: true });
+    tree = buildSpatialIndex(geometry);
     trees.set(mesh, tree);
   }
   const hit = tree.closestPointToPoint(new Vector3(p[0], p[1], p[2]));

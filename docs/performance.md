@@ -64,6 +64,7 @@ at another source tree with the same dependencies.
 
 ```sh
 KITBASHER_WORKFLOW_RUNS=9 npx vitest run tests/unit/workflow-benchmark.test.ts --reporter=verbose
+KITBASHER_INDEX_BENCH=1 npx vitest run tests/unit/spatial-kernel.test.ts --reporter=verbose
 KITBASHER_MESH_BENCH=local npx vitest run tests/unit/mesh-pipeline-benchmark.test.ts
 KITBASHER_BENCH=local npx vitest run tests/unit/scan-benchmark.test.ts
 KITBASHER_REFINE_BENCH=local npx vitest run tests/unit/refine-benchmark.test.ts
@@ -119,6 +120,13 @@ history, invalidation and implementation limits independently of these timings.
   format writes transformed coordinates, normals, colors and mirrored winding
   directly to the merge or STL destination. Other attribute layouts retain the
   general path.
+- Build full-mesh midpoint indexes by collecting child centroids during the
+  partition and propagating triangle bounds up from the leaves. The packed
+  format targets three-mesh-bvh 0.9.18, version 1. The index diagnostic
+  alternates the library and the kernel on the same three million triangles
+  and compares serialized nodes and original face IDs. Repeat it on dependency
+  upgrades. Partial draws, unsupported attributes and unbalanced trees that
+  exceed the allocation continue through the library.
 - Reuse 3MF mesh XML and print footprints for identical copies. A strict reader
   handles simple meshes and defers unsupported structures to Three's loader.
   ZIP compression level 2 gave faster writes. The eight-box browser fixture
@@ -136,7 +144,7 @@ history, invalidation and implementation limits independently of these timings.
   100,000-face first drag from about 8 to 18 ms, even though subsequent
   drags were fast. Preparing them with the grid brought the first drag to
   about 5 ms in the same diagnostic.
-- Refine and Warp have small, optional WebAssembly kernels for the most
+- Refine, Warp and spatial indexing have optional WebAssembly kernels for the most
   repeated arithmetic. The wrappers keep the TypeScript path when the input
   is small, memory is unavailable, compilation fails or the runtime lacks
   the needed instructions. The memory cap is 128 MiB per kernel allocation
@@ -144,7 +152,8 @@ history, invalidation and implementation limits independently of these timings.
   The application also holds scene data and rendering buffers. The 3M-face curvature pass used
   about 103 MiB of additional scratch memory on the reference scan.
 - Normal builds use checked-in modules. To regenerate them after changing
-  [Refine](../native/refine.c) or [Warp](../native/warp.c), run
+  [Refine](../native/refine.c), [Warp](../native/warp.c) or
+  [spatial indexing](../native/spatial.c), run
   `node scripts/build-geometry-wasm.mjs` with a WebAssembly-capable Clang
   and wasm-ld on PATH, or set `CLANG` and `WASM_LD`. The script disables
   floating-point contraction and verifies the stack reservation. Test
