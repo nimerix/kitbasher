@@ -9,6 +9,8 @@ import { rivetedPlate } from '../helpers/soft-edges';
 it('reuses the shared weights without changing summation order, including after diagonal flips', () => {
   const { mesh, topology, noise, step } = modelOf(rivetedPlate({ step: 0.09 }).geometry);
   const painted = Uint32Array.from({ length: mesh.triangleCount >> 1 }, (_, i) => i);
+  const inputs = [mesh.position, mesh.corners, ...Object.values(topology)];
+  const before = inputs.map((a) => Buffer.from(a.slice().buffer));
   const run = () => [
     cleanSurface(mesh, topology, noise, step, { ...cleanDefaults, triangles: painted }),
     cleanSurface(mesh, topology, noise, step, { ...hardSurfaceDefaults, triangles: null }),
@@ -17,6 +19,9 @@ it('reuses the shared weights without changing summation order, including after 
   try {
     const actual = run();
     expect(actual[1].triangles.length).toBeGreaterThan(0);
+    // Flipping diagonals for Polish must leave the source rows intact for undo.
+    for (const [i, a] of inputs.entries())
+      expect(before[i].equals(Buffer.from(a.buffer, a.byteOffset, a.byteLength))).toBe(true);
     // Once per scan, then once more to polish after flipping diagonals.
     expect(build).toHaveBeenCalledTimes(3);
     expect(build.mock.results[1].value?.kernel?.filter).toBeTypeOf('function');

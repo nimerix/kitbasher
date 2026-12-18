@@ -464,9 +464,11 @@ function cleanPass(
   check();
   report(0.05);
   const { count, weight } = work;
-  const start = new Float64Array(count * 3);
-  for (let i = 0; i < count; i++)
-    for (let a = 0; a < 3; a++) start[i * 3 + a] = mesh.position[work.vertex[i] * 3 + a];
+  const complete = count === mesh.weldedCount;
+  const start = complete ? mesh.position.subarray(0, count * 3) : new Float64Array(count * 3);
+  if (!complete)
+    for (let i = 0; i < count; i++)
+      for (let a = 0; a < 3; a++) start[i * 3 + a] = mesh.position[work.vertex[i] * 3 + a];
   let position = start.slice();
   const blend = (from: Float64Array, amount: number) => {
     for (let i = 0; i < count; i++)
@@ -519,7 +521,10 @@ function cleanPass(
   if (polishing) {
     check();
     if (flipped.length) {
-      indexFaces(work.corners, work.faceStart, work.faces);
+      // The original row lists may belong to the source mesh.
+      const rows = indexFaces(work.corners, count);
+      work.faceStart = rows.faceStart;
+      work.faces = rows.faces;
       work.pairs = normalPairs(work.faceStart, work.faces, work.corners, work.pairs?.kernel);
     }
     const aligned = position.slice();
@@ -553,16 +558,21 @@ function cleanPass(
     held,
   };
   if (flipped.length) {
-    // Each flipped triangle takes its corners' geometry vertices from the two it was made from,
-    // which `alignEdges` carried along in `work.geometry`.
-    const order = Array.from(flipped).sort((a, b) => work.triangle[a] - work.triangle[b]);
-    result.triangles = Uint32Array.from(order, (f) => work.triangle[f]);
-    result.corners = new Uint32Array(order.length * 3);
-    order.forEach((f, i) => result.corners.set(work.geometry.subarray(f * 3, f * 3 + 3), i * 3));
+    // Both lists are in ascending triangle order. Copy each changed
+    // geometry corner once to the patch and once to the topology input.
+    result.triangles = new Uint32Array(flipped.length);
+    result.corners = new Uint32Array(flipped.length * 3);
     const corners = mesh.corners.slice(0, mesh.triangleCount * 3);
-    result.triangles.forEach((t, i) =>
-      corners.set(result.corners.subarray(i * 3, i * 3 + 3), t * 3),
-    );
+    for (let i = 0; i < flipped.length; i++) {
+      const f = flipped[i],
+        t = work.triangle[f];
+      result.triangles[i] = t;
+      for (let k = 0; k < 3; k++) {
+        const v = work.geometry[f * 3 + k];
+        result.corners[i * 3 + k] = v;
+        corners[t * 3 + k] = v;
+      }
+    }
     result.topology = buildTopology({ ...mesh, corners });
   }
   onProgress(1);
@@ -595,7 +605,7 @@ interface WorkingSet {
   corners: Uint32Array;
   /** The geometry vertex of each of those corners. */
   geometry: Uint32Array;
-  /** Global triangle of each local triangle. */
+  /** Global triangle of each local triangle, ascending. */
   triangle: Uint32Array;
   /** CSR: local triangles around each local vertex. */
   faceStart: Uint32Array;
@@ -607,13 +617,57 @@ interface WorkingSet {
   sign: number;
 }
 
-/** Refresh the face lists when a new diagonal changes which faces share a vertex. */
-function indexFaces(corners: Uint32Array, faceStart: Uint32Array, faces: Uint32Array) {
-  faceStart.fill(0);
-  for (let i = 0; i < corners.length; i++) faceStart[corners[i] + 1]++;
+/** Index three distinct corners per local face in triangle order. */
+function indexFaces(corners: Uint32Array, count: number) {
+  const faceStart = new Uint32Array(count + 1);
+  const faces = new Uint32Array(corners.length);
+  for (let i = 0; i < corners.length; i++) faceStart[corners[i]]++;
   for (let i = 1; i < faceStart.length; i++) faceStart[i] += faceStart[i - 1];
-  const fill = faceStart.slice(0, -1);
-  for (let i = 0; i < corners.length; i++) faces[fill[corners[i]]++] = (i / 3) | 0;
+  for (let i = corners.length - 1; i >= 0; i--) faces[--faceStart[corners[i]]] = (i / 3) | 0;
+  return { faceStart, faces };
+}
+
+/** The filters only read faces with three distinct vertices in the set. */
+function localFaces(mesh: RefineMesh, topology: RefineTopology, local: Int32Array, count: number) {
+  const { triangleCount, weldOf, corners: geometryCorners } = mesh;
+  // An incidence per corner means no face was collapsed or omitted.
+  // All IDs then match, so only the mutable corner arrays need copying.
+  if (count === mesh.weldedCount && topology.trianglesOf.length === 3 * triangleCount) {
+    const triangle = new Uint32Array(triangleCount);
+    const geometry = geometryCorners.slice(0, triangleCount * 3);
+    const corners = new Uint32Array(geometry.length);
+    for (let t = 0; t < triangleCount; t++) triangle[t] = t;
+    for (let i = 0; i < corners.length; i++) corners[i] = weldOf[geometry[i]];
+    return {
+      triangle,
+      geometry,
+      corners,
+      faceStart: topology.triangleStart,
+      faces: topology.trianglesOf,
+    };
+  }
+  const corner = (t: number, k: number) => weldOf[geometryCorners[t * 3 + k]];
+  let faceCount = 0;
+  const keep = (t: number) => {
+    const a = corner(t, 0),
+      b = corner(t, 1),
+      c = corner(t, 2);
+    return local[a] >= 0 && local[b] >= 0 && local[c] >= 0 && a !== b && b !== c && a !== c;
+  };
+  for (let t = 0; t < triangleCount; t++) if (keep(t)) faceCount++;
+  const triangle = new Uint32Array(faceCount);
+  const corners = new Uint32Array(faceCount * 3);
+  const geometry = new Uint32Array(faceCount * 3);
+  for (let t = 0, f = 0; t < triangleCount; t++) {
+    if (!keep(t)) continue;
+    triangle[f] = t;
+    for (let k = 0; k < 3; k++) {
+      corners[f * 3 + k] = local[corner(t, k)];
+      geometry[f * 3 + k] = geometryCorners[t * 3 + k];
+    }
+    f++;
+  }
+  return { triangle, geometry, corners, ...indexFaces(corners, count) };
 }
 
 function workingSet(
@@ -623,9 +677,8 @@ function workingSet(
   plan: Plan,
   step: number,
 ): WorkingSet | null {
-  const { weldedCount, triangleCount, weldOf, corners: geometryCorners } = mesh;
+  const { weldedCount } = mesh;
   const { triangleStart, neighbourStart, neighbours } = topology;
-  const corner = (t: number, k: number) => weldOf[geometryCorners[t * 3 + k]];
   const { free, region } = freeVertices(mesh, topology, painted, plan.polish > 0);
   // Ring distance to the nearest held vertex, including the border of the paint.
   const ring = new Int32Array(weldedCount).fill(-1);
@@ -677,49 +730,40 @@ function workingSet(
         queue[tail++] = w;
       }
     }
-  const local = new Int32Array(weldedCount).fill(-1);
+  // Turn the completed search into the two inverse maps in vertex order.
+  const local = reach;
   let count = 0;
-  for (let v = 0; v < weldedCount; v++) if (reach[v] >= 0) local[v] = count++;
-  const vertex = new Uint32Array(count);
-  for (let v = 0; v < weldedCount; v++) if (local[v] >= 0) vertex[local[v]] = v;
-  // Triangles with every corner in the set.
-  let faceCount = 0;
-  const keep = (t: number) => {
-    const a = corner(t, 0),
-      b = corner(t, 1),
-      c = corner(t, 2);
-    return local[a] >= 0 && local[b] >= 0 && local[c] >= 0 && a !== b && b !== c && a !== c;
-  };
-  for (let t = 0; t < triangleCount; t++) if (keep(t)) faceCount++;
-  const triangle = new Uint32Array(faceCount);
-  const corners = new Uint32Array(faceCount * 3);
-  const geometry = new Uint32Array(faceCount * 3);
-  for (let t = 0, f = 0; t < triangleCount; t++) {
-    if (!keep(t)) continue;
-    triangle[f] = t;
-    for (let k = 0; k < 3; k++) {
-      corners[f * 3 + k] = local[corner(t, k)];
-      geometry[f * 3 + k] = geometryCorners[t * 3 + k];
-    }
-    f++;
+  for (let v = 0; v < weldedCount; v++) {
+    if (local[v] < 0) continue;
+    local[v] = count;
+    queue[count++] = v;
   }
-  const faceStart = new Uint32Array(count + 1);
-  const faces = new Uint32Array(corners.length);
-  indexFaces(corners, faceStart, faces);
-  const localStart = new Uint32Array(count + 1);
+  const vertex = count === weldedCount ? queue : queue.slice(0, count);
+  const { corners, geometry, triangle, faceStart, faces } = localFaces(
+    mesh,
+    topology,
+    local,
+    count,
+  );
+  // Vertex order is unchanged when the margin covers the entire mesh.
   const fixed = new Uint8Array(count);
-  for (let i = 0; i < count; i++) {
-    const v = vertex[i];
-    for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
-      if (local[neighbours[j]] >= 0) localStart[i + 1]++;
-      else fixed[i] = 1;
-  }
-  for (let i = 0; i < count; i++) localStart[i + 1] += localStart[i];
-  const localNeighbours = new Uint32Array(localStart[count]);
-  for (let i = 0, o = 0; i < count; i++) {
-    const v = vertex[i];
-    for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
-      if (local[neighbours[j]] >= 0) localNeighbours[o++] = local[neighbours[j]];
+  let localStart = neighbourStart;
+  let localNeighbours = neighbours;
+  if (count !== weldedCount) {
+    localStart = new Uint32Array(count + 1);
+    for (let i = 0; i < count; i++) {
+      const v = vertex[i];
+      for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
+        if (local[neighbours[j]] >= 0) localStart[i + 1]++;
+        else fixed[i] = 1;
+    }
+    for (let i = 0; i < count; i++) localStart[i + 1] += localStart[i];
+    localNeighbours = new Uint32Array(localStart[count]);
+    for (let i = 0, o = 0; i < count; i++) {
+      const v = vertex[i];
+      for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
+        if (local[neighbours[j]] >= 0) localNeighbours[o++] = local[neighbours[j]];
+    }
   }
   const weight = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -1337,7 +1381,7 @@ function flagNewFolds(
  * the angle between the normals of its two triangles; minimising its sum recovers sharp edges from a
  * triangulation (Dyn, Hormann, Kim and Levin 2001). A flip must keep both triangles facing the way
  * the pair did, keep them well shaped, and not join two vertices already joined. Vertices do not
- * move. Returns the local triangles whose corners changed; `work.corners` and `work.geometry` are
+ * move. Returns changed local triangle IDs in ascending order; `work.corners` and `work.geometry` are
  * updated in place.
  */
 function alignEdges(
