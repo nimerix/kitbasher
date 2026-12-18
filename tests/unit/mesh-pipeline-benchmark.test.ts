@@ -10,6 +10,7 @@ import { BooleanProcessor } from '../../src/core/boolean';
 import { NumericHalfEdgeMap } from '../../src/core/boolean-topology';
 import { assertClosed, mergedPart } from '../../src/core/merge';
 import { MeshProcessor } from '../../src/core/mesh-processing';
+import { MeshoptSimplifier } from '../../src/vendor/meshoptimizer/simplifier';
 import type { Part } from '../../src/core/types';
 
 // Diagnostic only: no wall-clock assertions in the normal correctness suite.
@@ -142,6 +143,42 @@ it.skipIf(!process.env.KITBASHER_MESH_BENCH)(
     console.log(JSON.stringify({ boolean: samples }));
   },
   180_000,
+);
+
+it.skipIf(!process.env.KITBASHER_DENSE_BENCH)(
+  'profiles dense remeshing across input and grid sizes',
+  async () => {
+    await MeshoptSimplifier.ready;
+    for (const [name, geometry, resolution] of [
+      ['sphere', new SphereGeometry(10, 256, 128), 256],
+      ['box', new BoxGeometry(10, 10, 10), 200],
+      ['rod', new CylinderGeometry(1, 1, 100, 80).rotateX(0.2), 256],
+      ['dense', new BoxGeometry(10, 10, 10, 220, 220, 220), 64],
+    ] as const) {
+      const indices = new Uint32Array(geometry.index!.array);
+      const positions = geometry.attributes.position.array as Float32Array;
+      const samples = [];
+      for (let i = 0; i <= 9; i++) {
+        const start = performance.now();
+        const mesh = MeshoptSimplifier.remesh(indices, positions, 3, resolution);
+        const elapsed = performance.now() - start;
+        if (i) samples.push(elapsed);
+        else
+          console.log(
+            JSON.stringify({
+              name,
+              resolution,
+              first: elapsed,
+              triangles: mesh.length / 9,
+              digest: createHash('sha256').update(mesh).digest('hex'),
+            }),
+          );
+      }
+      console.log(JSON.stringify({ name, samples }));
+      geometry.dispose();
+    }
+  },
+  60_000,
 );
 
 it.skipIf(!process.env.KITBASHER_SPARSE_BENCH)(

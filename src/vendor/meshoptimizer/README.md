@@ -7,12 +7,18 @@ The unmodified JavaScript file has SHA-256
 
 Kitbasher's remesh binding accepts an output capacity (at most one million
 triangles), allocates once, and rejects overflow before reading the result.
-This skips the original count-only voxelization pass. The shared C++ kernel
-caps occupied-voxel storage at 128 MiB before allocating it. At resolution
-256, the grid and row data take at most 17 MiB and the output arena takes
-about 35 MiB. This bounds remeshing workspace to about 180 MiB, excluding
-input, preparation and the returned mesh. All other simplifier operations
-retain the upstream implementation.
+This skips the original count-only call. The shared C++ kernel records
+sampled voxels in bit masks, fills enclosed spans and visits only cubes with
+both filled and empty corners. It retains the original sample and output
+order. Coordinate bytes fit because each row has at most 254 samples
+between two empty boundary cells.
+
+The first sampling pass checks the 2,097,152 occupied voxel limit before
+allocating up to 120 MiB for the second pass. At resolution 256 the byte grid
+takes 16 MiB, both sets of row masks take 4 MiB and the row map and queue
+take less than 1 MiB. Including the output arena, remeshing workspace is
+bounded to about 176 MiB, excluding input, preparation and the returned mesh.
+All other simplifier operations retain the upstream implementation.
 
 To regenerate the embedded WASM from this repository's root, use a clean
 checkout of the pinned upstream commit and WASI SDK 32.0. Set

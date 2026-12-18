@@ -144,8 +144,9 @@ static bool gRemeshTablesInitialized = buildRemeshTables();
 
 struct Voxel
 {
-	unsigned int coord;
-	unsigned char octants;
+	// Dense coordinates are at most 253. Keep the row masks within the old
+	// workspace budget by packing each coordinate into a byte.
+	unsigned char x, y, z, octants;
 
 	float px, py, pz;
 	float w;
@@ -270,7 +271,15 @@ static float measureGrid(const float* vertex_positions_data, size_t vertex_count
 	return scale;
 }
 
-static void voxelize(unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, float scale, const float offset[3], unsigned int options)
+// Kitbasher: the dense grid has at most 256 columns, including an empty
+// border on each side. The low bit of each word is its leftmost voxel.
+struct RowMask
+{
+	unsigned int bits[8];
+};
+
+template <bool Accumulate>
+static void voxelize(RowMask* mask, const unsigned char* grid, const unsigned int* rowmap, Voxel* voxels, const unsigned int* indices, size_t index_count, const float* vertex_positions, size_t vertex_count, size_t vertex_positions_stride, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	(void)vertex_count;
 
@@ -323,12 +332,15 @@ static void voxelize(unsigned char* grid, const unsigned int* rowmap, Voxel* vox
 			sr = 1.f / float(samples);
 
 		for (int u = 0; u <= samples; ++u)
+		{
+			float su = float(u) * sr;
+			float rx = sx + su * ex, ry = sy + su * ey, rz = sz + su * ez;
 			for (int v = 0; v <= samples - u; ++v)
 			{
-				float su = float(u) * sr, sv = float(v) * sr;
-				float px = sx + su * ex + sv * fx;
-				float py = sy + su * ey + sv * fy;
-				float pz = sz + su * ez + sv * fz;
+				float sv = float(v) * sr;
+				float px = rx + sv * fx;
+				float py = ry + sv * fy;
+				float pz = rz + sv * fz;
 
 				// compute coordinates with an extra bit to use in octant mask
 				int hx = int(px * (scale * 2));
@@ -345,12 +357,17 @@ static void voxelize(unsigned char* grid, const unsigned int* rowmap, Voxel* vox
 				size_t row = (y + 1) + size_t(resolution) * (z + 1);
 				size_t idx = (x + 1) + size_t(resolution) * row;
 
-				if (voxels)
+				if (Accumulate)
 				{
 					assert(grid[idx] != 0 && grid[idx] != 0xff);
 					Voxel& vox = voxels[rowmap[row] + (grid[idx] - 1)];
 
-					vox.coord = (unsigned(x) << 20) | (unsigned(y) << 10) | unsigned(z);
+					if (options & (meshopt_RemeshSolve | meshopt_RemeshInternalDebug))
+					{
+						vox.x = (unsigned char)x;
+						vox.y = (unsigned char)y;
+						vox.z = (unsigned char)z;
+					}
 					vox.octants |= 1 << ((hx & 1) | ((hy & 1) << 1) | ((hz & 1) << 2));
 
 					voxelAccumulate(vox, px, py, pz, weight);
@@ -363,44 +380,31 @@ static void voxelize(unsigned char* grid, const unsigned int* rowmap, Voxel* vox
 				}
 				else
 				{
-					grid[idx] = 1;
+					mask[row].bits[(x + 1) >> 5] |= 1u << ((x + 1) & 31);
 				}
 			}
+		}
 	}
 }
 
-static size_t rowpack(unsigned char* grid, unsigned int* rowmap, int resolution)
+static size_t rowpack(unsigned char* grid, unsigned int* rowmap, const RowMask* mask, int resolution)
 {
 	size_t result = 0;
 	size_t slice = size_t(resolution) * size_t(resolution);
+	int words = (resolution + 31) / 32;
 
-	unsigned char zero[256];
-	memset(zero, 0, resolution);
-
+	// Every occupied voxel receives its original ordinal within the row.
+	// An interior cell without samples remains 0xff for the octant decider.
+	memset(grid, 0xff, slice * resolution);
 	for (size_t i = 0; i < slice; ++i)
 	{
 		unsigned char* data = grid + i * size_t(resolution);
-
-		if (memcmp(data, zero, resolution) == 0)
-		{
-			// mark empty rows with a sentinel to accelerate further processing
-			rowmap[i] = ~0u;
-			continue;
-		}
-
 		int count = 0;
-
-		for (int x = 0; x < resolution; ++x)
-		{
-			assert(data[x] <= 1); // voxelize only produces 0/1 values
-
-			count += data[x];
-			data[x] = (data[x] != 0) ? (unsigned char)count : 0;
-		}
-
-		assert(count < 255); // we store offsets in a single byte, with 0 reserved for empty voxels and 0xff reserved for interior voxels
-
-		rowmap[i] = unsigned(result);
+		for (int w = 0; w < words; ++w)
+			for (unsigned int v = mask[i].bits[w]; v; v &= v - 1)
+				data[w * 32 + __builtin_ctz(v)] = (unsigned char)++count;
+		assert(count < 255);
+		rowmap[i] = count ? unsigned(result) : ~0u;
 		result += count;
 	}
 
@@ -416,76 +420,86 @@ static void solidifyQueue(unsigned int row, unsigned int* worklist, unsigned cha
 	worklist[pending++] = row;
 }
 
-static void solidify(unsigned char* grid, const unsigned int* rowmap, unsigned int* worklist, unsigned char* queued, int resolution)
+// Bits strictly before the first occupied cell or after the last.
+static unsigned int beforeFirst(unsigned int value)
 {
+	return (value & -value) - 1;
+}
+
+static unsigned int afterLast(unsigned int value)
+{
+	return value ? ~(~0u >> __builtin_clz(value)) : ~0u;
+}
+
+static void solidify(RowMask* solid, const RowMask* mask, const unsigned int* rowmap, unsigned int* worklist, unsigned char* queued, int resolution)
+{
+	const int words = (resolution + 31) / 32;
+	const size_t slice = size_t(resolution) * resolution;
+	memset(queued, 0, slice);
+	memset(solid, 0, slice * sizeof(RowMask));
+
+	// Only runs between two samples can be enclosed along X.
 	size_t pending = 0;
-	memset(queued, 0, size_t(resolution) * size_t(resolution));
+	for (unsigned int row = 0; row < slice; ++row)
+	{
+		if (rowmap[row] == ~0u)
+			continue;
 
-	// mark the interior empty voxels as 'inside'; we will propagate 'empty' state from the boundary
-	for (int z = 1; z < resolution - 1; ++z)
-		for (int y = 1; y < resolution - 1; ++y)
-		{
-			// rows without occupied voxels shortcircuit the interior propagation and are kept as 'empty'
-			if (rowmap[y + size_t(resolution) * z] == ~0u)
-				continue;
+		const unsigned int* surface = mask[row].bits;
+		unsigned int* fill = solid[row].bits;
+		int lo = 0, hi = words - 1;
+		while (!surface[lo])
+			++lo;
+		while (!surface[hi])
+			--hi;
+		for (int w = lo; w <= hi; ++w)
+			fill[w] = ~0u;
+		fill[lo] &= ~beforeFirst(surface[lo]);
+		fill[hi] &= ~afterLast(surface[hi]);
+		solidifyQueue(row, worklist, queued, pending);
+	}
 
-			unsigned char* data = grid + size_t(resolution) * (y + size_t(resolution) * z);
-
-			for (int x = 1; x < resolution - 1; ++x)
-				data[x] = (data[x] == 0) ? 0xff : data[x];
-		}
-
-	// queue all rows for processing; note that boundary rows are always empty but we need them to propagate into neighboring rows
-	for (int z = 0; z < resolution; ++z)
-		for (int y = 0; y < resolution; ++y)
-			solidifyQueue(y + size_t(resolution) * z, worklist, queued, pending);
-
+	// A gap is outside as soon as any one cell touches the exterior across
+	// Y or Z. Clear the whole gap, and revisit only its neighboring rows.
 	while (pending)
 	{
 		unsigned int row = worklist[--pending];
-		assert(queued[row]);
 		queued[row] = 0;
-
-		unsigned char* data = grid + size_t(resolution) * row;
-
-		// propagate outside state to the interior within row; rows without occupied voxels have no 'inside' voxels
-		if (rowmap[row] != ~0u)
+		const unsigned int neighbors[4] = {row - 1, row + 1, row - resolution, row + resolution};
+		const unsigned int* surface = mask[row].bits;
+		unsigned int* fill = solid[row].bits;
+		bool changed = false;
+		for (int w = 0; w < words; ++w)
 		{
-			for (int x = 1; x < resolution - 1; ++x)
-				data[x] = (data[x] == 0xff && data[x - 1] == 0) ? 0 : data[x];
-
-			for (int x = resolution - 2; x >= 1; --x)
-				data[x] = (data[x] == 0xff && data[x + 1] == 0) ? 0 : data[x];
-		}
-
-		// propagate outside state to the interior into neighboring rows
-		int y = row % resolution, z = row / resolution;
-
-		for (int k = 0; k < 4; ++k)
-		{
-			int yn = y + (k == 0 ? -1 : (k == 1 ? 1 : 0));
-			int zn = z + (k == 2 ? -1 : (k == 3 ? 1 : 0));
-
-			if (yn < 1 || yn >= resolution - 1 || zn < 1 || zn >= resolution - 1)
+			unsigned int gap = fill[w] & ~surface[w];
+			if (!gap)
 				continue;
-
-			// neighboring rows without occupied voxels have no 'inside' voxels and can be skipped
-			if (rowmap[yn + size_t(resolution) * zn] == ~0u)
-				continue;
-
-			unsigned char* datan = grid + size_t(resolution) * (yn + size_t(resolution) * zn);
-			unsigned char changed = 0;
-
-			for (int x = 1; x < resolution - 1; ++x)
+			unsigned int enclosed = solid[row - 1].bits[w] & solid[row + 1].bits[w] & solid[row - resolution].bits[w] & solid[row + resolution].bits[w];
+			for (unsigned int outside = gap & ~enclosed; outside; outside &= fill[w])
 			{
-				unsigned char rep = ((data[x] == 0) & (datan[x] == 0xff)) ? 0 : datan[x];
-				changed |= rep ^ datan[x];
-				datan[x] = rep;
+				int lo = w, hi = w;
+				unsigned int left = surface[w] & beforeFirst(outside);
+				unsigned int right = surface[w] & ~beforeFirst(outside);
+				while (!left)
+					left = surface[--lo];
+				while (!right)
+					right = surface[++hi];
+				if (lo == hi)
+					fill[lo] &= ~(afterLast(left) & beforeFirst(right));
+				else
+				{
+					fill[lo] &= ~afterLast(left);
+					fill[hi] &= ~beforeFirst(right);
+					for (int i = lo + 1; i < hi; ++i)
+						fill[i] = 0;
+				}
+				changed = true;
 			}
-
-			if (changed)
-				solidifyQueue(yn + size_t(resolution) * zn, worklist, queued, pending);
 		}
+		if (changed)
+			for (int k = 0; k < 4; ++k)
+				if (rowmap[neighbors[k]] != ~0u)
+					solidifyQueue(neighbors[k], worklist, queued, pending);
 	}
 }
 
@@ -506,9 +520,9 @@ static void solve(Voxel* voxels, size_t voxel_count, float scale, unsigned int o
 		float px = vox.px / vox.w, py = vox.py / vox.w, pz = vox.pz / vox.w;
 
 		// voxel corner, used for clamping and debug visualization
-		float cx = int((vox.coord >> 20) & 1023) * rscale;
-		float cy = int((vox.coord >> 10) & 1023) * rscale;
-		float cz = int((vox.coord >> 0) & 1023) * rscale;
+		float cx = vox.x * rscale;
+		float cy = vox.y * rscale;
+		float cz = vox.z * rscale;
 
 		if (options & meshopt_RemeshSolve)
 		{
@@ -630,11 +644,18 @@ static bool quadricDecider(int x, int y, int z, int cube, const unsigned char* g
 	return error0 > sum.w * (0.1f * 0.1f * rscale * rscale) && error1 < error0 * (0.85f * 0.85f);
 }
 
-static size_t polygonize(float* destination, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
+// Include the next column for cubes crossing a word boundary. At the
+// right edge the extra bit is zero because column zero is always empty.
+static unsigned long long columns(const RowMask& row, int word)
+{
+	return row.bits[word] | (static_cast<unsigned long long>(row.bits[(word + 1) & 7]) << 32);
+}
+
+static size_t polygonize(const RowMask* solid, float* destination, size_t max_triangle_count, const unsigned char* grid, const unsigned int* rowmap, const Voxel* voxels, int resolution, float scale, const float offset[3], unsigned int options)
 {
 	size_t result = 0;
-	size_t slice = size_t(resolution) * size_t(resolution);
 	float rscale = 1.f / scale;
+	int words = (resolution + 31) / 32;
 
 	assert(gRemeshTablesInitialized);
 
@@ -642,57 +663,54 @@ static size_t polygonize(float* destination, size_t max_triangle_count, const un
 		for (int y = 0; y < resolution - 1; ++y)
 		{
 			size_t row = y + size_t(resolution) * z;
-
-			// skip processing if all four rows are entirely empty as that guarantees empty output (even three out of four would be enough but that's more expensive to check)
 			if ((rowmap[row] & rowmap[row + 1] & rowmap[row + resolution] & rowmap[row + resolution + 1]) == ~0u)
 				continue;
 
-			const unsigned char* data = grid + size_t(resolution) * row;
-
-			// we track each slice as a 8-bit code (matching cube indexing) as we iterate through the row to avoid extra lookups
-			int last = (data[0] != 0) | ((data[resolution] != 0) << 2) | ((data[slice] != 0) << 4) | ((data[slice + resolution] != 0) << 6);
-
-			for (int x = 0; x < resolution - 1; ++x)
+			for (int w = 0; w < words; ++w)
 			{
-				int next = (data[x + 1] != 0) | ((data[x + 1 + resolution] != 0) << 2) | ((data[x + 1 + slice] != 0) << 4) | ((data[x + 1 + slice + resolution] != 0) << 6);
-
-				// next slice bits are in position for the next iteration so we need to shift them to retrieve current cube code
-				int cube = last | (next << 1);
-				last = next;
-
-				if (cube == 0 || cube == 0xff)
-					continue;
-
-				if (!destination)
+				unsigned long long a = columns(solid[row], w), b = columns(solid[row + 1], w);
+				unsigned long long c = columns(solid[row + resolution], w), d = columns(solid[row + resolution + 1], w);
+				unsigned long long any = a | b | c | d, all = a & b & c & d;
+				// Visit only cubes with both filled and empty corners, still in X order.
+				unsigned int active = unsigned((any | (any >> 1)) & ~(all & (all >> 1)));
+				for (; active; active &= active - 1)
 				{
-					// fast path: we can statically determine the upper bound on triangles the loop below will output based on cube configuration
-					result += kTriangleCount[cube];
-					continue;
-				}
+					int bit = __builtin_ctz(active);
+					int x = w * 32 + bit;
+					int cube = int(((a >> bit) & 3) | (((b >> bit) & 3) << 2) | (((c >> bit) & 3) << 4) | (((d >> bit) & 3) << 6));
+					assert(x < resolution - 1 && cube != 0 && cube != 255);
 
-				// deciders are only evaluated for cells with an alternate configuration to reduce overhead
-				int alt = 0;
-
-				if (kTriangleAlt[cube] == 1)
-					alt = octantDecider(x, y, z, cube, grid, rowmap, voxels, resolution);
-				else if (kTriangleAlt[cube] == 2 && (options & meshopt_RemeshSolve))
-					alt = quadricDecider(x, y, z, cube, grid, rowmap, voxels, resolution, rscale);
-
-				const unsigned short* tris = kTriangleTable[cube][alt];
-
-				for (int i = 0; tris[i]; ++i)
-				{
-					// note: we only emit the triangle if we have space for it, but we count it regardless for consistent capacity estimation
-					if (result < max_triangle_count)
+					if (!destination)
 					{
-						unsigned short tri = tris[i];
-
-						emitVertex(&destination[result * 9 + 0], x, y, z, (tri >> 8) & 0xf, grid, rowmap, voxels, resolution, offset);
-						emitVertex(&destination[result * 9 + 3], x, y, z, (tri >> 4) & 0xf, grid, rowmap, voxels, resolution, offset);
-						emitVertex(&destination[result * 9 + 6], x, y, z, (tri >> 0) & 0xf, grid, rowmap, voxels, resolution, offset);
+						// fast path: we can statically determine the upper bound on triangles the loop below will output based on cube configuration
+						result += kTriangleCount[cube];
+						continue;
 					}
 
-					result++;
+					// deciders are only evaluated for cells with an alternate configuration to reduce overhead
+					int alt = 0;
+
+					if (kTriangleAlt[cube] == 1)
+						alt = octantDecider(x, y, z, cube, grid, rowmap, voxels, resolution);
+					else if (kTriangleAlt[cube] == 2 && (options & meshopt_RemeshSolve))
+						alt = quadricDecider(x, y, z, cube, grid, rowmap, voxels, resolution, rscale);
+
+					const unsigned short* tris = kTriangleTable[cube][alt];
+
+					for (int i = 0; tris[i]; ++i)
+					{
+						// note: we only emit the triangle if we have space for it, but we count it regardless for consistent capacity estimation
+						if (result < max_triangle_count)
+						{
+							unsigned short tri = tris[i];
+
+							emitVertex(&destination[result * 9 + 0], x, y, z, (tri >> 8) & 0xf, grid, rowmap, voxels, resolution, offset);
+							emitVertex(&destination[result * 9 + 3], x, y, z, (tri >> 4) & 0xf, grid, rowmap, voxels, resolution, offset);
+							emitVertex(&destination[result * 9 + 6], x, y, z, (tri >> 0) & 0xf, grid, rowmap, voxels, resolution, offset);
+						}
+
+						result++;
+					}
 				}
 			}
 		}
@@ -719,14 +737,16 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 	float scale = measureGrid(vertex_positions, vertex_count, vertex_positions_stride, resolution, offset);
 
 	// rasterize triangles into the voxel grid: in the first pass, this simply tags occupied voxels
-	unsigned char* grid = allocator.allocate<unsigned char>(size_t(resolution) * size_t(resolution) * size_t(resolution));
-	memset(grid, 0, size_t(resolution) * size_t(resolution) * size_t(resolution));
+	size_t rows = size_t(resolution) * size_t(resolution);
+	unsigned char* grid = allocator.allocate<unsigned char>(rows * resolution);
+	RowMask* mask = allocator.allocate<RowMask>(rows);
+	memset(mask, 0, rows * sizeof(RowMask));
 
-	voxelize(grid, NULL, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
+	voxelize<false>(mask, NULL, NULL, NULL, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
 
 	// compute row offsets for occupied voxels; also stores ~0u for empty rows to accelerate further processing
-	unsigned int* rowmap = allocator.allocate<unsigned int>(size_t(resolution) * size_t(resolution));
-	size_t voxel_count = rowpack(grid, rowmap, resolution);
+	unsigned int* rowmap = allocator.allocate<unsigned int>(rows);
+	size_t voxel_count = rowpack(grid, rowmap, mask, resolution);
 
 #if TRACE
 	printf("remesher: %zu voxels occupied\n", voxel_count);
@@ -738,45 +758,34 @@ size_t meshopt_remesh(float* destination, size_t max_triangle_count, const unsig
 
 	if (destination)
 	{
-		// Kitbasher: bound occupied-voxel scratch before allocating it.
-		if (voxel_count > (128u * 1024u * 1024u) / sizeof(Voxel))
+		// Retain the original limit of 128 MiB divided by 64 bytes per voxel.
+		static_assert(sizeof(Voxel) <= 60, "Dense voxels must fit in 120 MiB.");
+		if (voxel_count > 2097152)
 			return size_t(-1);
 
 		voxels = allocator.allocate<Voxel>(voxel_count);
 		memset(voxels, 0, voxel_count * sizeof(Voxel));
 	}
 
-	// fill in empty voxels that are not reachable from the grid boundary; the inside empty voxels are marked with 0xff
-	// note that these voxels do *not* have the associated Voxel data as they were never voxelized
+	RowMask* solid = mask;
 	if ((options & meshopt_RemeshShell) == 0)
 	{
-		unsigned int* worklist = allocator.allocate<unsigned int>(size_t(resolution) * size_t(resolution));
-		unsigned char* queued = allocator.allocate<unsigned char>(size_t(resolution) * size_t(resolution));
-
-		solidify(grid, rowmap, worklist, queued, resolution);
-
-#if TRACE
-		size_t inside_count = 0, occupied_count = 0;
-		for (size_t i = 0; i < size_t(resolution) * size_t(resolution) * size_t(resolution); ++i)
-		{
-			inside_count += (grid[i] == 0xff);
-			occupied_count += (grid[i] != 0 && grid[i] != 0xff);
-		}
-
-		printf("remesher: %zu voxels occupied, %zu voxels inside\n", occupied_count, inside_count);
-#endif
+		solid = allocator.allocate<RowMask>(rows);
+		unsigned int* worklist = allocator.allocate<unsigned int>(rows);
+		unsigned char* queued = allocator.allocate<unsigned char>(rows);
+		solidify(solid, mask, rowmap, worklist, queued, resolution);
 	}
 
 	// accumulate voxel positions: in the second pass, this computes enough data in each voxel to calculate positions
 	if (voxels)
-		voxelize(grid, rowmap, voxels, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
+		voxelize<true>(NULL, grid, rowmap, voxels, indices, index_count, vertex_positions, vertex_count, vertex_positions_stride, resolution, scale, offset, options);
 
 	// compute final voxel positions; each voxel has a single resulting position that will be emitted during polygonization
 	if (voxels)
 		solve(voxels, voxel_count, scale, options);
 
 	// output triangles from the voxel grid; if destination is NULL, this still counts the number of triangles that would be generated
-	size_t result = polygonize(destination, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
+	size_t result = polygonize(solid, destination, max_triangle_count, grid, rowmap, voxels, resolution, scale, offset, options);
 
 #if TRACE
 	printf("remesher: %zu triangles (%zu capacity)\n", result, max_triangle_count);
