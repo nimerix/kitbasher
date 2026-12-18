@@ -14,7 +14,7 @@ import { CombinedTransformDrag } from '../core/combined-transform';
 import type { TransformHandle } from '../core/combined-transform';
 import type { SnapDrag } from '../core/snap-move';
 import type { TransformPatch } from '../core/free-transform';
-import { translationIsPinned } from '../core/constraints';
+import { selectionIsPinned } from '../core/constraints';
 import { transformSelection, warpMovesFromPatches } from '../core/transform-selection';
 import { finishWarpDrag, useEditor, type WarpBaseline } from '../core/store';
 import { useAssembly } from '../hooks/useAssembly';
@@ -107,8 +107,7 @@ export function CombinedTransform({ onPress }: { onPress: () => void }) {
   );
   const pinned = useMemo(
     () =>
-      selection.kind === 'parts' &&
-      selection.parts.some((part) => translationIsPinned(scene.parts, scene.joints, part.id)),
+      selection.kind === 'parts' && selectionIsPinned(scene.parts, scene.joints, selection.parts),
     [selection, scene],
   );
   const root = useRef<Group>(null),

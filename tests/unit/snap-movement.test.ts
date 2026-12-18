@@ -11,7 +11,7 @@ import { snapMoveNotice, snapSources, type SnapDrag } from '../../src/core/snap-
 import { parseScene, readSceneFile, sceneFileBlob } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
 import { xrAdjust, xrFinishAdjustment, type XRAdjustmentGesture } from '../../src/xr/editor-tools';
-import type { Part, SnapGuide, Vec3 } from '../../src/core/types';
+import type { Part, PlaneConstraint, SceneDocument, SnapGuide, Vec3 } from '../../src/core/types';
 
 const initial = useEditor.getState();
 const state = useEditor.getState;
@@ -121,6 +121,49 @@ describe('snapping a moving part', () => {
       joints: [{ ...connection, snap: undefined, parentId: arm.id, childId: target.id }],
     });
     expect(choices()).toEqual([]);
+  });
+
+  it('checks every path to a snap target including planes and paused joints', () => {
+    const arm = child();
+    const target = parent();
+    const pivot = { ...arm, id: 'pivot' };
+    const other = { ...arm, id: 'other' };
+    const plane: PlaneConstraint = {
+      id: 'plane',
+      name: 'Plane',
+      targetId: arm.id,
+      sourceId: pivot.id,
+      enabled: true,
+      kind: 'parallel',
+      angle: 0,
+      offset: 0,
+      opposed: false,
+      sourcePlane: { point: [0, 0, 0], normal: [0, 0, 1] },
+      targetPlane: { point: [0, 0, 0], normal: [0, 0, 1] },
+    };
+    const scene: SceneDocument = {
+      name: 'Arm',
+      parts: [arm, pivot, target, other],
+      constraints: [plane],
+      joints: [
+        {
+          id: 'held',
+          name: 'Held',
+          parentId: pivot.id,
+          childId: target.id,
+          keepConnected: false,
+          parentAnchor: [0, 0, 0],
+          childAnchor: [0, 0, 0],
+          restRotation: [0, 0, 0, 1],
+          rotationLocks: [false, false, false],
+        },
+      ],
+    };
+    const state = { scene, isolated: [arm.id, other.id], nearbyParts: [target.id] };
+    expect(snapSources(state, target.id).free).toEqual([other]);
+    plane.enabled = false;
+    expect(snapSources(state, target.id).free).toEqual([arm, other]);
+    expect(snapSources({ ...state, nearbyParts: null }, target.id).free).toEqual([]);
   });
 
   it('catches a marked point and turns the rest of the same drag into rotation around that point', () => {

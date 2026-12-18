@@ -32,7 +32,7 @@ import { snapHoldsPosition, useEditor } from '../core/store';
 import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
-import { isJointConnected, translationIsPinned } from '../core/constraints';
+import { isJointConnected, pinnedTranslations } from '../core/constraints';
 import { editorAlignment } from '../core/alignment';
 import { clipNote } from '../core/clipping';
 import {
@@ -175,7 +175,7 @@ function PartProperties({ part }: { part: Part }) {
   const joint = joints.find((j) => j.childId === part.id),
     children = joints.filter((j) => j.parentId === part.id);
   const activeJoint = joint && isJointConnected(joint) ? joint : undefined;
-  const pinned = translationIsPinned(parts, joints, part.id);
+  const pinned = pinnedTranslations(parts, joints).has(part.id);
   const pivotSnap = useEditor((s) => snapHoldsPosition(s, part.id));
   const parent = activeJoint ? parts.find((p) => p.id === activeJoint.parentId) : undefined;
   const jointBase =

@@ -29,6 +29,7 @@ import {
   anchorError,
   connectedPartIds,
   constrainPart,
+  pinnedTranslations,
   transformAssembly,
   validateJoint,
 } from '../../src/core/constraints';
@@ -250,6 +251,29 @@ describe('anchored joint constraints', () => {
     ];
     expect([...connectedPartIds(joints, 'b')]).toEqual(['b', 'c', 'a', 'd', 'e']);
     expect([...connectedPartIds(joints, 'f')]).toEqual(['f']);
+  });
+  it('matches a separate walk from each snap through nested and released links', () => {
+    const snap = { pointId: 'tip', guideId: null };
+    const links = [
+      { ...joint('b', 'c'), snap },
+      joint('b', 'd'),
+      { ...joint('a', 'b'), snap },
+      joint('a', 'e'),
+      { ...joint('e', 'f'), snap, keepConnected: false },
+      joint('f', 'g'),
+    ];
+    const nodes = Array.from('abcdefg', (id) => part(id));
+    for (let mask = 0; mask < 1 << nodes.length; mask++) {
+      const parts = nodes.map((p, i) => ({ ...p, locked: !!(mask & (1 << i)) }));
+      const expected = parts.filter(({ id }) => {
+        const moving = connectedPartIds(
+          links.filter((j) => !j.snap || j.childId !== id),
+          id,
+        );
+        return parts.some((p) => p.locked && moving.has(p.id));
+      });
+      expect(pinnedTranslations(parts, links)).toEqual(new Set(expected.map((part) => part.id)));
+    }
   });
   it('does not move a directly locked part', () => {
     const a = { ...part(), locked: true };

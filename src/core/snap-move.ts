@@ -4,7 +4,7 @@ import {
   carriedPartIds,
   isJointConnected,
   movingDescendants,
-  translationIsPinned,
+  pinnedTranslations,
 } from './constraints';
 import { partMatrix, partSize, poseAtPivot, quat, uid, vec } from './geometry';
 import { hiddenByIsolation } from './isolation';
@@ -44,16 +44,29 @@ interface Move {
   retry?: { drag: SnapDrag; from: Vec3; to: Vec3 };
 }
 
+/** Follow all dependencies from a moving part, or walk backwards from a candidate target. */
+function dependencies(scene: SceneDocument, id: string, reverse: boolean) {
+  const edges = new Map<string, string[]>();
+  const link = (parent: string, child: string) => {
+    const from = reverse ? child : parent;
+    const to = reverse ? parent : child;
+    const list = edges.get(from);
+    if (list) list.push(to);
+    else edges.set(from, [to]);
+  };
+  // A paused joint can be reconnected, so it counts when checking for cycles.
+  for (const joint of scene.joints) link(joint.parentId, joint.childId);
+  for (const plane of scene.constraints ?? [])
+    if (plane.enabled) link(plane.targetId, plane.sourceId);
+  const reached = new Set([id]);
+  for (const current of reached) for (const next of edges.get(current) ?? []) reached.add(next);
+  return reached;
+}
+
 /** No existing part may follow the moving part and also become its parent. */
 function excludedTargets(state: Omit<SnapState, 'view'>, id: string) {
   const { scene, isolated, nearbyParts } = state;
-  const descendants = new Set([id]);
-  for (const parent of descendants) {
-    // A paused joint could be reconnected, so it also counts when checking for cycles.
-    for (const joint of scene.joints) if (joint.parentId === parent) descendants.add(joint.childId);
-    for (const plane of scene.constraints ?? [])
-      if (plane.enabled && plane.targetId === parent) descendants.add(plane.sourceId);
-  }
+  const descendants = dependencies(scene, id, false);
   if (isolated)
     for (const part of scene.parts)
       if (hiddenByIsolation(isolated, nearbyParts, part.id)) descendants.add(part.id);
@@ -65,6 +78,15 @@ export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
   const { scene, isolated, nearbyParts } = state;
   const free: Part[] = [];
   const attached: Part[] = [];
+  if (
+    targetId &&
+    hiddenByIsolation(isolated, nearbyParts, targetId) &&
+    scene.parts.some((part) => part.id === targetId)
+  )
+    return { free, attached };
+  const excluded = targetId ? dependencies(scene, targetId, true) : null;
+  const parents = new Map(scene.joints.map((joint) => [joint.childId, joint]));
+  const pinned = pinnedTranslations(scene.parts, scene.joints);
   for (const part of scene.parts) {
     if (
       !part.visible ||
@@ -73,10 +95,9 @@ export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
       hiddenByIsolation(isolated, nearbyParts, part.id)
     )
       continue;
-    const joint = scene.joints.find((j) => j.childId === part.id);
+    if (pinned.has(part.id) || excluded?.has(part.id)) continue;
+    const joint = parents.get(part.id);
     if (joint && (!joint.snap || !isJointConnected(joint))) continue;
-    if (translationIsPinned(scene.parts, scene.joints, part.id)) continue;
-    if (targetId && excludedTargets(state, part.id).has(targetId)) continue;
     (joint ? attached : free).push(part);
   }
   return { free, attached };

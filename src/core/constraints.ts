@@ -93,13 +93,31 @@ export function connectedPartIds(joints: Joint[], id: string) {
   return connectedParts(joints, [id]);
 }
 
-export function translationIsPinned(parts: Part[], joints: Joint[], id: string) {
-  // A snap moves the child around or along its target, which can itself be fixed.
-  const connected = connectedPartIds(
-    joints.filter((j) => !j.snap || j.childId !== id),
-    id,
-  );
-  return parts.some((part) => part.locked && connected.has(part.id));
+/** All parts that cannot translate because a connected part is locked. */
+export function pinnedTranslations(parts: Part[], joints: Joint[]) {
+  const locked = new Set<string>();
+  for (const part of parts) if (part.locked) locked.add(part.id);
+  if (!locked.size || !joints.length) return locked;
+  const pinned = connectedParts(joints, locked);
+  if (!joints.some((joint) => joint.snap)) return pinned;
+
+  // A snap can move along its target, even when that target is locked.
+  // Removing just the moving part's incoming snap leaves its own subtree.
+  // Find every subtree containing a lock by walking up from the locks.
+  const parent = new Map<string, Joint>();
+  for (const joint of joints) if (isJointConnected(joint)) parent.set(joint.childId, joint);
+  const hasLock = new Set(locked);
+  for (const id of hasLock) {
+    const joint = parent.get(id);
+    if (joint) hasLock.add(joint.parentId);
+  }
+  for (const [id, joint] of parent) if (joint.snap && !hasLock.has(id)) pinned.delete(id);
+  return pinned;
+}
+
+export function selectionIsPinned(parts: Part[], joints: Joint[], moving: Part[]) {
+  const pinned = pinnedTranslations(parts, joints);
+  return moving.some((part) => pinned.has(part.id));
 }
 
 /** Translating a regular joint's child can carry the entire unlocked assembly. */
