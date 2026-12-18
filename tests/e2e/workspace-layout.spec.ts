@@ -104,6 +104,7 @@ test('menus return keyboard focus, and every operation is reachable on a phone',
       .poll(() => row.evaluate((el) => el.scrollWidth - el.clientWidth))
       .toBeLessThanOrEqual(1);
     await expect(page.getByTitle('Frame all', { exact: false })).toBeInViewport();
+    if (width > 1020) await expect(page.locator('.snap-toggle span')).toBeInViewport();
   }
   const more = page.getByRole('button', { name: /^More tools/ });
   await more.click();

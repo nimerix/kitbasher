@@ -535,7 +535,6 @@
   .toolbar-right {
     gap: 2px;
   }
-  .snap-toggle span,
   .clip-toggle span {
     display: none;
   }
@@ -589,7 +588,6 @@
   .toolbar-right .space-button {
     grid-column: 1 / -1;
   }
-  .snap-toggle span:not(.mini-toggle),
   .clip-toggle span:not(.mini-toggle) {
     display: inline;
   }
