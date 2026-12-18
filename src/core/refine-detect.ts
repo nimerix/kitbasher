@@ -338,48 +338,61 @@ function markEdgeVertices(context: Context, from: number, to: number) {
   const distance = [new Float64Array(most), new Float64Array(most)];
   const count = [0, 0];
   const cut = [false, false];
-  /** Walks from `v` straight on over the surface along (hx, hy, hz), for up to `reach` mm. */
-  const walk = (v: number, side: number, hx: number, hy: number, hz: number) => {
-    let u = v,
-      travelled = 0;
-    count[side] = 0;
-    cut[side] = false;
-    while (travelled < 3 * reach && count[side] < most) {
-      let best = -1,
-        bestCos = 0.5,
-        bestLength = 0;
-      for (let j = neighbourStart[u]; j < neighbourStart[u + 1]; j++) {
-        const w = neighbours[j];
-        const ex = p[w * 3] - p[u * 3],
-          ey = p[w * 3 + 1] - p[u * 3 + 1],
-          ez = p[w * 3 + 2] - p[u * 3 + 2];
-        const length = Math.hypot(ex, ey, ez);
-        const cos = (ex * hx + ey * hy + ez * hz) / length;
-        if (cos > bestCos) [best, bestCos, bestLength] = [w, cos, length];
+  // Reuse exact link lengths across walks when the cache fits in 16 MiB.
+  const lengths = neighbours.length <= 2 ** 21 ? new Float64Array(neighbours.length) : null;
+  const heading = new Float64Array(6);
+  // Only the peak needs samples from both sides. Resume either walk if
+  // the fall test needs more, keeping its original heading and distance.
+  const advance = (seed: number, side: number) => {
+    const index = count[side];
+    const travelled = index ? distance[side][index - 1] : 0;
+    if (cut[side] || index >= most || !(travelled < 3 * reach)) return false;
+    const u = index ? visited[side][index - 1] : seed;
+    const h = side * 3;
+    let hx = heading[h],
+      hy = heading[h + 1],
+      hz = heading[h + 2];
+    let best = -1,
+      bestCos = 0.5,
+      bestLength = 0;
+    const ux = p[u * 3],
+      uy = p[u * 3 + 1],
+      uz = p[u * 3 + 2];
+    for (let j = neighbourStart[u], end = neighbourStart[u + 1]; j < end; j++) {
+      const w = neighbours[j];
+      const ex = p[w * 3] - ux,
+        ey = p[w * 3 + 1] - uy,
+        ez = p[w * 3 + 2] - uz;
+      const projection = ex * hx + ey * hy + ez * hz;
+      const length = lengths ? (lengths[j] ||= Math.hypot(ex, ey, ez)) : Math.hypot(ex, ey, ez);
+      const cos = projection / length;
+      if (cos > bestCos) {
+        best = w;
+        bestCos = cos;
+        bestLength = length;
       }
-      if (best < 0) {
-        cut[side] = true;
-        return;
-      }
-      travelled += bestLength * bestCos;
-      u = best;
-      visited[side][count[side]] = u;
-      distance[side][count[side]++] = travelled;
-      // Keep the heading in the tangent plane as the surface turns.
-      const n = normals.of(u);
-      const d = hx * n[u * 3] + hy * n[u * 3 + 1] + hz * n[u * 3 + 2];
-      hx -= d * n[u * 3];
-      hy -= d * n[u * 3 + 1];
-      hz -= d * n[u * 3 + 2];
-      const length = Math.hypot(hx, hy, hz);
-      if (!(length > 0)) {
-        cut[side] = true;
-        return;
-      }
-      hx /= length;
-      hy /= length;
-      hz /= length;
     }
+    if (best < 0) {
+      cut[side] = true;
+      return false;
+    }
+    visited[side][index] = best;
+    distance[side][index] = travelled + bestLength * bestCos;
+    count[side]++;
+    // Keep the heading in the tangent plane as the surface turns.
+    const n = normals.of(best);
+    const d = hx * n[best * 3] + hy * n[best * 3 + 1] + hz * n[best * 3 + 2];
+    hx -= d * n[best * 3];
+    hy -= d * n[best * 3 + 1];
+    hz -= d * n[best * 3 + 2];
+    const length = Math.hypot(hx, hy, hz);
+    if (!(length > 0)) cut[side] = true;
+    else {
+      heading[h] = hx / length;
+      heading[h + 1] = hy / length;
+      heading[h + 2] = hz / length;
+    }
+    return true;
   };
   const fall = [0, 0];
   for (let i = 0; i < scope.length; i++) {
@@ -403,12 +416,19 @@ function markEdgeVertices(context: Context, from: number, to: number) {
     cx /= length;
     cy /= length;
     cz /= length;
-    walk(v, 0, cx, cy, cz);
-    walk(v, 1, -cx, -cy, -cz);
+    heading[0] = cx;
+    heading[1] = cy;
+    heading[2] = cz;
+    heading[3] = -cx;
+    heading[4] = -cy;
+    heading[5] = -cz;
     let peak = k;
-    for (let side = 0; side < 2; side++)
-      for (let j = 0; j < count[side] && distance[side][j] <= scale; j++)
+    for (let side = 0; side < 2; side++) {
+      count[side] = 0;
+      cut[side] = false;
+      for (let j = 0; advance(v, side) && distance[side][j] <= scale; j++)
         peak = Math.max(peak, sign * k1[visited[side][j]]);
+    }
     let flanked = true;
     for (let side = 0; side < 2 && flanked; side++) {
       fall[side] = -1;
@@ -417,7 +437,7 @@ function markEdgeVertices(context: Context, from: number, to: number) {
         low = Infinity,
         lowAt = -1,
         lowDistance = 0;
-      for (let j = 0; j < count[side]; j++) {
+      for (let j = 0; j < count[side] || advance(v, side); j++) {
         const u = visited[side][j],
           bend = sign * k1[u],
           d = distance[side][j];
@@ -444,9 +464,11 @@ function markEdgeVertices(context: Context, from: number, to: number) {
       flanked = fell;
     }
     if (!flanked) continue;
-    const a = normals.of(fall[0]).subarray(fall[0] * 3, fall[0] * 3 + 3);
-    const b = normals.of(fall[1]).subarray(fall[1] * 3, fall[1] * 3 + 3);
-    const cos = a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    const a = normals.of(fall[0]),
+      b = normals.of(fall[1]);
+    const x = fall[0] * 3,
+      y = fall[1] * 3;
+    const cos = a[x] * b[y] + a[x + 1] * b[y + 1] + a[x + 2] * b[y + 2];
     if ((Math.acos(Math.min(1, Math.max(-1, cos))) * 180) / Math.PI > maxTurn) continue;
     onEdge[v] = 1;
     if (k >= ridgeRatio * peak) ridge[v] = 1;
