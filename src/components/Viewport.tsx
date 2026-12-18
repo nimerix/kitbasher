@@ -276,6 +276,11 @@ const PartSurface = memo(function PartSurface({
     null,
   );
   useEffect(() => {
+    // Queue picking first. The memory budget may admit only one job
+    // at a time, and a display proxy alone cannot answer surface picks.
+    if (shown) prepareForPicking(geometry);
+  }, [geometry, shown]);
+  useEffect(() => {
     if (!shown || detail === 'full' || triangleCount(geometry) < proxyThreshold) return;
     let current = true;
     void displayProxy(geometry, target).then((proxy) => {
@@ -321,10 +326,6 @@ const PartSurface = memo(function PartSurface({
     point: (event.object as Mesh).worldToLocal(event.point.clone()).toArray(),
     normal: event.face?.normal.toArray() ?? [0, 1, 0],
   });
-  useEffect(() => {
-    // Hidden parts cannot be picked, so a dense one need not pay for this until shown.
-    if (shown) prepareForPicking(geometry);
-  }, [geometry, shown]);
   const raycast = useMemo(() => {
     const pick = nearby ? nearbyRaycast(nearby.shows) : pickRaycast;
     // The store keeps the Refine preview's own picking tree current through every change.

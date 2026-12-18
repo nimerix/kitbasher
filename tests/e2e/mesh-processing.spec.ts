@@ -165,6 +165,31 @@ test('remeshes and cancels without modifying the scene', async ({ page }) => {
   expect(await parts(page)).toEqual(original);
 });
 
+test('allows picking before generating a motion mesh on a single worker queue', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { value: 2 });
+  });
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  const launches = await page.evaluateHandle(async () => {
+    const url = '/src/core/store.ts';
+    const { useEditor } = await import(url);
+    const indexed: boolean[] = [];
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (String(url).includes('mesh-processing.worker'))
+          indexed.push(!!useEditor.getState().scene.parts[0].geometry.boundsTree);
+      }
+    };
+    return indexed;
+  });
+  await seed(page, true);
+  await expect.poll(() => launches.jsonValue()).toEqual([true]);
+});
+
 test('draws a proxy in Fast mode while retaining full geometry for tools and scene data', async ({
   page,
 }) => {
