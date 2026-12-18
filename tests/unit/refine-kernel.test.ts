@@ -9,7 +9,7 @@ import { smoothTargets } from '../../src/core/refine-smooth';
 import * as kernels from '../../src/core/refine-kernel';
 import { curvatureKernel, smoothingKernel } from '../../src/core/refine-kernel';
 import { estimateNoise, fitShape } from '../../src/core/refine-fit';
-import { modelOf, ringedCloud } from '../helpers/refine';
+import { coneBehindApex, modelOf, ringedCloud } from '../helpers/refine';
 import { rivetedPlate } from '../helpers/soft-edges';
 
 describe('Refine noise sampling', () => {
@@ -361,7 +361,7 @@ describe('Reconstruction field blur', () => {
 });
 
 describe('Refine shape fitting', () => {
-  it.each(['cylinder', 'sphere'] as const)(
+  it.each(['cylinder', 'sphere', 'cone'] as const)(
     'matches each weighted and unweighted %s fit',
     (kind) => {
       const { points, normals } = ringedCloud(kind);
@@ -392,9 +392,22 @@ describe('Refine shape fitting', () => {
     },
   );
 
+  it('matches the portable fit on both sides of a cone apex', () => {
+    const { sample } = coneBehindApex();
+    const fit = () => fitShape(...sample, 'cone', 0.004);
+    const actual = fit();
+    expect(actual?.shape.kind).toBe('cone');
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(fit()).toEqual(actual);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('loans each small workspace to one fit at a time and drops it after the batch', async () => {
     const points = new Float64Array(320 * 3);
-    expect(kernels.fitEquations(points, 6)).toBeNull();
+    expect(kernels.fitEquations(points, 7)).toBeNull();
     expect(kernels.fitEquations(points.subarray(0, 95 * 3), 4)).toBeNull();
     const a = kernels.fitEquations(points, 5)!;
     const b = kernels.fitEquations(points, 4)!;

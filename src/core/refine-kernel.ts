@@ -542,13 +542,14 @@ export function fitEquations(points: Float64Array, size: number) {
   if (
     points.length % 3 !== 0 ||
     count < 96 ||
-    (size !== 4 && size !== 5) ||
+    (size !== 4 && size !== 5 && size !== 6) ||
     typeof WebAssembly === 'undefined'
   )
     return null;
-  // XYZ, weights, current and trial residuals. Five states of up to seven
-  // coordinates, followed by the square normal matrix and gradient.
-  const bytes = 8 * (count * 6 + 35 + size * size + size);
+  // XYZ, weights, current and trial residuals. A cone stores a full frame
+  // in each of six states. A cylinder or sphere uses at most five states.
+  const entries = size === 6 ? 48 : 35;
+  const bytes = 8 * (count * 6 + entries + size * size + size);
   const kernel = bytes <= page && spareFit ? spareFit : createKernel(bytes);
   if (!kernel) return null;
   if (kernel === spareFit) spareFit = null;
@@ -557,9 +558,23 @@ export function fitEquations(points: Float64Array, size: number) {
   const weights = new Float64Array(buffer, w, count);
   const current = new Float64Array(buffer, w + 8 * count, count);
   const next = new Float64Array(buffer, w + 16 * count, count);
-  const states = new Float64Array(buffer, w + 24 * count, 35);
-  const normal = new Float64Array(buffer, states.byteOffset + 35 * 8, size * size);
+  const states = new Float64Array(buffer, w + 24 * count, entries);
+  const normal = new Float64Array(buffer, states.byteOffset + states.byteLength, size * size);
   const gradient = new Float64Array(buffer, normal.byteOffset + normal.byteLength, size);
+  function writeState(column: number, state: Float64Array) {
+    if (size !== 6) {
+      states.set(state, column * 7);
+      return;
+    }
+    const at = 8 * column;
+    const sign = state[6] < 0 ? -1 : 1;
+    for (let i = 0; i < 3; i++) {
+      states[at + i] = state[i];
+      states[at + 3 + i] = sign * state[i + 3];
+    }
+    states[at + 6] = Math.cos(sign * state[6]);
+    states[at + 7] = Math.sin(sign * state[6]);
+  }
   const form = exports.equations as (...args: number[]) => void;
   const loss = exports.loss as (...args: number[]) => number;
   let released = false;
@@ -569,9 +584,7 @@ export function fitEquations(points: Float64Array, size: number) {
     current,
     next,
     weights,
-    probe(column: number, state: Float64Array) {
-      states.set(state, column * 7);
-    },
+    probe: writeState,
     release() {
       if (released || bytes > page) return;
       released = true;
@@ -582,7 +595,7 @@ export function fitEquations(points: Float64Array, size: number) {
       }
     },
     cost(state: Float64Array, residual: Float64Array) {
-      states.set(state);
+      writeState(0, state);
       return loss(count, size, p, states.byteOffset, w, residual.byteOffset);
     },
     solve(h: number, residual: Float64Array) {

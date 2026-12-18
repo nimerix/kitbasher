@@ -50,8 +50,9 @@ after editing any of the following sources.
   Reconstruction shares one padded adjacency graph between displacement
   and bend smoothing. Compute X and Y together, then pair the signed bend
   and confidence when smoothing across the same edges.
-  Sphere and cylinder fits evaluate pairs of finite differences, keeping
-  the sample order in every matrix entry. Fits can reuse a 128 KiB workspace
+  Sphere, cylinder and cone fits evaluate pairs of finite differences, keeping
+  the sample order in every matrix entry. Cone fits use the host's cosine,
+  sine and distance behind the apex. Fits can reuse a 128 KiB workspace
   after its previous owner releases it, until the next microtask.
   Whole-mesh noise estimates reuse vertex normals across overlapping
   samples. The quadric fit projects independent columns in pairs, keeping

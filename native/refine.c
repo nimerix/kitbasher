@@ -503,23 +503,87 @@ static inline double round_distance(const double *s, const double *p, u32 cylind
     return __builtin_sqrt(d) - s[cylinder ? 6 : 3];
 }
 
+// A cone state holds the apex, the oriented axis, and the cosine and
+// sine of the opening angle. For points behind the apex, use the
+// original host hypot, including its rescaling and rounding.
+static inline double cone_distance(const double *s, const double *p) {
+    const double x = p[0] - s[0], y = p[1] - s[1], z = p[2] - s[2];
+    const double h = x * s[3] + y * s[4] + z * s[5];
+    const double radius = __builtin_sqrt(max(0, x * x + y * y + z * z - h * h));
+    const double side = radius * s[6] - h * s[7];
+    if (h * s[6] + radius * s[7] >= 0)
+        return side;
+    return (side < 0 ? -1 : 1) * host_hypot(x, y, z);
+}
+
+static inline v2 cone_pair(const double *s, const double *p) {
+    const v2 x = p[0] - (v2){s[0], s[8]}, y = p[1] - (v2){s[1], s[9]}, z = p[2] - (v2){s[2], s[10]};
+    const v2 h = x * (v2){s[3], s[11]} + y * (v2){s[4], s[12]} + z * (v2){s[5], s[13]};
+    const v2 radius = __builtin_wasm_sqrt_f64x2(
+        __builtin_wasm_max_f64x2((v2){0, 0}, x * x + y * y + z * z - h * h));
+    const v2 cos = {s[6], s[14]}, sin = {s[7], s[15]};
+    const v2 along = h * cos + radius * sin;
+    v2 side = radius * cos - h * sin;
+    if (!(along.x >= 0))
+        side.x = (side.x < 0 ? -1 : 1) * host_hypot(x.x, y.x, z.x);
+    if (!(along.y >= 0))
+        side.y = (side.y < 0 ? -1 : 1) * host_hypot(x.y, y.y, z.y);
+    return side;
+}
+
+// Upper triangle of the six-column system, two columns at a time.
+static void cone_equations(u32 count, double step, const double *restrict points,
+                           const double *restrict s, const double *restrict w,
+                           const double *restrict r, double *restrict m, double *restrict g) {
+    v2 rows[6][3] = {0}, grad[3] = {0};
+    for (u32 i = 0; i < count; i++) {
+        const double *p = points + 3 * i;
+        v2 d[3];
+#pragma clang loop unroll(full)
+        for (u32 col = 0; col < 3; col++) {
+            d[col] = (cone_pair(s + 16 * col, p) - r[i]) / step;
+        }
+#pragma clang loop unroll(full)
+        for (u32 row = 0; row < 3; row++) {
+            const v2 weighted = w[i] * d[row];
+            grad[row] += weighted * r[i];
+#pragma clang loop unroll(full)
+            for (u32 col = row; col < 3; col++) {
+                rows[2 * row][col] += weighted.x * d[col];
+                rows[2 * row + 1][col] += weighted.y * d[col];
+            }
+        }
+    }
+    for (u32 a = 0; a < 6; a++) {
+        g[a] = -grad[a / 2][a % 2];
+        for (u32 b = a; b < 6; b++) {
+            m[6 * a + b] = m[6 * b + a] = rows[a][b / 2][b % 2];
+        }
+    }
+}
+
 double loss(u32 count, u32 size, const double *restrict points, const double *restrict state,
             const double *restrict weights, double *restrict out) {
     double value = 0;
     for (u32 i = 0; i < count; i++) {
-        const double r = round_distance(state, points + 3 * i, size == 5);
+        const double r = size == 6 ? cone_distance(state, points + 3 * i)
+                                   : round_distance(state, points + 3 * i, size == 5);
         out[i] = r;
         value += weights[i] * r * r;
     }
     return value;
 }
 
-// Four sphere parameters or five cylinder parameters. The corresponding
-// trial states start seven doubles apart. Accumulate J'WJ and -J'Wr
+// Trial states start seven doubles apart for spheres and cylinders,
+// eight apart for cones. Accumulate J'WJ and -J'Wr
 // without storing a point-by-parameter array of partial derivatives.
-void equations(u32 count, u32 size, double h, const double *restrict points, const double *restrict s,
-               const double *restrict weights, const double *restrict residual, double *restrict m,
-               double *restrict g) {
+void equations(u32 count, u32 size, double h, const double *restrict points,
+               const double *restrict s, const double *restrict weights,
+               const double *restrict residual, double *restrict m, double *restrict g) {
+    if (size == 6) {
+        cone_equations(count, h, points, s, weights, residual, m, g);
+        return;
+    }
     const u32 cylinder = size == 5;
     v2 gab = {0, 0}, gcd = {0, 0}, aa_ab = {0, 0}, ac_ad = {0, 0}, bc_bd = {0, 0}, cc_cd = {0, 0},
        ae_be = {0, 0}, ce_de = {0, 0};
