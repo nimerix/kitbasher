@@ -298,6 +298,38 @@ function faceCross(
   out[2] = sign * (ux * vy - uy * vx);
 }
 
+/**
+ * A bit survives at a vertex if all its incident faces point within 60°
+ * of the same signed axis. Those faces cannot turn over 120° relative
+ * to each other. Recompute after moving vertices or changing faces.
+ */
+export function sharedNormalAxes(mesh: RefineMesh, check?: () => void) {
+  const { triangleCount, corners, weldOf } = mesh;
+  const axes = new Uint8Array(mesh.weldedCount).fill(63);
+  const cross = new Float64Array(3);
+  const bit = (value: number, squared: number, limit: number) =>
+    Number(squared > limit) << Number(value < 0);
+  for (let t = 0; t < triangleCount; t++) {
+    if ((t & 16383) === 0) check?.();
+    faceCross(mesh, mesh.position, t, cross);
+    const x = cross[0],
+      y = cross[1],
+      z = cross[2];
+    const xx = x * x,
+      yy = y * y,
+      zz = z * z;
+    // cos²(60°) is 0.25. Leave a margin for Float32 normal rounding.
+    // Tiny, degenerate or nonfinite faces always take the full test.
+    const limit = 0.26 * (xx + yy + zz);
+    const mask =
+      limit > 1e-280 ? bit(x, xx, limit) | (bit(y, yy, limit) << 2) | (bit(z, zz, limit) << 4) : 0;
+    axes[weldOf[corners[3 * t]]] &= mask;
+    axes[weldOf[corners[3 * t + 1]]] &= mask;
+    axes[weldOf[corners[3 * t + 2]]] &= mask;
+  }
+  return axes;
+}
+
 function normalizeInto(x: number, y: number, z: number, out: Float32Array) {
   const length = Math.hypot(x, y, z);
   if (length > 0) {

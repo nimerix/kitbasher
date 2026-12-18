@@ -3,6 +3,7 @@ import { ExtendedTriangle } from 'three-mesh-bvh';
 import { boxQuery } from './box-query';
 import { buildSpatialIndex } from './spatial-index';
 import {
+  sharedNormalAxes,
   sliverTriangle,
   triangleNormal,
   type RefineMesh,
@@ -74,9 +75,12 @@ export function repairScanFolds(
   const doublesBack = foldedFanTest(mesh, topology);
   const suspect = new Uint8Array(triangleCount);
   if (!(step > 0)) return 0;
+  // Only use the snapshot for this first scan. Later checks in oneFold
+  // read the live positions after repairs to earlier patches.
+  const aligned = mask ? null : sharedNormalAxes(mesh, check);
   for (let v = 0; v < weldedCount; v++) {
     if ((v & 8191) === 0) check();
-    if ((mask && !around(v).some((t) => mask[t])) || !doublesBack(v)) continue;
+    if (aligned?.[v] || (mask && !around(v).some((t) => mask[t])) || !doublesBack(v)) continue;
     for (const u of adjacent(v)) for (const t of around(u)) suspect[t] = 1;
   }
   if (!suspect.includes(1)) return 0;

@@ -7,6 +7,7 @@ import {
   buildTopology,
   cloneRefineMesh,
   moveVertex,
+  sharedNormalAxes,
 } from './refine-mesh';
 import { normalPairs, filterPairs } from './refine-filter';
 import { sharpenKernel } from './refine-kernel';
@@ -409,6 +410,7 @@ function freeVertices(
   if (inside && painted) for (const t of painted) if (t < mesh.triangleCount) inside[t] = 1;
   const free = new Uint8Array(mesh.weldedCount);
   const region = new Uint8Array(mesh.weldedCount);
+  const aligned = painted ? null : sharedNormalAxes(mesh);
   const doublesBack = foldedFanTest(mesh, topology, allowSliver);
   for (let v = 0; v < mesh.weldedCount; v++) {
     const from = triangleStart[v],
@@ -428,7 +430,7 @@ function freeVertices(
       free[v] = 1;
   }
   for (let v = 0; v < mesh.weldedCount; v++) {
-    if (!region[v] || !doublesBack(v)) continue;
+    if (!region[v] || aligned?.[v] || !doublesBack(v)) continue;
     free[v] = 0;
     for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) {
       const u = neighbours[i];
