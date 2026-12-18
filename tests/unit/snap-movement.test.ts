@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, PlaneGeometry, Quaternion } from 'three';
 import { stepSelection } from '../../src/core/commands';
 import { anchorError } from '../../src/core/constraints';
@@ -497,13 +497,68 @@ describe('snapping a moving part', () => {
     expect(scene().joints[0].childId).toBe('parent');
   });
 
-  it('never records a snap that No clip or a hard pin refused to seat', () => {
-    setup({ ...socket, point: [0, 0, 0] });
+  it.each(['repeat', 'settle', 'retarget'] as const)(
+    'retries an unfinished snap only for unchanged No clip input (%s)',
+    (action) => {
+      // The pin passes the left edge of the block before the raised plate.
+      state().setScene({
+        ...scene(),
+        parts: [
+          {
+            ...child(),
+            scale: [0.01, 0.01, 0.01],
+            position: [-1.35, 0.46, 0],
+            snaps: [{ id: 'tip', kind: 'point', point: [0, -1, 0] }],
+          },
+          { ...parent(), position: [0, -1.28, 0], snaps: [] },
+          { ...parent(), id: 'plate', position: [0.2, -0.21, 0], scale: [1, 0.01, 1], snaps: [] },
+        ],
+      });
+      state().setView({ snapToSurface: true, snapRange: 1, clip: { enabled: true, overlap: 0.1 } });
+      state().select('child');
+      const before = scene();
+      // A short continuous stroke ends just over the edge. A 0.7 mm step crosses both.
+      const request = patch([action === 'settle' ? -0.999 : -0.65, 0.46, 0]);
+      expect(state().beginFreeTransform('translate')).toBe(true);
+      // Force the first collision pass to run out of time after one step.
+      let elapsed = 0;
+      const clock = vi.spyOn(performance, 'now').mockImplementation(() => (elapsed += 100));
+      try {
+        state().previewFreeTransform(request);
+      } finally {
+        clock.mockRestore();
+      }
+      expect(joint()).toBeUndefined();
+      expect(child().position[0]).toBeGreaterThan(-1.35);
+      expect(child().position[0]).toBeLessThan(-1);
+      if (action === 'repeat') state().previewFreeTransform(request);
+      if (action === 'retarget') state().previewFreeTransform(patch([-0.55, 0.46, 0]));
+      state().finishFreeTransform(true);
+      expect(joint()?.parentId).toBe(action === 'retarget' ? 'plate' : 'parent');
+      expect(child().position[0]).toBeCloseTo(action === 'retarget' ? -0.8 : -1);
+      expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+      expect(state().past).toEqual([before]);
+      state().undo();
+      expect(scene()).toBe(before);
+    },
+  );
+
+  it('keeps a blocked snap unseated on retry and accepts a new approach', () => {
+    const inside: SnapGuide = { ...socket, id: 'inside', point: [0, 0, 0] };
+    const reachable: SnapGuide = { ...socket, id: 'clear', point: [-1, 0.8, 0] };
+    state().setScene({ ...scene(), parts: [child(), { ...parent(), snaps: [inside, reachable] }] });
     state().setView({ clip: { enabled: true, overlap: 0.1 } });
-    move([3.8, 0, 0], {}, true, true);
-    expect(scene().joints).toHaveLength(0);
+    const drag: SnapDrag = {};
+    move([3.8, 0, 0], drag);
+    move([3.8, 0, 0], drag, false, true);
+    expect(joint()).toBeUndefined();
     expect(child().position[0]).toBeLessThan(3.11);
-    setup();
+    move([3, 0.8, 0], drag, false);
+    expect(joint()?.snap?.guideId).toBe('clear');
+    expect(anchorError(scene().parts, joint())).toBeLessThan(1e-8);
+  });
+
+  it('never records a snap that a hard pin refused to seat', () => {
     state().patchParts(['child'], {
       pins: [{ id: 'pin', kind: 'hard', point: [1, 0, 0], target: [1, 0, 0], priority: 1 }],
     });
