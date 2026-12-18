@@ -11,9 +11,6 @@ import {
   Sphere,
   Vector3,
 } from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
-import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import {
@@ -87,16 +84,15 @@ const threeMfUnits: Record<string, number> = {
   meter: 1000,
 };
 
-/** Lets a status show before work that holds the main thread. */
-const nextPaint = () => new Promise((resolve) => setTimeout(resolve, 30));
-
 const failedAllocation = (error: unknown) =>
   error instanceof RangeError &&
   /allocation failed|invalid (typed )?array( buffer)? length/i.test(error.message);
 
 async function read3mf(file: File, onBytes: (length: number) => void) {
-  const buffer = await readBytes(file, 0, file.size, onBytes);
-  await nextPaint();
+  const [{ ThreeMFLoader }, buffer] = await Promise.all([
+    import('three/addons/loaders/3MFLoader.js'),
+    readBytes(file, 0, file.size, onBytes),
+  ]);
   let unit = 'millimeter';
   const models = unzipSync(new Uint8Array(buffer), {
     filter: ({ name, originalSize }) => {
@@ -120,16 +116,17 @@ async function read3mf(file: File, onBytes: (length: number) => void) {
 }
 
 async function readGltf(file: File, onBytes: (length: number) => void) {
-  if (file.name.toLowerCase().endsWith('.glb')) {
-    const buffer = await readBytes(file, 0, file.size, onBytes);
-    return (await new GLTFLoader().parseAsync(buffer, '')).scene;
-  }
-  if (file.size > maxTextBytes)
+  const binary = file.name.toLowerCase().endsWith('.glb');
+  if (!binary && file.size > maxTextBytes)
     throw new ImportLimit(
       'is too large for a browser to read as text. Convert it to GLB, which has no such limit.',
     );
-  const text = new TextDecoder().decode(await readBytes(file, 0, file.size, onBytes));
-  return (await new GLTFLoader().parseAsync(text, '')).scene;
+  const [{ GLTFLoader }, buffer] = await Promise.all([
+    import('three/addons/loaders/GLTFLoader.js'),
+    readBytes(file, 0, file.size, onBytes),
+  ]);
+  return (await new GLTFLoader().parseAsync(binary ? buffer : new TextDecoder().decode(buffer), ''))
+    .scene;
 }
 
 /**
@@ -192,6 +189,14 @@ export async function importModels(
   const results: Part[] = [];
   const totalBytes = files.reduce((total, file) => total + file.size, 0);
   let doneBytes = 0;
+  // Blob reads already yield to the browser. Give rendering and input an
+  // extra turn on long tasks without charging two frames for every file.
+  let lastYield = performance.now();
+  const yieldIfDue = async () => {
+    if (!onStatus || performance.now() - lastYield < 12) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    lastYield = performance.now();
+  };
   for (const file of files) {
     const ext = file.name.split('.').pop()?.toLowerCase();
     if (!['stl', 'obj', 'glb', 'gltf', '3mf'].includes(ext ?? ''))
@@ -201,7 +206,7 @@ export async function importModels(
       onStatus?.(`Importing ${file.name}… ${Math.round((doneBytes / totalBytes) * 100)}%`);
     };
     onStatus?.(`Importing ${file.name}…`);
-    await nextPaint();
+    await yieldIfDue();
     let root: Object3D;
     let declaredFactor: number | undefined;
     // Only these formats can share one buffer across meshes, which the rebasing below edits.
@@ -230,7 +235,7 @@ export async function importModels(
       );
     }
     onStatus?.(`Preparing ${file.name}…`);
-    await nextPaint();
+    await yieldIfDue();
     const unit =
       options.units === 'auto' ? (ext === 'glb' || ext === 'gltf' ? 'm' : 'mm') : options.units;
     const up = options.up === 'auto' ? (ext === 'glb' || ext === 'gltf' ? 'y' : 'z') : options.up;
@@ -340,6 +345,7 @@ function assertGlbFits(parts: Part[]) {
 
 export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<ArrayBuffer> {
   assertGlbFits(parts);
+  const { GLTFExporter } = await import('three/addons/exporters/GLTFExporter.js');
   const root = meshGroup(parts);
   const included = sceneSubset(scene, parts);
   root.name = scene.name;

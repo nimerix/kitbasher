@@ -26,6 +26,27 @@ const withSize = (file: File, size: number) => {
 
 afterEach(() => vi.unstubAllGlobals());
 
+it('keeps batch import progress and file order without a timer per small file', async () => {
+  const files = ['first.stl', 'second.stl', 'last.stl'].map(
+    (name) => new File([oneTriangleStl()], name),
+  );
+  const status: string[] = [];
+  const clock = vi.spyOn(performance, 'now').mockReturnValue(0);
+  const timers = vi.spyOn(globalThis, 'setTimeout');
+  try {
+    const parts = await importModels(files, options, (message) => status.push(message));
+    expect(parts.map((part) => part.source)).toEqual(files.map((file) => file.name));
+    expect(status.filter((message) => message.startsWith('Preparing'))).toEqual(
+      files.map((file) => `Preparing ${file.name}…`),
+    );
+    expect(status).toContain('Importing last.stl… 100%');
+    expect(timers).not.toHaveBeenCalled();
+  } finally {
+    timers.mockRestore();
+    clock.mockRestore();
+  }
+});
+
 describe('import limits', () => {
   it('refuses a mesh past the GPU buffer limit without allocating it', async () => {
     const faces = 64_000_000;

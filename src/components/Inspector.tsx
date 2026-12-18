@@ -114,7 +114,10 @@ function KeepConnectedToggle({
 function EditorColor({ parts }: { parts: Part[] }) {
   const mode = useEditor((s) => s.view.partColors),
     scene = useEditor((s) => s.scene.parts);
-  const distinct = useMemo(() => distinctColors(scene), [scene]);
+  const distinct = useMemo(
+    () => (mode === 'distinct' ? distinctColors(scene) : undefined),
+    [mode, scene],
+  );
   const ids = parts.map((p) => p.id);
   const colors = new Set(parts.map((p) => p.displayColor));
   const shared = colors.size === 1 ? parts[0].displayColor : undefined;
@@ -141,7 +144,7 @@ function EditorColor({ parts }: { parts: Part[] }) {
           <ColorControl
             key={ids.join()}
             label="Part editor color"
-            value={shared ?? swatchColors(parts[0], mode, distinct.get(parts[0].id))[0]}
+            value={shared ?? swatchColors(parts[0], mode, distinct?.get(parts[0].id))[0]}
             text={colors.size > 1 ? 'Mixed' : shared ? shared.toUpperCase() : 'None'}
             onChange={(color, checkpoint) =>
               useEditor.getState().setDisplayColor(ids, color, checkpoint)

@@ -92,7 +92,10 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
     if (event.metaKey || event.ctrlKey) state.select(ids[0], true, ids.length > 1);
     else state.selectParts(ids);
   };
-  const distinct = useMemo(() => distinctColors(scene.parts), [scene.parts]);
+  const distinct = useMemo(
+    () => (view.partColors === 'distinct' ? distinctColors(scene.parts) : undefined),
+    [view.partColors, scene.parts],
+  );
   const triangles = scene.parts.reduce((sum, p) => sum + triangleCount(p.geometry), 0);
   const partRow = (part: Part, inGroup: boolean) => {
     // On a row of a larger selection, the eye shows or hides the selection.
@@ -111,7 +114,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
           title={part.name}
         >
           <span className="tree-branch" />
-          <PartPreview part={part} mode={view.partColors} distinct={distinct.get(part.id)} />
+          <PartPreview part={part} mode={view.partColors} distinct={distinct?.get(part.id)} />
           {part.displayColor ||
           view.partColors === 'distinct' ||
           triangleCount(part.geometry) > previewLimit ? (
@@ -120,7 +123,7 @@ export function PartsPanel({ onClose }: { onClose: () => void }) {
               aria-hidden="true"
               style={{
                 background: swatchBackground(
-                  swatchColors(part, view.partColors, distinct.get(part.id)),
+                  swatchColors(part, view.partColors, distinct?.get(part.id)),
                 ),
               }}
             />

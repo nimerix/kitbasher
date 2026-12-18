@@ -114,6 +114,7 @@ import { hiddenByIsolation, nextIsolation } from '../core/isolation';
 import { alignmentPartDisplay, hasAlignmentView, partDisplay } from '../core/alignment-visibility';
 import { IsolationNotice, nearbyRaycast, useNearbySurfaces } from './Isolation';
 import type { NearbySurfaces } from './Isolation';
+import { startPreviews } from './PartPreview';
 import { SceneLighting, overlayLayer, overlayLayers, useSceneFrame } from './SceneLighting';
 import type { SceneFrame } from './SceneLighting';
 import { DisplayMenu } from './DisplayMenu';
@@ -1431,12 +1432,14 @@ export function Viewport() {
       <ViewportBoundary>
         <Suspense fallback={<div className="viewport-loading">Preparing the workbench…</div>}>
           <Canvas
+            resize={{ debounce: 0 }}
             shadows="percentage"
             dpr={[1, 2]}
             frameloop="demand"
             gl={{ antialias: true, preserveDrawingBuffer: true }}
             onCreated={({ raycaster }) => {
               raycaster.firstHitOnly = true;
+              requestAnimationFrame(startPreviews);
             }}
             onPointerMissed={(event) => {
               const state = useEditor.getState();

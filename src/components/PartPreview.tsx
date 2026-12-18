@@ -65,6 +65,58 @@ function makeRenderer() {
 
 let render: ReturnType<typeof makeRenderer> | undefined;
 
+// A thumbnail needs a second WebGL context and a synchronous GPU readback.
+// Share the observer and spread visible rows across spare frame time. Rows
+// that scroll away or change geometry leave the queue before they are drawn.
+const watched = new Map<Element, () => void>();
+const visible = new Set<Element>();
+let observer: IntersectionObserver | undefined;
+let scheduled = false;
+let ready = false;
+
+/** Give the main canvas first claim on a WebGL context. */
+export function startPreviews() {
+  ready = true;
+  schedulePreviews();
+}
+
+function schedulePreviews() {
+  if (!ready || scheduled || !visible.size) return;
+  scheduled = true;
+  const draw = (idle?: IdleDeadline) => {
+    scheduled = false;
+    const until = performance.now() + 4;
+    for (const element of visible) {
+      visible.delete(element);
+      const paint = watched.get(element);
+      observer!.unobserve(element);
+      watched.delete(element);
+      paint?.();
+      if (performance.now() >= until || (idle && idle.timeRemaining() < 2)) break;
+    }
+    schedulePreviews();
+  };
+  if (window.requestIdleCallback) window.requestIdleCallback(draw, { timeout: 150 });
+  else requestAnimationFrame(() => draw());
+}
+
+function watchPreview(element: Element, paint: () => void) {
+  observer ??= new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      if (isIntersecting && watched.has(target)) visible.add(target);
+      else visible.delete(target);
+    }
+    schedulePreviews();
+  });
+  watched.set(element, paint);
+  observer.observe(element);
+  return () => {
+    observer!.unobserve(element);
+    visible.delete(element);
+    watched.delete(element);
+  };
+}
+
 export function PartPreview({
   part,
   mode,
@@ -88,9 +140,7 @@ export function PartPreview({
     setPreview(undefined);
     // Avoid uploading another copy of a large scan. Dense meshes use the color swatch.
     if (triangleCount(geometry) > previewLimit) return;
-    const observer = new IntersectionObserver(([entry]) => {
-      if (!entry.isIntersecting) return;
-      observer.disconnect();
+    return watchPreview(container.current!, () => {
       const existing = previews.get(geometry);
       if (existing?.color === key) return setPreview(existing);
       try {
@@ -102,8 +152,6 @@ export function PartPreview({
         // A browser with no spare GL context can still use the main viewport.
       }
     });
-    observer.observe(container.current!);
-    return () => observer.disconnect();
   }, [geometry, key, color, vertexColors]);
   return (
     <span ref={container} className="part-preview" aria-hidden="true">
