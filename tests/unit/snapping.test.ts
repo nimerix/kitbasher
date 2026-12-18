@@ -106,6 +106,19 @@ describe('model snap geometry', () => {
     expect(hit?.point.toArray()).toEqual([0, 0, 1]);
   });
 
+  it.each([
+    [-3, 2],
+    [-4, 3],
+  ])('keeps the first equally close contact along a box edge at y = %i', (y, z) => {
+    const target = { ...part('target'), geometry: new BoxGeometry(2, 2, 2, 3, 3, 3) };
+    const source = part('source', [point('tip', [0, 0, 0])]);
+    const hit = nearestSnap({ ...source, position: [-4, y, 0] }, [target], 20, true, undefined, {
+      from: { ...source, position: [-4, y, z] },
+      continuous: true,
+    });
+    expect(hit?.point.toArray()).toEqual([-1, -1, 1]);
+  });
+
   it('chooses the closest pair of points in world millimeters and skips hidden or excluded parts', () => {
     const source = part('source', [point('far', [0, -1, 0]), point('tip', [1, 0, 0])]);
     source.scale = [-2, 1, 1];
