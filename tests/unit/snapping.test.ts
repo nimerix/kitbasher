@@ -141,6 +141,81 @@ describe('model snap geometry', () => {
     },
   );
 
+  it.each([
+    ['surface', 1, 'X', 59, 0],
+    ['painted area', 1, 'X', 59, 0],
+    ['surface', 6, 'Z', 5, 0],
+    ['painted area', 6, 'Z', 5, 0],
+    ['painted area', 1, 'Z', 48, 10000],
+  ] as const)(
+    'keeps the first %s at subdivision level %i with %s rotation of %i degrees and offset %i',
+    (kind, n, axis, degrees, shift) => {
+      // The pin moves parallel to both plates. Only the orientation in world space changes.
+      const direction = axis === 'X' ? new Vector3(1, 0, 0) : new Vector3(0, 0, 1);
+      const q = new Quaternion().setFromAxisAngle(direction, (2 * Math.PI * degrees) / 360);
+      const origin = new Vector3(shift, -shift, shift);
+      const at = (x: number, y: number) => new Vector3(x, y, 0).applyQuaternion(q).add(origin);
+      const surface = kind === 'surface';
+      const faces = Array.from({ length: 2 * n * n }, (_, i) => 4 * n * n + i);
+      const plate = (id: string, x: number, y: number, height: number): Part => ({
+        ...part(id, surface ? [] : [{ id: id + '-top', kind: 'area', faces }]),
+        geometry: new BoxGeometry(2, 2, 2, n, n, n),
+        scale: [1, height, 1],
+        position: at(x, y).toArray(),
+        quaternion: q.toArray(),
+      });
+      const plates = [plate('first', 0, -1.28, 1), plate('second', 0.2, -0.21, 0.01)];
+      const source = part('pin', [point('tip', [0, -1, 0])]);
+      const pin = (travel: number, drop: number): Part => ({
+        ...source,
+        scale: [0.01, 0.01, 0.01],
+        position: at(-1.35 + travel, 0.46 - drop).toArray(),
+        quaternion: q.toArray(),
+      });
+      const pass = (range: number, drop = 0, travel = 0.7, start = 0) =>
+        nearestSnap(pin(start + travel, drop), plates, range, surface, undefined, {
+          from: pin(start, 0),
+          continuous: true,
+        });
+      // The pin may stop above the plates or travel beyond both in a single sample.
+      for (const travel of [0.7, 3.75]) {
+        const hit = pass(1, 0, travel);
+        expect(hit?.part.id).toBe('first');
+        expect(hit?.point.distanceTo(at(-1, -0.28))).toBeLessThan(1e-10);
+      }
+      // Starting over both faces and maintaining the same gap is not an approach.
+      expect(pass(1, 0, 0.7, 0.95)).toBeNull();
+      // A genuinely closer endpoint or a smaller range must still change the winner.
+      expect(pass(1, 0.00001)?.part.id).toBe('second');
+      expect(pass(0.73 - 5e-11)?.part.id).toBe('second');
+      expect(pass(0.65 - 5e-11)).toBeNull();
+    },
+  );
+
+  it.each([
+    [
+      [-1.5, 1, -3],
+      [-1.5, 0, 2],
+      [-1, 0.6, -1],
+    ],
+    [
+      [1.5, 2.5, -1.5],
+      [1.5, -2, 4],
+      [1, 1, 1 / 3],
+    ],
+  ] as [Vec3, Vec3, Vec3][])(
+    'uses the entry edge of a subdivided face from %j',
+    (from, to, expected) => {
+      const target = { ...part('target'), geometry: new BoxGeometry(2, 2, 2, 3, 3, 3) };
+      const source = part('source', [point('tip', [0, 0, 0])]);
+      const hit = nearestSnap({ ...source, position: to }, [target], 20, true, undefined, {
+        from: { ...source, position: from },
+        continuous: true,
+      });
+      expect(hit?.point.distanceTo(vec(expected))).toBeLessThan(1e-10);
+    },
+  );
+
   it('chooses the closest pair of points in world millimeters and skips hidden or excluded parts', () => {
     const source = part('source', [point('far', [0, -1, 0]), point('tip', [1, 0, 0])]);
     source.scale = [-2, 1, 1];

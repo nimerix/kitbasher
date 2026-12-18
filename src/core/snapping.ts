@@ -111,6 +111,17 @@ interface Crossing {
   gap: number;
 }
 
+// Allow for rounding when subtracting world positions far from the origin.
+// For squared gaps the same positional error scales with the gap itself.
+function meshRoundoff(position: Vector3, distance: number) {
+  return 16 * Number.EPSILON * (position.length() + distance);
+}
+
+function faceGapTolerance(position: Vector3, gapSquared: number) {
+  const gap = Math.sqrt(gapSquared);
+  return Math.max(1e-16, meshRoundoff(position, gap) * gap);
+}
+
 /** Catch targets crossed between pointer events. Use world coordinates for both the stroke
  * and target, including when the target is stretched or mirrored. */
 function crossedGuide(
@@ -124,19 +135,25 @@ function crossedGuide(
   const lengthSquared = motion.distanceSq();
   const onGuide = new Vector3(),
     onDrag = new Vector3();
+  let firstParallel = false;
   let first: Crossing | null = null;
-  const consider = () => {
+  const consider = (parallel = false) => {
     const travel = motion.start.distanceToSquared(onDrag);
     if (travel <= 1e-16 || travel >= lengthSquared) return;
     const gap = onDrag.distanceToSquared(onGuide);
+    if (gap > maxGapSquared) return;
     // Resolve a whole path or patch as one target. Prefer the closest pass, breaking ties
     // by distance along the drag so a thin mesh catches the entry face, not the exit.
-    if (
-      gap > maxGapSquared ||
-      (first &&
-        (gap > first.gap + 1e-16 || (Math.abs(gap - first.gap) <= 1e-16 && travel >= first.travel)))
-    )
-      return;
+    if (first) {
+      const tolerance =
+        parallel || firstParallel ? faceGapTolerance(motion.end, Math.min(gap, first.gap)) : 1e-16;
+      if (
+        gap > first.gap + tolerance ||
+        (Math.abs(gap - first.gap) <= tolerance && travel >= first.travel)
+      )
+        return;
+    }
+    firstParallel = parallel;
     first = { point: onGuide.clone(), travel, gap };
   };
   if (guide?.kind === 'point') {
@@ -177,6 +194,14 @@ function crossedGuide(
     if (!reaches(part.geometry.boundingBox!)) return null;
     const faces = guide && paintedFaces(guide.faces);
     const triangle = new ExtendedTriangle();
+    const normal = new Vector3();
+    // Subtracting two large world positions can tilt a short parallel stroke.
+    const length = Math.sqrt(lengthSquared);
+    const parallelTolerance = meshRoundoff(motion.end, length) / length;
+    const edge = (a: Vector3, b: Vector3) => {
+      ray.distanceSqToSegment(a, b, onDrag, onGuide);
+      consider(true);
+    };
     treeOf(part.geometry)?.shapecast({
       intersectsBounds: reaches,
       intersectsTriangle: (tri, face) => {
@@ -184,9 +209,17 @@ function crossedGuide(
         triangle.a.copy(tri.a).applyMatrix4(matrix);
         triangle.b.copy(tri.b).applyMatrix4(matrix);
         triangle.c.copy(tri.c).applyMatrix4(matrix);
-        triangle.needsUpdate = true;
-        triangle.closestPointToSegment(motion, onGuide, onDrag);
-        consider();
+        // A parallel drag can be equally close along a whole interval. The triangle
+        // query may return its far end, so test the edges for the first contact.
+        if (Math.abs(triangle.getNormal(normal).dot(ray.direction)) <= parallelTolerance) {
+          edge(triangle.a, triangle.b);
+          edge(triangle.b, triangle.c);
+          edge(triangle.c, triangle.a);
+        } else {
+          triangle.needsUpdate = true;
+          triangle.closestPointToSegment(motion, onGuide, onDrag);
+          consider();
+        }
         return false;
       },
     });
@@ -234,26 +267,32 @@ export function nearestSnap(
         if (short && !nearby) return;
         const endGap = nearby?.distanceToSquared(position) ?? Infinity;
         const end = endGap <= range ** 2 ? nearby : null;
+        const mesh = !guide || guide.kind === 'area';
+        const tolerance = motion && mesh && end ? faceGapTolerance(position, endGap) : 1e-16;
+        const endLimit = endGap + tolerance;
         // A crossing must improve on the start and at least tie the end. A wide capture
         // range should not make a short withdrawal scan the entire surrounding mesh.
         let last: Vector3 | null | undefined;
         // Keep the squared distance for exact ties. Squaring a rounded root can drop
         // the earlier contact on an edge in favor of the drag endpoint.
         let limitSquared = range ** 2;
-        if (short && (!guide || guide.kind === 'area')) {
+        if (short && mesh) {
           last = projectSnap(part, guide, motion.start, range);
           if (last) limitSquared = Math.min(limitSquared, last.distanceToSquared(motion.start));
-          if (end) limitSquared = Math.min(limitSquared, endGap + 1e-16);
+          if (end) limitSquared = Math.min(limitSquared, endLimit);
         }
         const pass = motion && crossedGuide(part, guide, motion, limitSquared);
-        const crossed = pass && (!end || pass.gap <= endGap + 1e-16) ? pass : null;
+        const crossed = pass && (!end || pass.gap <= endLimit) ? pass : null;
         const point = crossed?.point ?? end;
         if (!point) return;
         const squared = crossed?.gap ?? point.distanceToSquared(position);
         if (start) {
           // Ignore a released guide while pulling away, without masking a nearby new target.
           if (last === undefined) last = projectSnap(part, guide, start, range);
-          if (last && last.distanceToSquared(start) <= squared + 1e-16) return;
+          if (last) {
+            const allowance = mesh ? faceGapTolerance(start, squared) : 1e-16;
+            if (last.distanceToSquared(start) <= squared + allowance) return;
+          }
         }
         const along = crossed?.travel ?? Infinity;
         if (priority === rank && (along > travel || (along === travel && squared >= distance)))
