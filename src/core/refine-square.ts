@@ -95,12 +95,20 @@ export function squareCorners(
   const position = source.position;
   const n = source.weldedCount;
   const sign = source.flipped ? -1 : 1;
+  const unchanged = (): SquareOutcome => {
+    const mesh = trimRefineMesh(cloneRefineMesh(source, true));
+    progress(1);
+    return { mesh, topology, children: new Map(), edge: new Uint32Array(0), moved: 0, held: 0 };
+  };
   const face = faceData(tri, position, sign);
   const adjacent = faceNeighbours(tri, topology);
   check();
   const patches = growPatches(adjacent, face, step, reach);
   progress(0.15);
   check();
+  // A corner requires at least two patches. Settling and gap filling
+  // also need an initial fit from which to propagate.
+  if (patches.count < 2) return unchanged();
   const near = nearestPatches(n, topology, position, patches.label, reach);
   progress(0.3);
   check();
@@ -116,6 +124,7 @@ export function squareCorners(
   });
   progress(0.6);
   check();
+  if (!solve.K.includes(2) && !solve.K.includes(3)) return unchanged();
   const tolerance = Math.max(3 * noise, 0.5 * step);
   const slack = Math.max(2 * noise, 0.05 * step);
   settle(topology, position, normal, solve, tolerance, slack, reach);
@@ -247,15 +256,21 @@ function faceNeighbours(tri: Uint32Array, topology: RefineTopology) {
   const { triangleStart, trianglesOf } = topology;
   for (let t = 0; t < count; t++)
     for (let k = 0; k < 3; k++) {
-      const a = tri[t * 3 + k],
-        b = tri[t * 3 + ((k + 1) % 3)];
+      const left = tri[t * 3 + k],
+        right = tri[t * 3 + ((k + 1) % 3)];
+      // Either end sees the same incident faces. Avoid searching an entire
+      // fan once for every spoke when many triangles share a single point.
+      const fan = triangleStart[left + 1] - triangleStart[left];
+      const useLeft = fan <= 16 || fan <= triangleStart[right + 1] - triangleStart[right];
+      const a = useLeft ? left : right,
+        b = useLeft ? right : left;
       let other = none,
         found = 0;
       for (let i = triangleStart[a]; i < triangleStart[a + 1]; i++) {
         const s = trianglesOf[i];
         if (s !== t && (tri[s * 3] === b || tri[s * 3 + 1] === b || tri[s * 3 + 2] === b)) {
           other = s;
-          found++;
+          if (++found > 1) break;
         }
       }
       if (found === 1) adjacent[t * 3 + k] = other;
@@ -285,6 +300,42 @@ function vertexNormals(n: number, topology: RefineTopology, face: Faces) {
   return out;
 }
 
+/** Patch growth depends on the first seed at each bend. For nonnegative
+ * doubles, stable counting passes on their bits give the same order.
+ * Reuse the patch queue until seeding starts. */
+function seedOrder(bend: Float64Array, limit: number, queue: Uint32Array) {
+  const ids = new Uint32Array(bend.length);
+  if (bend.includes(NaN)) {
+    for (let i = 0; i < ids.length; i++) ids[i] = i;
+    return ids.sort((a, b) => bend[a] - bend[b]);
+  }
+  let n = 0;
+  for (let i = 0; i < bend.length; i++) if (bend[i] <= limit) ids[n++] = i;
+  const order = ids.subarray(0, n);
+  if (n < 16384) return order.sort((a, b) => bend[a] - bend[b]);
+  const bits = new Uint16Array(bend.buffer, bend.byteOffset, 4 * bend.length);
+  const little = new Uint8Array(Uint16Array.of(1).buffer)[0] === 1;
+  const counts = new Uint32Array(65536);
+  for (let pass = 0; pass < 4; pass++) {
+    const word = little ? pass : 3 - pass;
+    const from = pass % 2 ? queue : order,
+      to = pass % 2 ? order : queue;
+    counts.fill(0);
+    for (let i = 0; i < n; i++) counts[bits[4 * from[i] + word]]++;
+    let offset = 0;
+    for (let i = 0; i < counts.length; i++) {
+      const k = counts[i];
+      counts[i] = offset;
+      offset += k;
+    }
+    for (let i = 0; i < n; i++) {
+      const v = from[i];
+      to[counts[bits[4 * v + word]]++] = v;
+    }
+  }
+  return order;
+}
+
 interface Patches {
   /** Patch of each triangle, or -1. */
   label: Int32Array;
@@ -306,7 +357,7 @@ function growPatches(adjacent: Int32Array, face: Faces, step: number, reach: num
   let normal = face.normal;
   const within = Math.cos(30 * degree);
   for (let round = 0; round < 2; round++) {
-    const next = normal.slice();
+    const next = new Float64Array(normal.length);
     for (let t = 0; t < count; t++) {
       let x = normal[t * 3] * area[t],
         y = normal[t * 3 + 1] * area[t],
@@ -335,19 +386,20 @@ function growPatches(adjacent: Int32Array, face: Faces, step: number, reach: num
     }
     bend[t] = worst;
   }
-  const order = Uint32Array.from({ length: count }, (_, i) => i).sort((a, b) => bend[a] - bend[b]);
   const label = new Int32Array(count).fill(none);
   const meanLimit = Math.cos(patchAngle * degree),
     stepLimit = Math.cos(stepAngle * degree);
   const seedLimit = 1 - stepLimit;
   const queue = new Uint32Array(count);
+  const order = seedOrder(bend, seedLimit, queue);
   // Per patch: area, then sums for the normal's and the centroid's mean and second moments.
-  const moments: number[] = [];
-  let patches = 0;
+  const sums = new Float64Array(moment);
+  const minArea = patchEdges * step * step;
+  let kept = 0;
   for (const seed of order) {
     if (bend[seed] > seedLimit) break;
-    if (label[seed] >= 0) continue;
-    const id = patches++;
+    if (label[seed] !== none) continue;
+    const id = kept;
     let head = 0,
       tail = 0;
     queue[tail++] = seed;
@@ -355,7 +407,7 @@ function growPatches(adjacent: Int32Array, face: Faces, step: number, reach: num
     let mx = 0,
       my = 0,
       mz = 0;
-    const sums = new Float64Array(moment);
+    sums.fill(0);
     while (head < tail) {
       const t = queue[head++];
       const a = area[t];
@@ -365,21 +417,20 @@ function growPatches(adjacent: Int32Array, face: Faces, step: number, reach: num
       mx += nx * a;
       my += ny * a;
       mz += nz * a;
-      const n = [nx, ny, nz],
-        c = [centre[t * 3], centre[t * 3 + 1], centre[t * 3 + 2]];
+      const base = t * 3;
       sums[0] += a;
       for (let i = 0; i < 3; i++) {
-        sums[1 + i] += a * n[i];
-        sums[4 + i] += a * c[i];
+        sums[1 + i] += a * normal[base + i];
+        sums[4 + i] += a * centre[base + i];
         for (let j = 0; j < 3; j++) {
-          sums[7 + i * 3 + j] += a * c[i] * c[j];
-          sums[16 + i * 3 + j] += a * n[i] * c[j];
+          sums[7 + i * 3 + j] += a * centre[base + i] * centre[base + j];
+          sums[16 + i * 3 + j] += a * normal[base + i] * centre[base + j];
         }
       }
       const ml = Math.sqrt(mx * mx + my * my + mz * mz) || 1;
       for (let k = 0; k < 3; k++) {
         const s = adjacent[t * 3 + k];
-        if (s < 0 || label[s] >= 0) continue;
+        if (s < 0 || label[s] !== none) continue;
         if (dot(normal, t, normal, s) < stepLimit) continue;
         if ((normal[s * 3] * mx + normal[s * 3 + 1] * my + normal[s * 3 + 2] * mz) / ml < meanLimit)
           continue;
@@ -387,22 +438,19 @@ function growPatches(adjacent: Int32Array, face: Faces, step: number, reach: num
         queue[tail++] = s;
       }
     }
-    moments.push(...sums);
+    const shape = sums[0] < minArea ? null : patchShape(sums, step);
+    // Even a discarded patch has already claimed its faces during seeding.
+    if (!shape || shape.width < faceEdges * step || shape.curvature * reach > 1) {
+      for (let i = 0; i < tail; i++) label[queue[i]] = -2;
+    } else kept++;
   }
-  const minArea = patchEdges * step * step;
-  const remap = new Int32Array(patches).fill(none);
-  let kept = 0;
-  for (let i = 0; i < patches; i++) {
-    const m = moments.slice(i * moment, (i + 1) * moment);
-    const shape = patchShape(m, step);
-    if (m[0] < minArea || shape.width < faceEdges * step || shape.curvature * reach > 1) continue;
-    remap[i] = kept++;
-  }
-  for (let t = 0; t < count; t++) if (label[t] >= 0) label[t] = remap[label[t]];
   const depth = new Uint8Array(count).fill(255);
   let ring: number[] = [];
   for (let t = 0; t < count; t++) {
-    if (label[t] < 0) continue;
+    if (label[t] < 0) {
+      label[t] = none;
+      continue;
+    }
     for (let k = 0; k < 3; k++) {
       const s = adjacent[t * 3 + k];
       if (s < 0 || label[s] !== label[t]) {
@@ -493,53 +541,61 @@ function patchShape(m: ArrayLike<number>, step: number) {
 
 /** A binary min-heap of entries (key, vertex, patch, source). */
 class Heap {
-  private key: number[] = [];
-  private data: number[] = [];
-  get size() {
-    return this.key.length;
-  }
-  push(key: number, a: number, b: number, c: number) {
-    let i = this.key.length;
-    this.key.push(key);
-    this.data.push(a, b, c);
-    while (i > 0) {
-      const parent = (i - 1) >> 1;
-      if (this.key[parent] <= key) break;
-      this.swap(i, parent);
-      i = parent;
+  // Keep equal distances in the same order. A tie can determine which
+  // of two patch vertices supplies the fitted plane.
+  private key = new Float64Array(1024);
+  private data = new Uint32Array(3 * 1024);
+  size = 0;
+  push(distance: number, a: number, b: number, c: number) {
+    if (this.size === this.key.length) {
+      const keys = new Float64Array(this.size * 2);
+      const entries = new Uint32Array(this.size * 6);
+      keys.set(this.key);
+      entries.set(this.data);
+      this.key = keys;
+      this.data = entries;
     }
+    const { key, data } = this;
+    let i = this.size++;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (key[p] <= distance) break;
+      key[i] = key[p];
+      data[3 * i] = data[3 * p];
+      data[3 * i + 1] = data[3 * p + 1];
+      data[3 * i + 2] = data[3 * p + 2];
+      i = p;
+    }
+    key[i] = distance;
+    data[3 * i] = a;
+    data[3 * i + 1] = b;
+    data[3 * i + 2] = c;
   }
   /** Pops the least entry into `out` as key, a, b, c. */
   pop(out: number[]) {
-    out[0] = this.key[0];
-    out[1] = this.data[0];
-    out[2] = this.data[1];
-    out[3] = this.data[2];
-    const last = this.key.length - 1;
-    this.swap(0, last);
-    this.key.pop();
-    this.data.length -= 3;
-    const size = this.key.length;
-    for (let i = 0; ;) {
-      const l = i * 2 + 1,
-        r = l + 1;
-      let m = i;
-      if (l < size && this.key[l] < this.key[m]) m = l;
-      if (r < size && this.key[r] < this.key[m]) m = r;
-      if (m === i) break;
-      this.swap(i, m);
-      i = m;
+    const { key, data } = this;
+    out[0] = key[0];
+    out[1] = data[0];
+    out[2] = data[1];
+    out[3] = data[2];
+    const last = --this.size;
+    const d = key[last];
+    let i = 0;
+    for (;;) {
+      let child = 2 * i + 1;
+      if (child >= last) break;
+      if (child + 1 < last && key[child + 1] < key[child]) child++;
+      if (key[child] >= d) break;
+      key[i] = key[child];
+      data[3 * i] = data[3 * child];
+      data[3 * i + 1] = data[3 * child + 1];
+      data[3 * i + 2] = data[3 * child + 2];
+      i = child;
     }
-  }
-  private swap(i: number, j: number) {
-    const k = this.key[i];
-    this.key[i] = this.key[j];
-    this.key[j] = k;
-    for (let a = 0; a < 3; a++) {
-      const d = this.data[i * 3 + a];
-      this.data[i * 3 + a] = this.data[j * 3 + a];
-      this.data[j * 3 + a] = d;
-    }
+    key[i] = d;
+    data[3 * i] = data[3 * last];
+    data[3 * i + 1] = data[3 * last + 1];
+    data[3 * i + 2] = data[3 * last + 2];
   }
 }
 
@@ -694,12 +750,19 @@ function fitVertices(
   const { noise, step, reach, free, check } = options;
   const cache = new Map<number, Float64Array | null>();
   const stamp = new Int32Array(n);
-  const mark = { value: 0 };
+  // A plane can be reused at many vertices. Collect faces in encounter
+  // order once per fit using a stamp, then use the queue as filter scratch.
+  const search = {
+    id: 0,
+    queue: [] as number[],
+    list: [] as number[],
+    faces: new Int32Array(patches.label.length),
+  };
   const planeOf = (s: number, l: number) => {
     const key = s * (patches.count + 1) + l;
     let plane = cache.get(key);
     if (plane === undefined) {
-      plane = localPlane(topology, position, face, patches, s, l, fitEdges * step, stamp, mark);
+      plane = localPlane(topology, position, face, patches, s, l, fitEdges * step, stamp, search);
       cache.set(key, plane);
     }
     return plane;
@@ -777,7 +840,7 @@ function localPlane(
   l: number,
   radius: number,
   stamp: Int32Array,
-  mark: { value: number },
+  search: { id: number; queue: number[]; list: number[]; faces: Int32Array },
 ): Float64Array | null {
   const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
   const { label, depth } = patches;
@@ -785,10 +848,12 @@ function localPlane(
     py = position[s * 3 + 1],
     pz = position[s * 3 + 2];
   const r2 = radius * radius;
-  const id = ++mark.value;
-  const queue = [s];
+  const id = ++search.id;
+  const { queue, faces } = search;
+  let list = search.list;
+  queue.length = list.length = 0;
+  queue.push(s);
   stamp[s] = id;
-  const faces = new Set<number>();
   for (let q = 0; q < queue.length; q++) {
     const u = queue[q];
     let inPatch = false;
@@ -796,7 +861,10 @@ function localPlane(
       const t = trianglesOf[i];
       if (label[t] !== l) continue;
       inPatch = true;
-      faces.add(t);
+      if (faces[t] !== id) {
+        faces[t] = id;
+        list.push(t);
+      }
     }
     if (!inPatch) continue;
     for (let i = neighbourStart[u]; i < neighbourStart[u + 1]; i++) {
@@ -810,14 +878,13 @@ function localPlane(
       queue.push(w);
     }
   }
-  let list = [...faces];
   if (list.length < 3) return null;
   for (let least = rimRings; least > 0; least--) {
-    const inner = list.filter((t) => depth[t] >= least);
-    if (inner.length >= 6) {
-      list = inner;
-      break;
-    }
+    queue.length = 0;
+    for (const t of list) if (depth[t] >= least) queue.push(t);
+    if (queue.length < 6) continue;
+    list = queue;
+    break;
   }
   const { normal, area, centre } = face;
   let mx = 0,
@@ -912,10 +979,13 @@ function settle(
   reach: number,
 ) {
   const { neighbourStart, neighbours } = topology;
-  const { K, planes, kind } = solve;
+  const { K, kind } = solve;
   const n = K.length;
+  // Each pass overwrites every fitted plane. A vertex can lose a fit
+  // only during the cast after the last pass.
+  let planes = solve.planes;
+  let next: Float64Array = new Float64Array(planes.length);
   for (let round = 0; round < settleRounds; round++) {
-    const next = planes.slice();
     for (let v = 0; v < n; v++) {
       if (!K[v]) continue;
       const p = position.subarray(v * 3, v * 3 + 3);
@@ -952,8 +1022,9 @@ function settle(
         next[base + 3] = x * p[0] + y * p[1] + z * p[2] - height / count;
       }
     }
-    planes.set(next);
+    [planes, next] = [next, planes];
   }
+  if (planes !== solve.planes) solve.planes.set(planes);
   for (let v = 0; v < n; v++) if (K[v]) cast(v, position, normal, solve, slack, reach);
 }
 

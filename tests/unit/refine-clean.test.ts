@@ -14,6 +14,7 @@ import {
 } from '../../src/core/refine-clean';
 import { cleanRefineJob } from '../../src/core/refine-job';
 import { type RefineMesh, buildTopology, weldedCorner } from '../../src/core/refine-mesh';
+import { squareCorners } from '../../src/core/refine-square';
 import { autoRule, cleanDepthMax, cleanSizeRange } from '../../src/components/refine-panel';
 import { closedMesh, modelOf } from '../helpers/refine';
 import { heightField, rippledSphere, rivetedPlate, softBox, softStep } from '../helpers/soft-edges';
@@ -563,6 +564,39 @@ describe('refine clean square', () => {
     [2, 0],
     [0, 0],
   ];
+
+  it('keeps an independent working mesh when no corner can be fitted', () => {
+    for (const geometry of [
+      new PlaneGeometry(4, 4, 100, 100),
+      softBox([1, 1, 1], 0.2, { ripple: 0, noise: 0 }),
+    ]) {
+      const { mesh, topology, noise, step } = modelOf(geometry);
+      const progress: number[] = [];
+      const result = squareCorners(
+        mesh,
+        topology,
+        noise,
+        step,
+        {
+          strength: 1,
+          reach: 0.6,
+          free: geometry instanceof PlaneGeometry ? null : new Uint8Array(mesh.weldedCount),
+        },
+        (p) => progress.push(p),
+      );
+      expect(progress.at(-1)).toBe(1);
+      expect(result.moved).toBe(0);
+      expect(result.held).toBe(0);
+      expect(result.edge).toHaveLength(0);
+      expect(result.children.size).toBe(0);
+      expect(result.topology).toBe(topology);
+      for (const field of ['position', 'corners', 'crease'] as const) {
+        expect(result.mesh[field]).toEqual(mesh[field]);
+        expect(result.mesh[field].buffer).not.toBe(mesh[field].buffer);
+      }
+      geometry.dispose();
+    }
+  });
 
   it('rebuilds rounded edges outside and inside as sharp corners', () => {
     const model = modelOf(softStep(0.3, { ripple: 0 }));
