@@ -12,7 +12,14 @@ import {
   widestEstimate,
 } from './refine-band';
 import { type CutResult, cutAlongField } from './refine-cut';
-import { type Shape, type ShapeKind, fitShape, projectToShape, shapeDistance } from './refine-fit';
+import {
+  type Shape,
+  type ShapeKind,
+  fitShape,
+  projectToShape,
+  shapeDistance,
+  selectInPlace,
+} from './refine-fit';
 import {
   type EdgeCurve,
   type GuideJoint,
@@ -277,7 +284,7 @@ function bandEdgeLength(mesh: RefineMesh, topology: RefineTopology, band: EdgeBa
       );
     }
   }
-  return lengths.sort((a, b) => a - b)[lengths.length >> 1] ?? 0;
+  return lengths.length ? selectInPlace(Float64Array.from(lengths), lengths.length >> 1) : 0;
 }
 
 /**
@@ -475,8 +482,13 @@ export function curveAt(curve: EdgeCurve, station: number, out: Float64Array) {
   const n = lengths.length;
   const total = lengths[n - 1];
   const s = Math.min(total, Math.max(0, station));
-  let j = 0;
-  while (j < n - 2 && lengths[j + 1] < s) j++;
+  let j = 0,
+    high = n - 1;
+  while (j + 1 < high) {
+    const middle = (j + high) >> 1;
+    if (lengths[middle] < s) j = middle;
+    else high = middle;
+  }
   const span = lengths[j + 1] - lengths[j];
   const f = span > 0 ? (s - lengths[j]) / span : 0;
   for (let a = 0; a < 3; a++) out[a] = points[j * 3 + a] * (1 - f) + points[(j + 1) * 3 + a] * f;

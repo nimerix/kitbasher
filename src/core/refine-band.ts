@@ -889,14 +889,20 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
     if (round < 3) active = members.filter((i) => Math.abs(distance(i)) <= 3 * noise);
   }
   // A slice without a line reads the nearest slice that has one.
-  const nearest = (k: number) => {
-    for (let r = 0; r < slices; r++)
-      for (const j of [k - r, k + r])
-        if (j >= 0 && j < slices && !Number.isNaN(line[j * 4])) return j;
-    return k;
-  };
+  // Prefer the earlier slice on ties. Resolve each gap once in two sweeps.
+  const nearest = new Int32Array(slices);
+  let previous = -1;
+  for (let k = 0; k < slices; k++) {
+    if (!Number.isNaN(line[k * 4])) previous = k;
+    nearest[k] = previous;
+  }
+  let next = slices;
+  for (let k = slices - 1; k >= 0; k--) {
+    if (nearest[k] === k) next = k;
+    else if (next < slices && (nearest[k] < 0 || next - k < k - nearest[k])) nearest[k] = next;
+  }
   const local = (p: ArrayLike<number>, k: number) => {
-    const j = nearest(k);
+    const j = nearest[k];
     let c = 0,
       h = 0;
     for (let a = 0; a < 3; a++) {
@@ -919,6 +925,8 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
     const length = Math.hypot(x, y, z) || 1;
     return [x / length, y / length, z / length];
   };
+  // These normals depend on the slice, independent of the query point.
+  const normals = new Array<number[]>(slices);
   return {
     kind: 'profile',
     distanceAt: (p, k) => {
@@ -926,14 +934,14 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
       return (c - line[j * 4]) * line[j * 4 + 2] + (h - line[j * 4 + 1]) * line[j * 4 + 3];
     },
     normalAt: (_, k) => {
-      const j = nearest(k);
-      return inPlane(
+      const j = nearest[k];
+      return (normals[k] ??= inPlane(
         line[j * 4 + 2],
         line[j * 4 + 3],
         frame.centreAcross,
         frame.centreNormal,
         k * 3,
-      );
+      ));
     },
     distance,
     normal: (i) =>
@@ -1154,7 +1162,7 @@ const dot3 = (p: ArrayLike<number>, q: ArrayLike<number>) =>
 
 /** A flank fit as a surface in world space; `locate` gives a point's two slices and the weight of the second. */
 function bandFlank(fit: FlankFit, locate: (p: number[]) => [number, number, number]): BandFlank {
-  const p = [0, 0, 0];
+  const p = [NaN, NaN, NaN];
   const n = [0, 0, 0];
   // Signed distance and unit normal at p, left in `n`.
   const read = (x: number, y: number, z: number) => {
@@ -1185,7 +1193,8 @@ function bandFlank(fit: FlankFit, locate: (p: number[]) => [number, number, numb
       out[2] = z - d * n[2];
     },
     normal: (x, y, z, out) => {
-      read(x, y, z);
+      // Signed distances request the normal immediately after projection.
+      if (!Object.is(p[0], x) || !Object.is(p[1], y) || !Object.is(p[2], z)) read(x, y, z);
       out[0] = n[0];
       out[1] = n[1];
       out[2] = n[2];
@@ -1775,15 +1784,22 @@ function classifyOriented(
     if (supported[k]) larger.push(Math.max(sides[0].start[k], sides[1].start[k]));
   const soft = larger.length ? median(larger) : 0;
   const at = new Float64Array(3);
+  // The two flanks are sampled together at each world point.
+  const last = [NaN, NaN, NaN];
+  const location: [number, number, number] = [0, 0, 0];
   const locate = (p: number[]): [number, number, number] => {
+    if (slices === 1 || (last[0] === p[0] && last[1] === p[1] && last[2] === p[2])) return location;
+    for (let a = 0; a < 3; a++) last[a] = p[a];
     const s = closestOnCurve(drawn, p[0], p[1], p[2], at);
-    if (slices === 1) return [0, 0, 0];
     const f = Math.min(
       slices - 1,
       Math.max(0, ((s - total / 2) / total) * slices + (slices - 1) / 2),
     );
     const k = Math.min(slices - 2, Math.floor(f));
-    return [k, k + 1, f - k];
+    location[0] = k;
+    location[1] = k + 1;
+    location[2] = f - k;
+    return location;
   };
   const flanks: [BandFlank, BandFlank] = [bandFlank(fits[0], locate), bandFlank(fits[1], locate)];
 
