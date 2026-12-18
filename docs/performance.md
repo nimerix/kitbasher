@@ -29,6 +29,9 @@ node scripts/benchmark-load.mjs
 KITBASHER_LIVE_LOAD=1 node scripts/benchmark-load.mjs
 npm run test:e2e:workflows
 npm run test:e2e:lighting
+KITBASHER_ACCELERATION_BENCH=1 npm run test:e2e:acceleration
+KITBASHER_SCULPT_VIEWPORT_BENCH=1 npm run test:e2e -- tests/e2e/sculpt-benchmark.spec.ts
+KITBASHER_WARP_GRID_BENCH=1 npm run test:e2e -- tests/e2e/warp-grid-benchmark.spec.ts
 ```
 
 Pass two production `dist` directories to the load script to alternate builds
@@ -48,11 +51,19 @@ at another source tree with the same dependencies.
   appear. The files each have 1,200 binary STL triangles. A live trial also
   opens the session in a second tab and times transfer from the first mesh
   upload to the host accepting the edit. The host must have all 35 parts.
-- **Interaction** includes updating the store, React, drawing and a GPU pixel
+- **Part edits** include updating the store, React, drawing and a GPU pixel
   readback. The fixture moves 500 copies, selects one, then selects all. Each
   observation spans two animation frames and measures elapsed time.
   The benchmark disables clipping for the independent transforms. Scan movement
   with clipping has its own diagnostic.
+- **Orbit** times batches of draws, with pixel readback at the end of each
+  batch. Pointer movement has its own event batches. These times per operation
+  do not predict the frame rate of a display or headset.
+- **Workers** include the time needed to send the data and receive a result.
+  Cut and mesh preparation can start while the dialog is open. The tests
+  include immediate clicks and a simulated 250 ms or 200 ms settings delay
+  respectively. Total time includes the delay. Also compare the time left
+  after the click. An adjustment to an existing preview is a separate task.
 - **Data exchange** separates local recovery, packed scenes and exports. Check
   the first codec use as well as repeat timings. Browser tests use local
   IndexedDB and actual Blob reads. They omit Drive and physical disk latency.
@@ -63,17 +74,35 @@ at another source tree with the same dependencies.
 ### CPU diagnostics
 
 ```sh
-KITBASHER_WORKFLOW_RUNS=9 npx vitest run tests/unit/workflow-benchmark.test.ts --reporter=verbose
+KITBASHER_WORKFLOW_RUNS=15 npx vitest run tests/unit/workflow-benchmark.test.ts --reporter=verbose
+KITBASHER_ASSEMBLY_RUNS=15 npx vitest run tests/unit/assembly-benchmark.test.ts --reporter=verbose
+KITBASHER_IMPORT_RUNS=11 npx vitest run tests/unit/model-readers-benchmark.test.ts --reporter=verbose
+KITBASHER_PLACEMENT_RUNS=15 npx vitest run tests/unit/placement-benchmark.test.ts --reporter=verbose
+KITBASHER_PAINT_RUNS=7 npx vitest run tests/unit/paint-benchmark.test.ts --reporter=verbose
+KITBASHER_INSPECT_RUNS=11 npx vitest run tests/unit/inspection-benchmark.test.ts --reporter=verbose
+KITBASHER_SCENE_RUNS=13 npx vitest run tests/unit/scene-benchmark.test.ts --reporter=verbose
 KITBASHER_INDEX_BENCH=1 npx vitest run tests/unit/spatial-kernel.test.ts --reporter=verbose
-KITBASHER_MESH_BENCH=local npx vitest run tests/unit/mesh-pipeline-benchmark.test.ts
-KITBASHER_BENCH=local npx vitest run tests/unit/scan-benchmark.test.ts
+KITBASHER_MESH_BENCH=local KITBASHER_DENSE_BENCH=1 npx vitest run tests/unit/mesh-pipeline-benchmark.test.ts --reporter=verbose
+KITBASHER_SPARSE_BENCH=1 npx vitest run tests/unit/mesh-pipeline-benchmark.test.ts --reporter=verbose
+KITBASHER_BENCH=local KITBASHER_CLIP_RUNS=31 npx vitest run tests/unit/scan-benchmark.test.ts --reporter=verbose
+KITBASHER_RECONSTRUCTION_RUNS=7 KITBASHER_CLEAN_RUNS=9 npx vitest run tests/unit/reconstruction-benchmark.test.ts --reporter=verbose
 KITBASHER_REFINE_BENCH=local npx vitest run tests/unit/refine-benchmark.test.ts
 KITBASHER_WARP_BENCH=local npx vitest run tests/unit/warp-benchmark.test.ts
 KITBASHER_SCULPT_BENCH=1 npx vitest run tests/unit/sculpt-benchmark.test.ts
+npm run build:native
+KITBASHER_ACCELERATION_BENCH=1 npx vitest run tests/unit/acceleration-benchmark.test.ts
 ```
 
-Copy the benchmark files into an archive of the baseline to compare the same
-fixtures. Use a separate temporary output directory per build. The workflow
+To compare the same fixtures, extract `git archive b4afd49` to a clean
+directory. Install dependencies and build there before copying the new
+`*-benchmark.test.ts` files into its unit tests. For the old scan benchmark
+retain the original spy on `tree.closestPointToPoint` and omit the new
+`pointQuery` import. The index diagnostic compares the two implementations
+directly in the current tree. The native diagnostic needs a matching build
+of the compute worker and writes `/tmp/kitbasher-integrated-acceleration.json`.
+Save a copy between builds.
+
+Use a separate temporary output directory per build. The workflow
 test emits JSON with raw observations after one warmup. The mesh, movement,
 Warp and Refine diagnostics write JSON under `kitbasher-performance` in
 the system temporary directory. Sculpt writes `kitbasher-sculpt-*.json`
@@ -90,6 +119,11 @@ history, invalidation and implementation limits independently of these timings.
   held up the first model. Let file reads yield and give input a turn after
   a busy time slice. Fixed waits on both sides of every import were the
   largest cost of a batch.
+- Group initial React and Three dependencies while keeping the editor off the
+  public pages. Reuse corner directions when building the Scout sample. Read
+  OBJ and STL coordinates in blocks and avoid creating temporary face arrays
+  for each polygon. The reader checks include vertex colors, normals and
+  an OBJ file with 1,500 objects.
 - Give the browser a cacheable URL for each content-hashed asset. Revalidate
   HTML and error responses. A wildcard also cached a missing asset in local
   Worker tests, so the build emits explicit rules. See [site checks](site.md).
@@ -104,8 +138,20 @@ history, invalidation and implementation limits independently of these timings.
   dependent transforms can change the result. Reuse the local mesh and row
   content during movement, defer layout of offscreen row groups and share
   selection material within the viewport.
+- Group consecutive matching opaque copies for the main desktop draw. Keep
+  the individual meshes for picking and shadows. The instance data includes
+  the model, model-view and normal matrices calculated by Three. Verify draw
+  order and shader inputs against Three r187 before changing this path.
+  Mirrored meshes, wireframes and XR retain their original draws.
+- Traverse only the affected joint branches during a drag. Reuse the graph
+  for snap targets and eligibility checks. The ordered solver still handles
+  coupled movements and constraints. Check undo, grouping, isolation and
+  the selected object as well as the final transforms.
 - Find connected faces in the area of a dab. Previous paint cannot make a
-  bridge across a gap. Reuse visit stamps and update edited normals locally.
+  bridge across a gap. Each visited page stores one stamp and three edge
+  links per face. A link cycles through every face on a non-manifold edge.
+  Confirm coordinates on a hash match. Preserve seed-plane checks when a
+  corner already proves that the triangle is within brush range.
   Sculpt shares incidence work between opposite triangle edges, while keeping
   the separate sides of seams and the original order of normal accumulation.
 
@@ -115,6 +161,9 @@ history, invalidation and implementation limits independently of these timings.
   independent transferable arrays. Batch local recovery writes and publish
   the replacement only when its meshes are ready. Unused positions in a
   packed table must not expand the visible mesh bounds.
+- Stream packed position lookups and flat normal checks in tiles. Yield to
+  the page between stages when a slice exceeds 20 ms. A single codec call
+  can still take longer than this.
 - Count edge incidences by endpoint. Closedness checks and Boolean preparation
   keep different coordinate tolerances and degeneracy rules. The common packed
   format writes transformed coordinates, normals, colors and mirrored winding
@@ -127,11 +176,32 @@ history, invalidation and implementation limits independently of these timings.
   and compares serialized nodes and original face IDs. Repeat it on dependency
   upgrades. Partial draws, unsupported attributes and unbalanced trees that
   exceed the allocation continue through the library.
+- Read the same index for nearest points, clipping, interference and alignment.
+  Preserve the tie order of equidistant triangles. Refit changed leaf bounds
+  and then parents in reverse node order for full updates. Keep partial
+  updates for localized strokes. An explicit inspection starts immediately.
+  Repeated automatic requests can coalesce.
+- The Boolean builder streams untouched triangles and leaves split faces
+  to three-bvh-csg 0.0.18. The cutter reuses a validated solid across planes
+  in the same dialog, and the mesh worker can weld while settings change.
+  Both limit advance preparation to 500,000 triangles and 32 MiB of input.
+  Changed sources and cancelled jobs invalidate prepared state.
+- Dense voxel remeshing tracks occupied rows with bit masks. The sparse
+  path reuses storage across slices. Reduction reuses adjacency and skips
+  seam classification only when the input qualifies. Rebuild and compare
+  [both meshoptimizer targets](../src/vendor/meshoptimizer/README.md) together.
+- Sweep proximity distances on the CPU or use three-dimensional groups on
+  WebGPU. Check field digests separately for each backend. Compare through
+  the completed readback so moving work to a different thread cannot hide it.
 - Reuse 3MF mesh XML and print footprints for identical copies. A strict reader
   handles simple meshes and defers unsupported structures to Three's loader.
   ZIP compression level 2 gave faster writes. The eight-box browser fixture
-  grew from 628,650 to 640,291 bytes. A curved test mesh grew about 11%.
+  grew from 628,650 to 640,687 bytes. A curved test mesh grew about 11%.
   Level 1 increased that example by about 18% and was rejected. The geometry stays intact.
+- Write packed GLB attributes directly through the Three exporter, preserving
+  padding and index width. Browser ZIP exports can compress independent
+  blocks on up to four workers. Finalize them in file order and retry with
+  the original bytes if a worker cannot start or finish.
 
 ### Refine, Warp and Sculpt
 
@@ -139,21 +209,28 @@ history, invalidation and implementation limits independently of these timings.
   segment boxes, sample tangents once and share guides and flank lookups.
   Restrict smoothing and blending to the influenced neighborhood. Reuse
   shape-fitting buffers and group features on the selected topology.
+- Match both the settings and mesh bytes before reusing a reconstruction
+  proposal for a strength change. Recompute blending and fold checks.
+  Pair opposite visits in the bilateral filter without changing the order
+  of addition. Fall back to direct fan walks above 64 MiB of pair storage.
 - Share distances during Warp binding and prepare dense normal and skin
   buffers with the grid. Allocating these on first movement increased a
   100,000-face first drag from about 8 to 18 ms, even though subsequent
   drags were fast. Preparing them with the grid brought the first drag to
   about 5 ms in the same diagnostic.
-- Refine, Warp and spatial indexing have optional WebAssembly kernels for the most
-  repeated arithmetic. The wrappers keep the TypeScript path when the input
+- A grid resize can reuse the same unfeathered region at the same pose.
+  Keep the original mesh read-only and write to private preview buffers.
+  Compare the moved hit, committed positions, normals and undo as well as the
+  grid itself.
+- Refine, Warp, packing, proximity and spatial indexing have optional
+  WebAssembly kernels for repeated arithmetic. The wrappers keep the TypeScript path when the input
   is small, memory is unavailable, compilation fails or the runtime lacks
   the needed instructions. The memory cap is 128 MiB per kernel allocation
   including its reserved stack and any related storage counted by the caller.
   The application also holds scene data and rendering buffers. The 3M-face curvature pass used
   about 103 MiB of additional scratch memory on the reference scan.
 - Normal builds use checked-in modules. To regenerate them after changing
-  [Refine](../native/refine.c), [Warp](../native/warp.c) or
-  [spatial indexing](../native/spatial.c), run
+  [the geometry sources](../native/README.md), run
   `node scripts/build-geometry-wasm.mjs` with a WebAssembly-capable Clang
   and wasm-ld on PATH, or set `CLANG` and `WASM_LD`. The script disables
   floating-point contraction and verifies the stack reservation. Test
@@ -177,3 +254,10 @@ history, invalidation and implementation limits independently of these timings.
   bounded traversal with a linear path for the shortest guides maintained
   short-guide speed. An early Warp heap shortcut could alter tie order, so
   the retained implementation reproduces the original ordering.
+- Welding identical corners before sending a solid to Manifold reduced
+  preparation time but changed the cut output near a seam. The cutter
+  retains Manifold's original merge and shares its result across edits.
+- Instancing with the default shader changed pixel values on repeated parts.
+  Passing the original matrices preserved the captures. A DEFLATE flush
+  shortcut also failed independent inflation on some block boundaries.
+  ZIP tests include the failing input and check size and CRC.

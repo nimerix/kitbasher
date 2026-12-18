@@ -66,7 +66,9 @@ it.skipIf(!runs)(
           expect(erased).toBe(true);
           expect(after.length).toBeLessThan(before.length);
           expect(after.length).toBeGreaterThan(0);
-          const hash = createHash('sha256').update(JSON.stringify([before, after])).digest('hex');
+          const hash = createHash('sha256')
+            .update(JSON.stringify([before, after]))
+            .digest('hex');
           if (digest) expect(hash).toBe(digest);
           digest = hash;
           if (run) {

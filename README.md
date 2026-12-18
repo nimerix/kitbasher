@@ -39,8 +39,12 @@ npm test             # Geometry, constraints, scene and export tests
 npm run test:e2e     # Interaction and WebGL tests in installed Google Chrome
 npm run test:e2e:drive # Drive autosave UI tests with mocked Google services
 npm run test:e2e:lighting # Production lighting and viewport benchmark in Chrome
+npm run test:e2e:workflows # Production editing, file and geometry benchmarks
 npm run format       # Format source and tests
 ```
+
+See [workbench performance](docs/performance.md) to compare startup,
+interaction and processing times with the same models on two builds.
 
 Deploy the `dist/` directory to any static web host, at the site root or under a
 subpath such as a GitHub Pages project site. It also runs over plain HTTP on a local
