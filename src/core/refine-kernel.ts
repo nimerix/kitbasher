@@ -364,9 +364,15 @@ export function connectedKernel(mesh: RefineMesh, topology: RefineTopology, limi
   };
 }
 
+type NeighbourGraph = Pick<RefineTopology, 'neighbourStart' | 'neighbours'>;
+
 /** Eight neighbours per vertex plus a tail for larger fans. Align the
  * following workspace for both scalar and paired signals. */
-function diffusionGraph(topology: RefineTopology, bytes: number) {
+function diffusionGraph(
+  topology: NeighbourGraph,
+  bytes: number,
+  reuse?: ReturnType<typeof filterKernel>,
+) {
   const { neighbourStart, neighbours } = topology;
   const count = neighbourStart.length - 1;
   if (count < 4096) return null;
@@ -375,7 +381,11 @@ function diffusionGraph(topology: RefineTopology, bytes: number) {
   let size = 8 * count;
   for (let v = 0; v < count; v++)
     size += Math.max(0, neighbourStart[v + 1] - neighbourStart[v] - 8);
-  const kernel = createKernel(neighbourStart.byteLength + size * 4 + bytes + 15);
+  const required = neighbourStart.byteLength + size * 4 + bytes + 15;
+  // Depth can overwrite old filter weights and normals. Leave the pair
+  // table from reuse.start onwards intact for Polish.
+  const shared = reuse && page + required <= reuse.start.byteOffset ? reuse.scratch : null;
+  const kernel = shared ?? createKernel(required);
   if (!kernel) return null;
   const { buffer } = kernel;
   const [start, nb] = copyArrays(buffer, page, [neighbourStart]);
@@ -388,6 +398,41 @@ function diffusionGraph(topology: RefineTopology, bytes: number) {
     while (j < end) ids[extra++] = neighbours[j++];
   }
   return { kernel, start, nb, offset: (nb + size * 4 + 15) & ~15 };
+}
+
+/** Laplacian passes over the same neighbourhood for Depth. */
+export function depthKernel(
+  graph: NeighbourGraph,
+  values: Float64Array,
+  fixed: Uint8Array,
+  reuse?: ReturnType<typeof filterKernel>,
+) {
+  const count = fixed.length;
+  if (graph.neighbourStart.length !== count + 1 || values.length !== 3 * count) return null;
+  const stride = 24 * (count + 1);
+  const packed = diffusionGraph(graph, 2 * stride + count, reuse);
+  if (!packed) return null;
+  const { kernel, start, nb, offset: a } = packed;
+  const pass = kernel.exports.laplace as (...args: number[]) => void;
+  const { buffer } = kernel;
+  const positions = new Float64Array(buffer, a, count * 3);
+  positions.set(values);
+  const b = a + stride,
+    mask = b + stride;
+  new Uint8Array(buffer, mask, count).set(fixed);
+  // The padded neighbourhood reads a zero XYZ just past both fields.
+  // A borrowed buffer may still have weights or normals in those slots.
+  if (reuse) {
+    new Float64Array(buffer, a + values.byteLength, 3).fill(0);
+    new Float64Array(buffer, b + values.byteLength, 3).fill(0);
+  }
+  return {
+    positions,
+    step(lambda: number, mu: number) {
+      pass(count, start, nb, mask, a, b, lambda);
+      pass(count, start, nb, mask, b, a, mu);
+    },
+  };
 }
 
 /** Prepare one graph for many diffusion passes on different fields. */

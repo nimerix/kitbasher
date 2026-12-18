@@ -22,6 +22,7 @@ for (const [name, exports] of Object.entries({
     'ball',
     'diffuse',
     'fair',
+    'laplace',
     'bendBlur',
     'loss',
     'equations',

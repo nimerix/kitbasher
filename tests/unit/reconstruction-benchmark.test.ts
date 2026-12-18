@@ -29,12 +29,13 @@ it.skipIf(!runs)(
 );
 
 it.skipIf(!cleanRuns)(
-  'measures the standard Clean filters and the hard surface preset',
+  'measures Clean, Hard surface and Depth on seeded scans',
   () => {
     const options = { step: 0.035 };
     for (const [name, settings] of [
       ['normal', cleanDefaults],
       ['hard', hardSurfaceDefaults],
+      ['depth', { ...cleanDefaults, smooth: 0, sharpen: 0, depth: 1 }],
     ] as const) {
       benchmark('plate-' + name, rivetedPlate(options).geometry, settings, cleanRuns);
       benchmark('sphere-' + name, rippledSphere(3, options), settings, cleanRuns);

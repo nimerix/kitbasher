@@ -10,7 +10,7 @@ import {
   sharedNormalAxes,
 } from './refine-mesh';
 import { normalPairs, filterPairs } from './refine-filter';
-import { sharpenKernel } from './refine-kernel';
+import { depthKernel, sharpenKernel } from './refine-kernel';
 import { foldedFanTest, repairScanFolds } from './refine-folds';
 import { exclusionWeights } from './refine-exclude';
 import { squareCorners } from './refine-square';
@@ -1174,11 +1174,15 @@ function deepen(
 ) {
   const { count, weight, neighbourStart, neighbours } = work;
   const mu = 1 / (plan.pass - 1 / lambda);
-  let base = position.slice(),
-    spare = new Float64Array(position.length);
+  const kernel = depthKernel(work, position, work.fixed, work.pairs?.kernel);
+  const base = kernel?.positions ?? position.slice(),
+    spare = new Float64Array(kernel ? 0 : position.length);
   for (let round = 0; round < plan.baseRounds; round++) {
-    laplacian(work, base, spare, lambda);
-    laplacian(work, spare, base, mu);
+    if (kernel) kernel.step(lambda, mu);
+    else {
+      laplacian(work, base, spare, lambda);
+      laplacian(work, spare, base, mu);
+    }
     if (round % 16 === 15) progress((0.9 * (round + 1)) / plan.baseRounds);
   }
   const normal = vertexNormals(work, base);

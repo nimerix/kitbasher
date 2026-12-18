@@ -147,6 +147,34 @@ describe('Clean sharpen kernel', () => {
   });
 });
 
+it('keeps the Depth boundary fixed and preserves the filter table for Polish', () => {
+  const { mesh, topology, step, noise } = modelOf(new SphereGeometry(3, 128, 96));
+  const triangles = Uint32Array.from({ length: mesh.triangleCount >> 1 }, (_, i) => i);
+  const input = { ...cleanDefaults, triangles, sharpen: 0, depth: 1, size: 3 * step, polish: 0.7 };
+  const run = () => {
+    const progress: number[] = [];
+    const result = cleanSurface(mesh, topology, noise, step, input, (f) => progress.push(f));
+    return { progress, moved: result.moved, position: Buffer.from(result.position.buffer) };
+  };
+  const prepare = vi.spyOn(kernels, 'depthKernel');
+  try {
+    const actual = run();
+    const [, , fixed, reuse] = prepare.mock.calls[0];
+    expect(fixed.includes(1)).toBe(true);
+    expect(actual.moved.length).toBeGreaterThan(0);
+    expect(prepare.mock.results[0].value.positions.buffer === reuse!.scratch.buffer).toBe(true);
+    vi.stubGlobal('WebAssembly', undefined);
+    const expected = run();
+    expect(prepare).toHaveLastReturnedWith(null);
+    expect(actual.moved).toEqual(expected.moved);
+    expect(actual.position.equals(expected.position)).toBe(true);
+    expect(actual.progress).toEqual(expected.progress);
+  } finally {
+    prepare.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 describe('Reconstruction normal relaxation', () => {
   it('preserves each position bit on a mirrored mesh with pinned and reserved vertices', () => {
     const { mesh, topology, step } = modelOf(

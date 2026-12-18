@@ -565,6 +565,26 @@ static inline Triplet neighbours3(const Triplet *field, const u32 *row, const u3
     return sum;
 }
 
+// One Laplacian pass for the Taubin base. A partial selection has fixed
+// vertices along its border. Its neighbours must still see those positions.
+void laplace(u32 count, const u32 *restrict start, const u32 *restrict neighbours,
+             const unsigned char *restrict fixed, const Triplet *restrict from, Triplet *restrict to,
+             double factor) {
+    const u32 *tail = neighbours + 8 * count;
+    for (u32 v = 0; v < count; v++) {
+        const u32 degree = start[v + 1] - start[v];
+        const Triplet p = from[v];
+        if (!degree || fixed[v]) to[v] = p;
+        else {
+            const Triplet sum = neighbours3(from, neighbours + 8 * v, tail, degree);
+            const double inverse = 1.0 / degree;
+            to[v] = (Triplet){p.xy + factor * (sum.xy * inverse - p.xy),
+                              p.z + factor * (sum.z * inverse - p.z)};
+        }
+        if (degree > 8) tail += degree - 8;
+    }
+}
+
 static inline Triplet adjust(Triplet a, Triplet d, Triplet sum, Triplet goal, double w, double gain,
                              double beta) {
     return (Triplet){(1 - w) * (a.xy + d.xy * gain - beta * sum.xy) + w * goal.xy,
