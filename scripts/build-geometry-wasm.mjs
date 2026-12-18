@@ -9,7 +9,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 for (const [name, exports] of Object.entries({
   packing: ['search', 'matches', 'faces', 'weld'],
   proximity: ['sweep'],
-  refine: ['ring', 'gather', 'sharpen'],
+  refine: ['ring', 'gather', 'sharpen', 'bias', 'bilateral', 'fit'],
   spatial: ['build'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
 })) {
@@ -54,7 +54,9 @@ for (const [name, exports] of Object.entries({
     );
     const bytes = readFileSync(wasm);
     const memory = new WebAssembly.Memory({ initial: 2 });
-    const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), { env: { memory } });
+    const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
+      env: { memory, exp: Math.exp },
+    });
     if (instance.exports.__heap_base.value > 65536)
       throw new Error(name + ' kernel exceeds its reserved page');
     // Inline the bytes for synchronous access in Vite workers and the Node bundles.

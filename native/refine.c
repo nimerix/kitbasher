@@ -154,3 +154,87 @@ double sharpen(u32 i, double radius2, u32 rings, double strength, double limit,
     const double height = (2.6 * balance * corner + 3.5 * shallow * step) / total;
     return strength * clamp01((nearest - 0.55) / 0.35) * max(-limit, min(limit, height));
 }
+
+// Use the host's exponential so the bilateral weights round exactly as in JS.
+__attribute__((import_module("env"), import_name("exp")))
+extern double host_exp(double);
+
+void bias(u32 n, const u32 *start, const u32 *ids, const double *centre,
+          double spatial, double *bias) {
+    u32 cursor = 0;
+    for (u32 f = 0; f < n; f++) {
+        const double x = centre[3*f], y = centre[3*f+1], z = centre[3*f+2];
+        for (u32 i = start[f]; i < start[f+1]; i++) {
+            const u32 g = ids[i];
+            if (g <= f) continue;
+            const double dx = centre[3*g] - x;
+            const double dy = centre[3*g+1] - y;
+            const double dz = centre[3*g+2] - z;
+            bias[cursor++] = -(dx*dx + dy*dy + dz*dz) * spatial;
+        }
+    }
+}
+
+void bilateral(u32 n, const u32 *start, const u32 *ids, const u32 *pair,
+               const double *bias, double *values, const double *area,
+               double similar, const double *current, double *next) {
+    u32 cursor = 0;
+    for (u32 f = 0; f < n; f++) {
+        const double nx = current[3*f], ny = current[3*f+1], nz = current[3*f+2];
+        double sx = area[f]*nx, sy = area[f]*ny, sz = area[f]*nz;
+        for (u32 i = start[f]; i < start[f+1]; i++) {
+            const u32 g = ids[i];
+            const double x = current[3*g], y = current[3*g+1], z = current[3*g+2];
+            double w;
+            if (g > f) {
+                const double dx = x - nx, dy = y - ny, dz = z - nz;
+                w = host_exp(bias[cursor] - (dx*dx + dy*dy + dz*dz) * similar);
+                values[cursor++] = w;
+            } else {
+                w = values[pair[i]];
+            }
+            w *= area[g];
+            sx += w*x;
+            sy += w*y;
+            sz += w*z;
+        }
+        const double len = __builtin_sqrt(sx*sx + sy*sy + sz*sz);
+        const double k = len > 0 ? 1/len : 0;
+        next[3*f] = sx*k;
+        next[3*f+1] = sy*k;
+        next[3*f+2] = sz*k;
+    }
+}
+
+// Freeze the centroids once per pass. Updating positions in place is then
+// independent of vertex order. The faces in each row remain in input order.
+void fit(u32 n, u32 vertices, u32 rounds, double *restrict p,
+         const double *restrict normal, const float *restrict weight,
+         const u32 *restrict corners, const u32 *restrict start,
+         const u32 *restrict faces, double *restrict centre) {
+    for (u32 r = 0; r < rounds; r++) {
+        for (u32 f = 0; f < 3*n; f += 3) {
+            const u32 a = corners[f]*3, b = corners[f+1]*3, c = corners[f+2]*3;
+            for (u32 j = 0; j < 3; j++)
+                centre[f+j] = (p[a+j] + p[b+j] + p[c+j]) / 3;
+        }
+        for (u32 v = 0; v < vertices; v++) {
+            if (!weight[v]) continue;
+            const u32 i = 3*v, begin = start[v], end = start[v+1];
+            const double px = p[i], py = p[i+1], pz = p[i+2];
+            double dx = 0, dy = 0, dz = 0;
+            for (u32 j = begin; j < end; j++) {
+                const u32 k = 3*faces[j];
+                const double nx = normal[k], ny = normal[k+1], nz = normal[k+2];
+                const double d = nx*(centre[k] - px) + ny*(centre[k+1] - py) + nz*(centre[k+2] - pz);
+                dx += d*nx;
+                dy += d*ny;
+                dz += d*nz;
+            }
+            const double scale = 1.0 / (end-begin);
+            p[i] = px + dx*scale;
+            p[i+1] = py + dy*scale;
+            p[i+2] = pz + dz*scale;
+        }
+    }
+}

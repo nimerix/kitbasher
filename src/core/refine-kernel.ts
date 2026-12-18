@@ -151,3 +151,79 @@ export function smoothingKernel(count: number, edges: number, radius: number) {
     },
   };
 }
+
+/** Store the face geometry next to the ordered pairs so filtering needs no
+ * extra copy. Each pass consumes the last result before reusing its storage.
+ * The degree bound is even, so both banks of doubles are aligned. */
+export function filterKernel(count: number, capacity: number) {
+  if (count < 4096) return null;
+  const kernel = createKernel(16 * capacity + 60 * count + 4);
+  if (!kernel) return null;
+  const { buffer, exports } = kernel;
+  const values = new Float64Array(buffer, page, capacity / 2),
+    bias = new Float64Array(buffer, page + capacity * 4, capacity / 2),
+    normals = new Float64Array(buffer, page + capacity * 8, 3 * count),
+    centres = new Float64Array(buffer, normals.byteOffset + 24 * count, 3 * count),
+    areas = new Float64Array(buffer, centres.byteOffset + 24 * count, count),
+    start = new Uint32Array(buffer, areas.byteOffset + 8 * count, count + 1),
+    ids = new Uint32Array(buffer, start.byteOffset + start.byteLength, capacity),
+    pair = new Uint32Array(buffer, ids.byteOffset + ids.byteLength, capacity);
+  const prepare = exports.bias as (...args: number[]) => void;
+  const bilateral = exports.bilateral as (...args: number[]) => void;
+  function filter(
+    normal: Float64Array,
+    centre: Float64Array,
+    area: Float64Array,
+    spatial: number,
+    similar: number,
+    rounds: number,
+    progress: () => void,
+  ) {
+    if (normal !== normals) normals.set(normal);
+    if (centre !== centres) centres.set(centre);
+    if (area !== areas) areas.set(area);
+    prepare(count, start.byteOffset, ids.byteOffset, centres.byteOffset, spatial, bias.byteOffset);
+    let current = normals,
+      next = centres;
+    for (let round = 0; round < rounds; round++) {
+      bilateral(
+        count,
+        start.byteOffset,
+        ids.byteOffset,
+        pair.byteOffset,
+        bias.byteOffset,
+        values.byteOffset,
+        areas.byteOffset,
+        similar,
+        current.byteOffset,
+        next.byteOffset,
+      );
+      [current, next] = [next, current];
+      progress();
+    }
+    return current;
+  }
+
+  function fit(
+    position: Float64Array,
+    normal: Float64Array,
+    weight: Float32Array,
+    corners: Uint32Array,
+    faceStart: Uint32Array,
+    faces: Uint32Array,
+    rounds: number,
+  ) {
+    // Bias and bilateral weights have no readers until the next filtering
+    // pass recomputes them. Leave its connectivity and normal buffer intact.
+    const inputs = [position, weight, corners, faceStart, faces];
+    if (inputs.reduce((n, a) => n + a.byteLength, page) > normals.byteOffset) return false;
+    const [p, w, c, s, f] = copyArrays(buffer, page, inputs);
+    if (normal !== normals) normals.set(normal);
+    const fitNormals = exports.fit as (...args: number[]) => void;
+    fitNormals(count, weight.length, rounds, p, normals.byteOffset, w, c, s, f, centres.byteOffset);
+    position.set(new Float64Array(buffer, p, position.length));
+    return true;
+  }
+  const geometry = { normal: normals, centre: centres, area: areas };
+  return { values, bias, start, ids, pair, geometry, filter, fit };
+}

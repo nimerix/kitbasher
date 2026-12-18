@@ -749,9 +749,11 @@ function workingSet(
 /** Unit normal, centroid and area of each local triangle at `position`. */
 function faceGeometry(work: WorkingSet, position: Float64Array) {
   const n = work.triangle.length;
-  const normal = new Float64Array(n * 3);
-  const centre = new Float64Array(n * 3);
-  const area = new Float64Array(n);
+  const { normal, centre, area } = work.pairs?.kernel?.geometry ?? {
+    normal: new Float64Array(n * 3),
+    centre: new Float64Array(n * 3),
+    area: new Float64Array(n),
+  };
   faceNormals(work, position, normal, area);
   faceCentres(work, position, centre);
   return { normal, centre, area };
@@ -804,6 +806,7 @@ function filterNormals(
   normalRange = range,
 ) {
   const { corners, faceStart, faces } = work;
+  if (work.pairs === undefined && rounds >= 2) work.pairs = normalPairs(faceStart, faces, corners);
   const { normal, centre, area } = faceGeometry(work, position);
   const n = area.length;
   const stamp = new Int32Array(n).fill(-1);
@@ -835,7 +838,6 @@ function filterNormals(
   const spacing = samples ? total / samples : 1;
   const spatial = 1 / (2 * spacing * spacing);
   const similar = 1 / (2 * normalRange * normalRange);
-  if (work.pairs === undefined && rounds >= 2) work.pairs = normalPairs(faceStart, faces, corners);
   if (work.pairs)
     return filterPairs(work.pairs, normal, centre, area, spatial, similar, rounds, progress);
   let current = normal;
@@ -1063,6 +1065,8 @@ function fitToNormals(
   rounds: number,
 ) {
   const { count, weight, faceStart, faces } = work;
+  if (work.pairs?.kernel?.fit(position, normals, weight, work.corners, faceStart, faces, rounds))
+    return;
   const centre = new Float64Array(normals.length);
   for (let round = 0; round < rounds; round++) {
     faceCentres(work, position, centre);

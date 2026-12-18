@@ -1,3 +1,5 @@
+import { filterKernel } from './refine-kernel';
+
 /** Build the ordered neighbourhood once. Each pair shares a distance weight,
  * but its two contributions still enter the sums in the original face order.
  * A face fan of degree d emits at most d * (d - 1) directed visits. */
@@ -12,17 +14,18 @@ export function normalPairs(faceStart: Uint32Array, faces: Uint32Array, corners:
   // Two 32-bit indices per visit, two doubles per pair, and four face
   // tables. Keep walking fans directly on large or very high-valence meshes.
   if (capacity * 16 + 16 * n + 4 > 64 * 1024 * 1024) return null;
-  const start = new Uint32Array(n + 1),
-    ids = new Uint32Array(capacity),
-    pair = new Uint32Array(capacity);
+  const kernel = filterKernel(n, capacity);
+  const start = kernel?.start ?? new Uint32Array(n + 1),
+    ids = kernel?.ids ?? new Uint32Array(capacity),
+    pair = kernel?.pair ?? new Uint32Array(capacity);
   const stamp = new Int32Array(n).fill(-1);
   // When f first sees a later face g, link its pair number into g's
   // incoming list. On reaching g, map those numbers by source face.
   // The list workspace holds the exponential weights during filtering.
   const prior = new Int32Array(n).fill(-1),
     lookup = new Uint32Array(n);
-  const values = new Float64Array(capacity / 2),
-    links = new Int32Array(values.buffer);
+  const values = kernel?.values ?? new Float64Array(capacity / 2),
+    links = new Int32Array(values.buffer, values.byteOffset, capacity);
   let count = 0,
     pairs = 0;
   for (let f = 0; f < n; f++) {
@@ -45,12 +48,12 @@ export function normalPairs(faceStart: Uint32Array, faces: Uint32Array, corners:
     }
     start[f + 1] = count;
   }
-  const bias = new Float64Array(pairs);
-  return { start, ids, pair, bias, values };
+  const bias = kernel?.bias.subarray(0, pairs) ?? new Float64Array(pairs);
+  return { start, ids, pair, bias, values, kernel };
 }
 
 export function filterPairs(
-  { start, ids, pair, bias, values }: NonNullable<ReturnType<typeof normalPairs>>,
+  { start, ids, pair, bias, values, kernel }: NonNullable<ReturnType<typeof normalPairs>>,
   normal: Float64Array,
   centre: Float64Array,
   area: Float64Array,
@@ -59,6 +62,7 @@ export function filterPairs(
   rounds: number,
   progress: () => void,
 ) {
+  if (kernel) return kernel.filter(normal, centre, area, spatial, similar, rounds, progress);
   const n = start.length - 1;
   let current = normal,
     next: Float64Array = new Float64Array(normal.length);
