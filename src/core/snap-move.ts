@@ -17,6 +17,8 @@ export interface SnapDrag {
   alt?: boolean;
   previous?: Vec3;
   detached?: Vector3;
+  /** Start of an unfinished approach, consumed by the next drag sample. */
+  approachStart?: Vec3;
 }
 
 interface SnapState {
@@ -31,6 +33,7 @@ interface Move {
   pose: Part;
   /** A new or sliding connection, installed only after the placement solver seats it. */
   seat?: Joint;
+  retry?: { drag: SnapDrag; from: Vec3 };
 }
 
 /** No existing part may follow the moving part and also become its parent. */
@@ -113,6 +116,8 @@ function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 
 
 export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move {
   const drag = gesture ?? {};
+  const approachStart = drag.approachStart;
+  if (approachStart) drag.approachStart = undefined;
   const { scene, view } = state;
   const original = scene.parts.find((part) => part.id === pose.id)!;
   if (
@@ -156,13 +161,17 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
       seat: { ...parentJoint, parentAnchor: point.applyMatrix4(matrix.invert()).toArray() },
     };
   }
+  // No clip can stop partway through a placement. When the same input repeats or
+  // settles, retry the original approach with the current targets and constraints.
+  const from =
+    approachStart && delta.lengthSq() === 0 ? { ...original, position: approachStart } : original;
   const hit = nearestSnap(
     pose,
     scene.parts,
     view.snapRange,
     view.snapToSurface,
     excludedTargets(state, pose.id),
-    { from: original, continuous: !!gesture },
+    { from, continuous: !!gesture },
   );
   if (!hit) return { scene, pose };
   const source = vec(hit.source.point).applyMatrix4(partMatrix(pose));
@@ -183,7 +192,12 @@ export function snapMove(state: SnapState, pose: Part, gesture?: SnapDrag): Move
     rotationLocks: [false, false, false],
     keepConnected: true,
   };
-  return { scene, pose: { ...pose, position: vec(pose.position).add(offset).toArray() }, seat };
+  return {
+    scene,
+    pose: { ...pose, position: vec(pose.position).add(offset).toArray() },
+    seat,
+    retry: gesture && view.clip.enabled ? { drag, from: from.position } : undefined,
+  };
 }
 
 /** Pins, locks, plane constraints or No clip can prevent contact. Never store a separated joint. */
@@ -199,6 +213,7 @@ export function finishSnapMove(original: SceneDocument, move: Move | undefined, 
       return { ...original, parts, joints };
     }
     if (sliding) return original;
+    if (move?.retry) move.retry.drag.approachStart = move.retry.from;
   }
   return parts === scene.parts ? scene : { ...scene, parts };
 }
