@@ -1,5 +1,5 @@
 import { Quaternion, Vector3 } from 'three';
-import { anchorError, isJointConnected } from './constraints';
+import { anchorError, isJointConnected, translationIsPinned } from './constraints';
 import { partMatrix, partSize, poseAtPivot, quat, uid, vec } from './geometry';
 import { hiddenByIsolation } from './isolation';
 import { nearestSnap, slideSnap } from './snapping';
@@ -28,7 +28,7 @@ interface Move {
 }
 
 /** No existing part may follow the moving part and also become its parent. */
-function excludedTargets(state: SnapState, id: string) {
+function excludedTargets(state: Omit<SnapState, 'view'>, id: string) {
   const { scene, isolated, nearbyParts } = state;
   const descendants = new Set([id]);
   for (const parent of descendants) {
@@ -41,6 +41,21 @@ function excludedTargets(state: SnapState, id: string) {
     for (const part of scene.parts)
       if (hiddenByIsolation(isolated, nearbyParts, part.id)) descendants.add(part.id);
   return descendants;
+}
+
+/** Point owners that can start a new connection from the guide chooser. */
+export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
+  const { scene, isolated, nearbyParts } = state;
+  return scene.parts.filter(
+    (part) =>
+      part.visible &&
+      !part.locked &&
+      part.snaps?.some((guide) => guide.kind === 'point') &&
+      !hiddenByIsolation(isolated, nearbyParts, part.id) &&
+      !scene.joints.some((joint) => joint.childId === part.id) &&
+      !translationIsPinned(scene.parts, scene.joints, part.id) &&
+      (!targetId || !excludedTargets(state, part.id).has(targetId)),
+  );
 }
 
 function turn(part: Part, joint: Joint, delta: Vector3, eye = new Vector3(0, 0, 1)) {
