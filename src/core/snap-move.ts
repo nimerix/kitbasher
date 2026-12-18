@@ -49,19 +49,26 @@ function excludedTargets(state: Omit<SnapState, 'view'>, id: string) {
   return descendants;
 }
 
-/** Point owners that can start a new connection from the guide chooser. */
+/** Point owners that can connect now or after releasing their current snap. */
 export function snapSources(state: Omit<SnapState, 'view'>, targetId?: string) {
   const { scene, isolated, nearbyParts } = state;
-  return scene.parts.filter(
-    (part) =>
-      part.visible &&
-      !part.locked &&
-      part.snaps?.some((guide) => guide.kind === 'point') &&
-      !hiddenByIsolation(isolated, nearbyParts, part.id) &&
-      !scene.joints.some((joint) => joint.childId === part.id) &&
-      !translationIsPinned(scene.parts, scene.joints, part.id) &&
-      (!targetId || !excludedTargets(state, part.id).has(targetId)),
-  );
+  const free: Part[] = [];
+  const attached: Part[] = [];
+  for (const part of scene.parts) {
+    if (
+      !part.visible ||
+      part.locked ||
+      !part.snaps?.some((guide) => guide.kind === 'point') ||
+      hiddenByIsolation(isolated, nearbyParts, part.id)
+    )
+      continue;
+    const joint = scene.joints.find((j) => j.childId === part.id);
+    if (joint && (!joint.snap || !isJointConnected(joint))) continue;
+    if (translationIsPinned(scene.parts, scene.joints, part.id)) continue;
+    if (targetId && excludedTargets(state, part.id).has(targetId)) continue;
+    (joint ? attached : free).push(part);
+  }
+  return { free, attached };
 }
 
 /** A group translation preserves existing snap joints and moves the other parts freely. */

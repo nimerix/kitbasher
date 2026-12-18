@@ -219,6 +219,17 @@ test('the Part chooser leads back to the mover after placing a target line', asy
   const snapped = await snapshot(page);
   expect(snapped.joints[0]).toMatchObject({ childId: 'arm', parentId: 'body' });
   expect(snapped.gap).toBeLessThan(1e-6);
+
+  const guides = page.getByRole('button', { name: 'Snap guides', exact: true });
+  await guides.click();
+  await chooser.selectOption('body');
+  await expect(page.getByText(/Arm.*Move part.*Release snap/)).toBeVisible();
+  await chooser.selectOption('arm');
+  await page.getByRole('button', { name: 'Move part', exact: true }).click();
+  await page.getByRole('button', { name: 'Release snap', exact: true }).click();
+  await guides.click();
+  await chooser.selectOption('body');
+  await expect(page.getByText(/Choose Arm .*Move part/)).toBeVisible();
 });
 
 for (const target of ['line', 'curve', 'area', 'surface']) {

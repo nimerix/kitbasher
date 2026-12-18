@@ -98,18 +98,27 @@ describe('snapping a moving part', () => {
       { ...arm, id: 'other' },
     ];
     state().setScene({ ...scene(), parts });
-    const choices = () => snapSources(state(), target.id).map((p) => p.id);
+    const choices = () => snapSources(state(), target.id).free.map((p) => p.id);
     expect(choices()).toEqual(['child', 'other']);
     state().isolate(['child', 'parent']);
     expect(choices()).toEqual(['child']);
     move([2.8, 0, 0]);
     expect(choices()).toEqual([]);
+    expect(snapSources(state(), target.id).attached).toEqual([child()]);
     state().isolate(null);
     expect(choices()).toEqual(['other']);
+    const connection = joint();
+    for (const ineligible of [
+      { ...connection, snap: undefined },
+      { ...connection, keepConnected: false },
+    ]) {
+      state().setScene({ ...scene(), joints: [ineligible] });
+      expect(snapSources(state(), target.id).attached).toEqual([]);
+    }
     state().setScene({
       ...scene(),
       parts: [arm, { ...target, locked: false }],
-      joints: [{ ...joint(), snap: undefined, parentId: arm.id, childId: target.id }],
+      joints: [{ ...connection, snap: undefined, parentId: arm.id, childId: target.id }],
     });
     expect(choices()).toEqual([]);
   });
