@@ -58,6 +58,11 @@ after editing any of the following sources.
   samples. The quadric fit projects independent columns in pairs, keeping
   each sum in order. The 64 MiB workspace can fit up to 16,384 vertices
   per sample. Larger samples retry in TypeScript.
+  Square uses the same binary heap as Warp in `distance-heap.h`. It keeps
+  the three nearest distinct plane patches per vertex and remembers the
+  source vertex that won each tie. Edge lengths use the host's `Math.hypot`.
+  If the search needs more than three queued entries per mesh vertex in
+  total, it restarts with the growable TypeScript heap.
 - `spatial.c` builds a packed triangle index for three-mesh-bvh 0.9.18.
   It also refits indexed geometry in reverse node order. Only a complete
   refit is copied back to the original tree.

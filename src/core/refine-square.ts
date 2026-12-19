@@ -1,4 +1,5 @@
 import { cutAlongField } from './refine-cut';
+import { patchSearchKernel } from './refine-kernel';
 import {
   type RefineMesh,
   type RefineTopology,
@@ -616,6 +617,8 @@ function nearestPatches(
   label: Int32Array,
   reach: number,
 ): Nearest {
+  const compiled = maxPlanes === 3 && patchSearchKernel(n, topology, p, label, reach);
+  if (compiled) return compiled;
   const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
   const patch = new Int32Array(n * maxPlanes).fill(none);
   const distance = new Float64Array(n * maxPlanes).fill(Infinity);

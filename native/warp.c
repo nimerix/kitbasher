@@ -1,7 +1,7 @@
 // Warp's Jacobi-preconditioned conjugate gradient. Each column has its
 // own step size but all three share the sparse row traversal. Preserve
 // the order of both the products and the sums in warp-solve.ts.
-typedef unsigned int u32;
+#include "distance-heap.h"
 // Compute x and y together. Align the pair to 8 bytes so the host's
 // packed XYZ vectors still have a stride of 24, including odd rows.
 typedef double Pair __attribute__((vector_size(16), aligned(8)));
@@ -92,70 +92,16 @@ void solve(u32 count, const double *diagonal, const double *inverse,
 }
 
 // Multi-source edge distances for the five closest control nodes.
-// Match the exact heap order of the JS fallback, including equal distances.
-// Distances start at +0. All edge lengths are nonnegative and non-NaN.
-// Their IEEE-754 bits therefore compare in the same order as the doubles.
-// Keep all 64 bits, including when two paths are almost the same length.
-typedef struct {
-    union { double d; unsigned long long key; };
-    u32 vertex, node;
-} Entry;
-_Static_assert(sizeof(Entry) == 16, "Expected a 16-byte heap entry");
-
-static inline void push(Entry *heap, u32 at, Entry item) {
-    // Index 0 is unused so each pair of children starts on a 32-byte boundary.
-    u32 i = at + 1;
-    while (i > 1) {
-        const u32 parent = i >> 1;
-        if (heap[parent].key <= item.key) break;
-        heap[i] = heap[parent];
-        i = parent;
-    }
-    heap[i] = item;
-}
-
-static inline void pop(Entry *heap, u32 size) {
-    const Entry item = heap[size+1];
-    u32 i = 1;
-    // Follow the smaller child through eight complete levels at a time.
-    // The rightmost descendant in that block is (i+1)*256 - 1.
-    while (i + 1 <= ((size + 1) >> 8)) {
-        #pragma clang loop unroll(full)
-        for (u32 pass = 0; pass < 8; pass++) {
-            u32 child = 2*i;
-            child += heap[child+1].key < heap[child].key;
-            heap[i] = heap[child];
-            i = child;
-        }
-    }
-    // A missing right child is the still-readable last entry. If it
-    // wins the comparison the next check ends the sift in place.
-    while (i <= (size >> 1)) {
-        u32 child = 2*i;
-        child += heap[child+1].key < heap[child].key;
-        if (heap[child].key >= item.key) break;
-        heap[i] = heap[child];
-        i = child;
-    }
-    // Undo any excess descent. Return equal keys to their original
-    // slots as the single-level loop stops on equality too.
-    while (i > 1 && heap[i >> 1].key >= item.key) {
-        heap[i] = heap[i >> 1];
-        i >>= 1;
-    }
-    heap[i] = item;
-}
-
 u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
             const double *lengths, u32 sources, const u32 *nodes,
             unsigned char *count, u32 *found, float *distances,
-            Entry *heap, u32 capacity) {
+            DistanceEntry *heap, u32 capacity) {
     if (sources > capacity) return 0;
     u32 size = sources;
-    for (u32 i = 0; i < sources; i++) heap[i+1] = (Entry){.d = 0, .vertex = nodes[i], .node = i};
+    for (u32 i = 0; i < sources; i++) heap[i+1] = (DistanceEntry){.d = 0, .vertex = nodes[i], .node = i};
     while (size) {
-        const Entry next = heap[1];
-        pop(heap, --size);
+        const DistanceEntry next = heap[1];
+        popDistance(heap, --size);
         const u32 v = next.vertex, base = v*slots;
         if (count[v] >= slots) continue;
         u32 j = 0;
@@ -168,7 +114,7 @@ u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
             const u32 u = neighbors[e];
             if (count[u] >= slots) continue;
             if (size >= capacity) return 0;
-            push(heap, size++, (Entry){.d = next.d + lengths[e], .vertex = u, .node = next.node});
+            pushDistance(heap, size++, (DistanceEntry){.d = next.d + lengths[e], .vertex = u, .node = next.node});
         }
     }
     return 1;

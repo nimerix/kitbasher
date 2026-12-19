@@ -1,6 +1,6 @@
 // Refine's curvature fit over a connected ring. The caller provides typed
 // arrays in a private WebAssembly memory. All offsets into them are 32-bit.
-typedef unsigned int u32;
+#include "distance-heap.h"
 
 // Gather one breadth-first layer in encounter order. Most edges point to
 // already visited vertices. Overwrite the same slot for those duplicates,
@@ -883,4 +883,60 @@ int noise(u32 n, u32 samples, u32 rings, double sign, double tolerance, const do
         if (__builtin_isfinite(sq)) residuals[used++] = __builtin_sqrt(sq / count) * scale;
     }
     return used;
+}
+
+// The nearest three distinct patches can share a distance. Keep the source
+// vertex for each label so the fitted plane comes from the same side of a tie.
+typedef struct { u32 vertex; int patch; } PatchSeed;
+_Static_assert(sizeof(PatchSeed) == 8, "Expected an 8-byte patch seed");
+
+static inline int hasPatch(const int *patch, int label) {
+    return patch[0] == label || patch[1] == label || patch[2] == label;
+}
+
+u32 nearbyPatches(u32 n, double reach, const double *p, const u32 *triangleStart,
+                  const u32 *faces, const u32 *start, const u32 *neighbours,
+                  const int *label, u32 labels, int *patch, double *distance,
+                  int *from, unsigned char *count, DistanceEntry *heap,
+                  PatchSeed *seeds, u32 capacity) {
+    u32 size = 0;
+    for (u32 v = 0; v < n; v++)
+        if (triangleStart[v] > triangleStart[v+1] || start[v] > start[v+1]) return 0;
+    for (u32 v = 0; v < n; v++) {
+        for (u32 i = triangleStart[v]; i < triangleStart[v+1]; i++) {
+            if (faces[i] >= labels) return 0;
+            const int l = label[faces[i]];
+            if (l < 0) continue;
+            u32 j = triangleStart[v];
+            while (j < i && label[faces[j]] != l) j++;
+            if (j < i) continue;
+            if (size >= capacity) return 0;
+            // All seeds start at zero so no insertion would swap them.
+            seeds[size] = (PatchSeed){v, l};
+            heap[size+1] = (DistanceEntry){.d = 0, .vertex = v, .node = size};
+            size++;
+        }
+    }
+    while (size) {
+        const DistanceEntry item = heap[1];
+        popDistance(heap, --size);
+        const u32 v = item.vertex;
+        const PatchSeed seed = seeds[item.node];
+        if (count[v] == 3 || hasPatch(patch + v*3, seed.patch)) continue;
+        const u32 slot = v*3 + count[v]++;
+        distance[slot] = item.d;
+        patch[slot] = seed.patch;
+        from[slot] = seed.vertex;
+        const double x = p[v*3], y = p[v*3+1], z = p[v*3+2];
+        for (u32 i = start[v]; i < start[v+1]; i++) {
+            const u32 w = neighbours[i];
+            if (w >= n) return 0;
+            if (count[w] == 3 || hasPatch(patch + w*3, seed.patch)) continue;
+            const double next = item.d + host_hypot(p[w*3]-x, p[w*3+1]-y, p[w*3+2]-z);
+            if (!(next <= reach)) continue;
+            if (size >= capacity) return 0;
+            pushDistance(heap, size++, (DistanceEntry){.d = next, .vertex = w, .node = item.node});
+        }
+    }
+    return 1;
 }

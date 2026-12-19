@@ -27,6 +27,7 @@ for (const [name, exports] of Object.entries({
     'loss',
     'equations',
     'noise',
+    'nearbyPatches',
   ],
   spatial: ['build', 'refit'],
   topology: ['weld', 'fits', 'normals'],

@@ -6,11 +6,84 @@ import { buildRefineMesh, buildTopology } from '../../src/core/refine-mesh';
 import { cleanSurface, cleanDefaults } from '../../src/core/refine-clean';
 import { VertexNormals, vertexCurvature } from '../../src/core/refine-curvature';
 import { smoothTargets } from '../../src/core/refine-smooth';
+import { squareCorners } from '../../src/core/refine-square';
 import * as kernels from '../../src/core/refine-kernel';
 import { curvatureKernel, smoothingKernel } from '../../src/core/refine-kernel';
 import { estimateNoise, fitShape } from '../../src/core/refine-fit';
 import { coneBehindApex, modelOf, ringedCloud } from '../helpers/refine';
-import { rivetedPlate } from '../helpers/soft-edges';
+import { rivetedPlate, softStep } from '../helpers/soft-edges';
+
+describe('Square patch search', () => {
+  it('keeps the same three planes and source vertices when five seeds tie', () => {
+    // The five outside vertices are one edge from vertex zero. Two supply
+    // the same patch. Isolated vertices bring the graph above the kernel threshold.
+    const n = 4096;
+    const position = new Float64Array(3 * n);
+    position.set([0, 0, 0, 1, 0, 0, 0, 1, 0, -1, 0, 0, 0, -1, 0, 0, 0, 1]);
+    const triangleStart = new Uint32Array(n + 1).fill(5);
+    triangleStart.set([0, 0, 1, 2, 3, 4]);
+    const neighbourStart = new Uint32Array(n + 1).fill(10);
+    neighbourStart.set([0, 5, 6, 7, 8, 9]);
+    const graph = {
+      triangleStart,
+      trianglesOf: Uint32Array.of(0, 1, 2, 3, 4),
+      neighbourStart,
+      neighbours: Uint32Array.of(1, 2, 3, 4, 5, 0, 0, 0, 0, 0),
+    };
+    const search = (reach: number) =>
+      kernels.patchSearchKernel(n, graph, position, Int32Array.of(1, 2, 1, 3, 4), reach)!;
+    const result = search(1);
+    expect(result.count[0]).toBe(3);
+    expect(result.patch.slice(0, 3)).toEqual(Int32Array.of(3, 1, 2));
+    expect(result.from.slice(0, 3)).toEqual(Int32Array.of(4, 3, 2));
+    expect(result.distance.slice(0, 3)).toEqual(Float64Array.of(1, 1, 1));
+    expect(result.count[6]).toBe(0);
+    expect(search(1 - Number.EPSILON).count[0]).toBe(0);
+  });
+
+  it('discards a partial search when the queue cannot hold all seeds', () => {
+    const n = 4096;
+    const graph = {
+      triangleStart: Uint32Array.from({ length: n + 1 }, (_, i) => i * 4),
+      trianglesOf: Uint32Array.from({ length: 4 * n }, (_, i) => i % 4),
+      neighbourStart: new Uint32Array(n + 1),
+      neighbours: new Uint32Array(0),
+    };
+    expect(
+      kernels.patchSearchKernel(n, graph, new Float64Array(3 * n), Int32Array.of(0, 1, 2, 3), 1),
+    ).toBeNull();
+  });
+
+  it('cuts and creases the same corners with the portable queue', () => {
+    const { mesh, topology, noise, step } = modelOf(
+      softStep(0.3, { step: 0.07, ripple: 0, noise: 0.002 }),
+    );
+    const run = () =>
+      squareCorners(mesh, topology, noise, step, { strength: 1, reach: 0.6, free: null });
+    const kernel = vi.spyOn(kernels, 'patchSearchKernel');
+    try {
+      const result = run();
+      expect(kernel.mock.results[0].value).toBeTruthy();
+      expect(result.edge.length).toBeGreaterThan(0);
+      kernel.mockReturnValue(null);
+      const portable = run();
+      expect(result.edge).toEqual(portable.edge);
+      expect(result.children).toEqual(portable.children);
+      for (const key of ['position', 'corners', 'crease'] as const) {
+        const a = result.mesh[key],
+          b = portable.mesh[key];
+        expect(
+          Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(
+            Buffer.from(b.buffer, b.byteOffset, b.byteLength),
+          ),
+          key,
+        ).toBe(true);
+      }
+    } finally {
+      kernel.mockRestore();
+    }
+  });
+});
 
 describe('Refine noise sampling', () => {
   it.each([false, true])('matches the portable fit with partial incidence %s', (masked) => {

@@ -5,6 +5,84 @@ import binary from './refine-wasm';
 
 const createKernel = kernelFactory(binary);
 
+/** Find three nearby patches for Square, retaining each source vertex.
+ * If the queue fills up, use the growable TypeScript heap from the start. */
+export function patchSearchKernel(
+  n: number,
+  topology: RefineTopology,
+  position: Float64Array,
+  label: Int32Array,
+  reach: number,
+) {
+  const { triangleStart, trianglesOf, neighbourStart, neighbours } = topology;
+  if (
+    n < 4096 ||
+    position.length < 3 * n ||
+    triangleStart.length !== n + 1 ||
+    neighbourStart.length !== n + 1 ||
+    triangleStart[n] > trianglesOf.length ||
+    neighbourStart[n] > neighbours.length
+  )
+    return null;
+  const arrays = [
+    position.subarray(0, n * 3),
+    triangleStart,
+    trianglesOf,
+    neighbourStart,
+    neighbours,
+    label,
+  ];
+  const capacity = 3 * n;
+  // Entry zero in the one-based heap stays empty. Each seed records a
+  // vertex and patch. Results have three 16-byte slots and a count per vertex.
+  const heapBytes = (capacity + 1) * 16;
+  const seedBytes = capacity * 8;
+  const inputBytes = arrays.reduce((sum, array) => sum + array.byteLength, 0);
+  const kernel = createKernel(heapBytes + seedBytes + inputBytes + 49 * n);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  const heap = page,
+    seeds = heap + heapBytes;
+  const distance = new Float64Array(buffer, seeds + seedBytes, 3 * n).fill(Infinity);
+  const patch = new Int32Array(buffer, distance.byteOffset + distance.byteLength, 3 * n).fill(-1);
+  const from = new Int32Array(buffer, patch.byteOffset + patch.byteLength, 3 * n).fill(-1);
+  const [xyz, incident, faces, start, adjacent, labels, end] = copyArrays(
+    buffer,
+    from.byteOffset + from.byteLength,
+    arrays,
+  );
+  const count = new Uint8Array(buffer, end, n);
+  const run = kernel.exports.nearbyPatches as (...args: number[]) => number;
+  if (
+    !run(
+      n,
+      reach,
+      xyz,
+      incident,
+      faces,
+      start,
+      adjacent,
+      labels,
+      label.length,
+      patch.byteOffset,
+      distance.byteOffset,
+      from.byteOffset,
+      count.byteOffset,
+      heap,
+      seeds,
+      capacity,
+    )
+  )
+    return null;
+  // The solver and subsequent cuts don't need to retain the queue or graph.
+  return {
+    patch: patch.slice(),
+    distance: distance.slice(),
+    from: from.slice(),
+    count: count.slice(),
+  };
+}
+
 function copyArrays(buffer: ArrayBuffer, offset: number, arrays: ArrayBufferView[]) {
   const addresses = arrays.map((array) => {
     const address = offset;
