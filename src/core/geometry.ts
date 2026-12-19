@@ -16,6 +16,7 @@ import {
   computedNormals,
   directAttribute,
   finiteVectors,
+  meshBox,
   packedVectors,
   positionBounds,
   setMeshBounds,
@@ -61,8 +62,7 @@ export function transformFromMatrix<T extends Pick<Part, 'position' | 'quaternio
 
 /** The part's largest side in world units, from its own box and scale, whichever way it is turned. */
 export function partSize(part: Pick<Part, 'geometry' | 'scale'>) {
-  if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-  const size = part.geometry.boundingBox!.getSize(new Vector3());
+  const size = meshBox(part.geometry).getSize(new Vector3());
   return Math.max(
     size.x * Math.abs(part.scale[0]),
     size.y * Math.abs(part.scale[1]),
@@ -80,8 +80,7 @@ export const fittedSizeRange = (size: number) => ({
 export function partPivot(part: Part, localAnchor?: Vec3): Vector3 {
   const localPivot = localAnchor ?? part.pivot;
   if (localPivot) return vec(localPivot).applyMatrix4(partMatrix(part));
-  if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-  return part.geometry.boundingBox!.getCenter(new Vector3()).applyMatrix4(partMatrix(part));
+  return meshBox(part.geometry).getCenter(new Vector3()).applyMatrix4(partMatrix(part));
 }
 
 export function poseAtPivot(
@@ -126,8 +125,7 @@ export function triangleCount(geometry: BufferGeometry) {
 export function sceneBounds(parts: Part[]): Box3 {
   const bounds = new Box3();
   for (const part of parts.filter((p) => p.visible)) {
-    if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-    bounds.union(part.geometry.boundingBox!.clone().applyMatrix4(partMatrix(part)));
+    bounds.union(meshBox(part.geometry).clone().applyMatrix4(partMatrix(part)));
   }
   return bounds.isEmpty() ? new Box3(new Vector3(-30, 0, -30), new Vector3(30, 80, 30)) : bounds;
 }

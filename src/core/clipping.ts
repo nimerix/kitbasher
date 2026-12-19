@@ -13,6 +13,7 @@ import { Matrix, solve } from 'ml-matrix';
 import type { MeshBVH } from 'three-mesh-bvh';
 import { isJointConnected } from './constraints';
 import { partMatrix, quat, triangleCount, vec } from './geometry';
+import { meshBox } from './mesh-arrays';
 import { pointQuery, type SurfaceQuery } from './point-query';
 import { readFace } from './surfaces';
 import type { ClipSettings, Joint, Part } from './types';
@@ -198,14 +199,13 @@ function placementOf(part: Part): Placement {
     part.scale.every((value, i) => value === cached.pose[i + 7])
   )
     return cached.value;
-  if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
   const matrix = partMatrix(part);
   const value: Placement = {
     part,
     matrix,
     inverse: matrix.clone().invert(),
     normalMatrix: new Matrix3().getNormalMatrix(matrix),
-    box: part.geometry.boundingBox!.clone().applyMatrix4(matrix),
+    box: meshBox(part.geometry).clone().applyMatrix4(matrix),
     minScale: Math.max(1e-6, Math.min(...part.scale.map(Math.abs))),
     maxScale: Math.max(1e-6, ...part.scale.map(Math.abs)),
     signature: `${part.id}:${part.geometry.uuid}:${matrix.elements.join(',')}`,

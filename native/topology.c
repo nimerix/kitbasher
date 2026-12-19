@@ -144,3 +144,44 @@ u32 normals(const Vec *positions, u32 vertices, const u32 *index, u32 count, Vec
     }
     return ok;
 }
+
+// Four XYZ positions fill three vectors. Keep the same 12 lanes across all
+// tiles and combine them by axis once in the caller. Strict min/max preserve
+// signed zero and propagate NaN during validation.
+void extents(v128_t *out, const v128_t *p, u32 groups) {
+    v128_t lo0 = out[0], lo1 = out[1], lo2 = out[2];
+    v128_t hi0 = out[3], hi1 = out[4], hi2 = out[5];
+    for (u32 i = 0; i < groups; i++, p += 3) {
+        lo0 = wasm_f32x4_min(lo0, p[0]);
+        lo1 = wasm_f32x4_min(lo1, p[1]);
+        lo2 = wasm_f32x4_min(lo2, p[2]);
+        hi0 = wasm_f32x4_max(hi0, p[0]);
+        hi1 = wasm_f32x4_max(hi1, p[1]);
+        hi2 = wasm_f32x4_max(hi2, p[2]);
+    }
+    out[0] = lo0;
+    out[1] = lo1;
+    out[2] = lo2;
+    out[3] = hi0;
+    out[4] = hi1;
+    out[5] = hi2;
+}
+
+// Two overlapping four-float loads cover exactly two XYZ positions. Promote
+// each coordinate before subtracting the center and sum in Three's order.
+double radius2(const float *p, u32 pairs, double x, double y, double z) {
+    const v128_t cx = wasm_f64x2_splat(x), cy = wasm_f64x2_splat(y), cz = wasm_f64x2_splat(z);
+    v128_t far = wasm_f64x2_splat(0);
+    for (u32 i = 0; i < pairs; i++, p += 6) {
+        const v128_t a = wasm_v128_load(p), b = wasm_v128_load(p + 2);
+        const v128_t px = wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(a, a, 0, 3, 0, 0));
+        const v128_t py = wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(a, b, 1, 6, 0, 0));
+        const v128_t pz = wasm_f64x2_promote_low_f32x4(wasm_i32x4_shuffle(b, b, 0, 3, 0, 0));
+        const v128_t dx = wasm_f64x2_sub(px, cx);
+        const v128_t dy = wasm_f64x2_sub(py, cy);
+        const v128_t dz = wasm_f64x2_sub(pz, cz);
+        const v128_t xy = wasm_f64x2_add(wasm_f64x2_mul(dx, dx), wasm_f64x2_mul(dy, dy));
+        far = wasm_f64x2_max(far, wasm_f64x2_add(xy, wasm_f64x2_mul(dz, dz)));
+    }
+    return __builtin_wasm_max_f64(wasm_f64x2_extract_lane(far, 0), wasm_f64x2_extract_lane(far, 1));
+}

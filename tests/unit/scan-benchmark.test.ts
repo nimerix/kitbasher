@@ -9,6 +9,8 @@ import { join } from 'node:path';
 import { placeClear } from '../../src/core/clipping';
 import type { Part } from '../../src/core/types';
 
+const clipRuns = Number(process.env.KITBASHER_CLIP_RUNS ?? 0);
+
 // Run explicitly when profiling; keep wall-clock measurements out of correctness assertions.
 it.skipIf(!process.env.KITBASHER_BENCH)(
   'benchmarks dense-scan movement',
@@ -69,25 +71,43 @@ it.skipIf(!process.env.KITBASHER_BENCH)(
       };
       geometry.dispose();
     }
-    const far = Array.from({ length: 12 }, (_, i) =>
-      make(`far-${i}`, new BoxGeometry(10, 10, 10, 100, 100, 100), (i + 1) * 100),
-    );
+    const fixed = Array.from({ length: 12 }, () => new BoxGeometry(10, 10, 10, 100, 100, 100));
     const mover = make('moving', new BoxGeometry(1, 1, 1));
-    const before = performance.now();
-    placeClear({
-      parts: [mover, ...far],
-      joints: [],
-      ids: ['moving'],
-      target: [{ ...mover, position: [1, 0, 0] }],
-      place: ([pose]) => [pose, ...far],
-      overlap: 0.1,
-      mode: 'drag',
-      budget: 5,
-    });
+    const samples: number[] = [];
+    for (let i = 0; i <= clipRuns; i++) {
+      // Keep allocation outside the timer. Every move needs to measure all
+      // 12 boxes, including when a previous move cached the placement.
+      const far = fixed.map((mesh, j) => {
+        mesh.boundingBox = null;
+        return make(`far-${j}`, mesh, (j + 1) * 100);
+      });
+      const before = performance.now();
+      const move = placeClear({
+        parts: [mover, ...far],
+        joints: [],
+        ids: ['moving'],
+        target: [{ ...mover, position: [1, 0, 0] }],
+        place: ([pose]) => [pose, ...far],
+        overlap: 0.1,
+        mode: 'drag',
+        budget: 5,
+      });
+      samples.push(performance.now() - before);
+      expect(move.parts[0].position).toEqual([1, 0, 0]);
+      expect(move.interrupted).toBeFalsy();
+      expect(move.report).toBeNull();
+      expect(fixed.some((g) => g.boundsTree)).toBe(false);
+      expect(fixed.every((g) => g.boundingBox?.min.x === -5 && g.boundingBox.max.z === 5)).toBe(
+        true,
+      );
+    }
     result.distant = {
-      ms: performance.now() - before,
-      treesBuilt: far.filter((part) => part.geometry.boundsTree).length,
+      ms: samples[0],
+      treesBuilt: fixed.filter((g) => g.boundsTree).length,
+      samples: samples.slice(1),
     };
+    for (const mesh of fixed) mesh.dispose();
+    mover.geometry.dispose();
     const output = join(tmpdir(), 'kitbasher-performance');
     mkdirSync(output, { recursive: true });
     writeFileSync(
@@ -100,7 +120,6 @@ it.skipIf(!process.env.KITBASHER_BENCH)(
 );
 
 // No frame time limit. Every run must finish the same full-resolution move.
-const clipRuns = Number(process.env.KITBASHER_CLIP_RUNS ?? 0);
 it.skipIf(!clipRuns)(
   'profiles completed contact moves without a gesture deadline',
   () => {

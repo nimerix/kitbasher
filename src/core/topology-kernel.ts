@@ -129,3 +129,86 @@ export function indexedNormals(
   normals.set(sums);
   return true;
 }
+
+// One page holds the extrema for four XYZ triples and a tile of complete
+// groups of four points. The kernel's stack occupies a separate page.
+function boundsPage() {
+  const job = kernel(page);
+  if (!job) return null;
+  const lanes = new Float32Array(job.buffer, page, 24);
+  const length = Math.floor((page - lanes.byteLength) / (12 * Float32Array.BYTES_PER_ELEMENT)) * 12;
+  return {
+    lanes,
+    tile: new Float32Array(job.buffer, page + lanes.byteLength, length),
+    extents: job.exports.extents as (...args: number[]) => void,
+    radius2: job.exports.radius2 as (...args: number[]) => number,
+  };
+}
+
+type BoundsPage = NonNullable<ReturnType<typeof boundsPage>>;
+let availableBounds: BoundsPage | null = null;
+let clearingBounds = false;
+
+// Share scratch space across a synchronous batch, including the box and
+// sphere passes for one mesh. No caller retains the page or a view into it.
+function measureBounds<T>(values: Float32Array, measure: (scratch: BoundsPage) => T) {
+  if (values.length < 3 * 32768 || values.length % 3 || !(values instanceof Float32Array))
+    return null;
+  const scratch = availableBounds ?? boundsPage();
+  if (!scratch) return null;
+  availableBounds = null;
+  const result = measure(scratch);
+  availableBounds = scratch;
+  if (!clearingBounds) {
+    clearingBounds = true;
+    queueMicrotask(() => {
+      clearingBounds = false;
+      availableBounds = null;
+    });
+  }
+  return result;
+}
+
+export function extentsKernel(values: Float32Array) {
+  return measureBounds(values, ({ lanes, tile, extents }) => {
+    lanes.fill(Infinity, 0, 12).fill(-Infinity, 12);
+    const end = values.length - (values.length % 12);
+    for (let i = 0; i < end; i += tile.length) {
+      const input = values.subarray(i, Math.min(i + tile.length, end));
+      tile.set(input);
+      extents(lanes.byteOffset, tile.byteOffset, input.length / 12);
+    }
+    // Combine the four groups of extrema and up to three remaining points.
+    const result = new Float32Array(6);
+    for (let k = 0; k < 3; k++) {
+      let lo = Math.min(lanes[k], lanes[k + 3], lanes[k + 6], lanes[k + 9]);
+      let hi = Math.max(lanes[k + 12], lanes[k + 15], lanes[k + 18], lanes[k + 21]);
+      for (let i = end + k; i < values.length; i += 3) {
+        lo = Math.min(lo, values[i]);
+        hi = Math.max(hi, values[i]);
+      }
+      result[k] = lo;
+      result[k + 3] = hi;
+    }
+    return result;
+  });
+}
+
+export function radiusKernel(values: Float32Array, center: { x: number; y: number; z: number }) {
+  return measureBounds(values, ({ tile, radius2 }) => {
+    let far = 0;
+    const end = values.length - (values.length % 6);
+    for (let i = 0; i < end; i += tile.length) {
+      const input = values.subarray(i, Math.min(i + tile.length, end));
+      tile.set(input);
+      far = Math.max(far, radius2(tile.byteOffset, input.length / 6, center.x, center.y, center.z));
+    }
+    if (end < values.length) {
+      const x = values[end] - center.x,
+        y = values[end + 1] - center.y,
+        z = values[end + 2] - center.z;
+      far = Math.max(far, x * x + y * y + z * z);
+    }
+    return far;
+  });
+}

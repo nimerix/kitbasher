@@ -1,5 +1,5 @@
-import { Box3, BufferAttribute, Sphere, Vector3, type BufferGeometry } from 'three';
-import { indexedNormals } from './topology-kernel';
+import { Box3, BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three';
+import { extentsKernel, indexedNormals, radiusKernel } from './topology-kernel';
 
 /** True when reading the backing array gives exactly the public component values. */
 export function directAttribute(attribute: unknown): attribute is BufferAttribute {
@@ -27,8 +27,32 @@ export function packedVectors(geometry: BufferGeometry, name: string) {
     return attribute.array;
 }
 
+/** Reuse prepared bounds. Three handles morph targets, custom geometry,
+ * nonstandard attributes and diagnostics for invalid coordinates. */
+export function meshBox(geometry: BufferGeometry) {
+  if (geometry.boundingBox) return geometry.boundingBox;
+  if (
+    !geometry.morphAttributes?.position &&
+    geometry.computeBoundingBox === BufferGeometry.prototype.computeBoundingBox
+  ) {
+    const points = packedVectors(geometry, 'position');
+    if (points) {
+      const box = positionBounds(points);
+      if (!Number.isNaN(box.min.lengthSq())) {
+        geometry.boundingBox = box;
+        return box;
+      }
+    }
+  }
+  geometry.computeBoundingBox();
+  return geometry.boundingBox!;
+}
+
 export function finiteVectors(values: ArrayLike<number>) {
   if (values instanceof Float32Array) {
+    // SIMD minima and maxima propagate NaN and retain infinite extrema.
+    const limits = extentsKernel(values);
+    if (limits) return limits.every(Number.isFinite);
     // Three finite float32s cannot overflow a JS number when added.
     for (let i = 0; i < values.length; i += 3)
       if (!Number.isFinite(values[i] + values[i + 1] + values[i + 2])) return false;
@@ -38,9 +62,10 @@ export function finiteVectors(values: ArrayLike<number>) {
   return true;
 }
 
-/** The same extrema and farthest-point radius as Three, without fetching
- * each vertex through attribute accessors or finding the box twice. */
+/** Preserve Three's handling of signed zero and non-finite components. */
 export function positionBounds(values: Float32Array) {
+  const result = extentsKernel(values);
+  if (result) return new Box3(new Vector3().fromArray(result), new Vector3().fromArray(result, 3));
   let minX = Infinity,
     minY = Infinity,
     minZ = Infinity;
@@ -61,18 +86,22 @@ export function positionBounds(values: Float32Array) {
   return new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
 }
 
+/** Use the actual farthest point from the box center, as in Three. */
 export function setMeshBounds(
   geometry: BufferGeometry,
   values: Float32Array,
   box = positionBounds(values),
 ) {
   const center = box.getCenter(new Vector3());
-  let radiusSquared = 0;
-  for (let i = 0; i < values.length; i += 3) {
-    const x = values[i] - center.x,
-      y = values[i + 1] - center.y,
-      z = values[i + 2] - center.z;
-    radiusSquared = Math.max(radiusSquared, x * x + y * y + z * z);
+  let radiusSquared = radiusKernel(values, center);
+  if (radiusSquared === null) {
+    radiusSquared = 0;
+    for (let i = 0; i < values.length; i += 3) {
+      const x = values[i] - center.x,
+        y = values[i + 1] - center.y,
+        z = values[i + 2] - center.z;
+      radiusSquared = Math.max(radiusSquared, x * x + y * y + z * z);
+    }
   }
   geometry.boundingBox = box;
   geometry.boundingSphere = new Sphere(center, Math.sqrt(radiusSquared));

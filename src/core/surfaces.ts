@@ -1,5 +1,5 @@
 import { BufferAttribute, BufferGeometry, Matrix3, Sphere, Triangle, Vector3 } from 'three';
-import { packedVectors, setMeshBounds } from './mesh-arrays';
+import { packedVectors, meshBox, setMeshBounds } from './mesh-arrays';
 import { partMatrix, triangleCount, vec } from './geometry';
 import type { BrushPlaneSettings, Part, SurfacePair, SurfacePatch, SurfacePoint } from './types';
 
@@ -63,8 +63,7 @@ class BrushGraph {
   constructor(private readonly geometry: BufferGeometry) {
     this.count = triangleCount(geometry);
     this.positions = geometry.getAttribute('position');
-    if (!geometry.boundingBox) geometry.computeBoundingBox();
-    this.epsilon = Math.max(1e-7, geometry.boundingBox!.getSize(new Vector3()).length() * 1e-8);
+    this.epsilon = Math.max(1e-7, meshBox(geometry).getSize(new Vector3()).length() * 1e-8);
   }
 
   begin() {

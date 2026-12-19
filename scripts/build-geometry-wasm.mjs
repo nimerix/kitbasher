@@ -30,7 +30,7 @@ for (const [name, exports] of Object.entries({
     'nearbyPatches',
   ],
   spatial: ['build', 'refit'],
-  topology: ['weld', 'fits', 'normals'],
+  topology: ['weld', 'fits', 'normals', 'extents', 'radius2'],
   warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
 })) {
   const dir = mkdtempSync(join(tmpdir(), `kitbasher-${name}-`));

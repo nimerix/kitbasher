@@ -2,6 +2,7 @@ import { Box3, CatmullRomCurve3, Line3, Ray, Vector3 } from 'three';
 import { ExtendedTriangle } from 'three-mesh-bvh';
 import { treeOf } from './clipping';
 import { partMatrix, vec } from './geometry';
+import { meshBox } from './mesh-arrays';
 import { nearestSurface, type IndexedSurface } from './nearest-surface';
 import { paintedIsland } from './surfaces';
 import type { Part, SnapGuide } from './types';
@@ -75,8 +76,7 @@ export function slideSnap(part: Part, guide: SnapGuide | null, previous: Vector3
 export function projectSnap(part: Part, guide: SnapGuide | null, point: Vector3, range = Infinity) {
   const matrix = partMatrix(part);
   if (!guide || guide.kind === 'area') {
-    if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-    if (part.geometry.boundingBox!.clone().applyMatrix4(matrix).distanceToPoint(point) > range)
+    if (meshBox(part.geometry).clone().applyMatrix4(matrix).distanceToPoint(point) > range)
       return null;
     const mesh = indexedMesh(part, guide, matrix);
     return mesh ? (nearestSurface(point, [mesh], range)?.point ?? null) : null;
@@ -190,8 +190,7 @@ function crossedGuide(
           (first && first.gap <= 1e-16 ? first.travel : lengthSquared)
       );
     };
-    if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-    if (!reaches(part.geometry.boundingBox!)) return null;
+    if (!reaches(meshBox(part.geometry))) return null;
     const faces = guide && paintedFaces(guide.faces);
     const triangle = new ExtendedTriangle();
     const normal = new Vector3();

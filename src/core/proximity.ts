@@ -1,6 +1,7 @@
 import { Box3, Vector3 } from 'three';
 import type { BufferGeometry, Matrix4 } from 'three';
 import { binaryGeometry } from './geometry';
+import { meshBox } from './mesh-arrays';
 import { kernelFactory, page } from './geometry-kernel';
 import binary from './proximity-wasm';
 
@@ -57,8 +58,7 @@ export function proximityGrid(
   const bounds = new Box3(),
     box = new Box3();
   for (const { geometry, matrix } of sources) {
-    if (!geometry.boundingBox) geometry.computeBoundingBox();
-    bounds.union(box.copy(geometry.boundingBox!).applyMatrix4(matrix));
+    bounds.union(box.copy(meshBox(geometry)).applyMatrix4(matrix));
   }
   if (bounds.isEmpty()) return null;
   const extent = bounds.getSize(new Vector3()).addScalar(2 * reach);

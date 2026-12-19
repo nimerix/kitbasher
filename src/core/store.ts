@@ -19,7 +19,7 @@ import {
   Vector3,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import { setMeshBounds } from './mesh-arrays';
+import { meshBox, setMeshBounds } from './mesh-arrays';
 import { refitSpatialIndex } from './spatial-index';
 import {
   binaryGeometry,
@@ -1630,8 +1630,7 @@ function deformWarpPreview(warp: WarpSession, gesture: 'drag' | 'end') {
   if (normal) uploadRanges(normal, ranges.normals);
   // The source's box grown by the moved vertices holds the surface without a pass over the rest.
   // The sphere encloses the box rather than fitting the points.
-  if (!source.boundingBox) source.computeBoundingBox();
-  const box = (preview!.boundingBox ??= new Box3()).copy(source.boundingBox!);
+  const box = (preview!.boundingBox ??= new Box3()).copy(meshBox(source));
   const moved = output!.moved;
   if (moved[0] <= moved[3])
     box.expandByPoint(movedCorner.fromArray(moved)).expandByPoint(movedCorner.fromArray(moved, 3));
@@ -1844,8 +1843,7 @@ function restWarpPreview({ model, output, preview, source }: WarpSession) {
     attribute.clearUpdateRanges();
     attribute.needsUpdate = true;
   }
-  if (!source.boundingBox) source.computeBoundingBox();
-  (preview!.boundingBox ??= new Box3()).copy(source.boundingBox!);
+  (preview!.boundingBox ??= new Box3()).copy(meshBox(source));
   preview!.boundingSphere = preview!.boundingBox.getBoundingSphere(
     preview!.boundingSphere ?? new Sphere(),
   );
