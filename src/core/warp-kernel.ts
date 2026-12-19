@@ -1,6 +1,6 @@
 import type { WarpGrid } from './warp-grid';
 import type { WarpModel } from './warp-model';
-import { kernelFactory, page } from './geometry-kernel';
+import { kernelFactory, maxKernelBytes, page } from './geometry-kernel';
 import binary from './warp-wasm';
 
 const createKernel = kernelFactory(binary);
@@ -176,16 +176,18 @@ export function nearestWarpNodes(
   )
     return null;
   for (const node of nodes) if (node >= n) return null;
-  const capacity = Math.min(750000, Math.max(65536, neighbors.length, nodes.length));
-  // Index zero is unused in the one-based heap.
-  const heapBytes = (capacity + 1) * 16;
-  const bytes =
-    neighbors.length * 12 + 4 * (starts.length + nodes.length) + n * (slots * 8 + 1) + heapBytes;
-  const kernel = createKernel(bytes);
+  const initial = Math.min(750000, Math.max(65536, neighbors.length, nodes.length));
+  // Each accepted source can queue another entry for the same edge. A
+  // dense grid can exceed the initial reservation several times over.
+  const arrays = neighbors.length * 12 + 4 * (starts.length + nodes.length) + n * (slots * 8 + 1);
+  const heap = page + Math.ceil(arrays / 16) * 16;
+  const kernel = createKernel(heap - page + (initial + 1) * 16);
   if (!kernel) return null;
-  const { buffer } = kernel;
-  const heap = page;
-  let offset = heap + heapBytes;
+  const { buffer, memory } = kernel;
+  // Index zero is unused. Limit the queue to 32 MiB inside the job cap.
+  const capacity = (buffer.byteLength - heap) / 16 - 1;
+  const maxPages = Math.floor(Math.min(heap + 32 * 1024 * 1024, maxKernelBytes) / page);
+  let offset = page;
   const length = new Float64Array(buffer, offset, neighbors.length);
   offset += length.byteLength;
   const copy = (array: Uint32Array) => {
@@ -197,11 +199,9 @@ export function nearestWarpNodes(
   const adjacencyStart = copy(starts),
     adjacency = copy(neighbors),
     sources = copy(nodes);
-  const foundNode = new Uint32Array(buffer, offset, n * slots);
-  offset += foundNode.byteLength;
-  const foundDist = new Float32Array(buffer, offset, n * slots);
-  offset += foundDist.byteLength;
-  const count = new Uint8Array(buffer, offset, n);
+  const foundNode = offset;
+  const foundDist = foundNode + 4 * n * slots;
+  const count = foundDist + 4 * n * slots;
   for (let v = 0; v < n; v++) {
     if (starts[v + 1] < starts[v] || starts[v + 1] > neighbors.length) return null;
     for (let e = starts[v]; e < starts[v + 1]; e++) {
@@ -216,21 +216,29 @@ export function nearestWarpNodes(
     }
   }
   const run = kernel.exports.nearest as (...args: number[]) => number;
-  return run(
-    slots,
-    adjacencyStart,
-    adjacency,
-    length.byteOffset,
-    nodes.length,
-    sources,
-    count.byteOffset,
-    foundNode.byteOffset,
-    foundDist.byteOffset,
-    heap,
-    capacity,
+  if (
+    !run(
+      slots,
+      adjacencyStart,
+      adjacency,
+      length.byteOffset,
+      nodes.length,
+      sources,
+      count,
+      foundNode,
+      foundDist,
+      heap,
+      capacity,
+      maxPages,
+    )
   )
-    ? { foundNode, foundDist, count }
-    : null;
+    return null;
+  // Growing WebAssembly memory detaches all previous views.
+  return {
+    foundNode: new Uint32Array(memory.buffer, foundNode, n * slots),
+    foundDist: new Float32Array(memory.buffer, foundDist, n * slots),
+    count: new Uint8Array(memory.buffer, count, n),
+  };
 }
 
 /** Dense indexed previews accumulate normals in face order. Copying a

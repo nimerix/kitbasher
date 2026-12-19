@@ -132,6 +132,34 @@ describe('equidistant nodes', () => {
     expect(nearestWarpNodes(adjacencyStart, adjacency, nodes, rest, K + 1)).toBeNull();
   });
 
+  it('grows the queue for dense grids and can restart if the browser refuses more memory', async () => {
+    const region = buildWarpRegion(new BoxGeometry(9, 4, 8, 55, 55, 55), null);
+    const grid = await buildWarpGrid(region, 6);
+    const { adjacencyStart, adjacency, rest } = region;
+    const search = () => nearestWarpNodes(adjacencyStart, adjacency, grid.nodes, rest, K + 1);
+    const result = search();
+    expect(result).not.toBeNull();
+    expect(result!.count.every((count) => count === K + 1)).toBe(true);
+    expect(result!.count.buffer.byteLength).toBeLessThanOrEqual(128 * 1024 * 1024);
+    const actual = bindRegion(region, grid, rest);
+
+    // Keep the original reservation but reject a grow from inside the module.
+    const Memory = WebAssembly.Memory;
+    const fixed = vi.spyOn(WebAssembly, 'Memory').mockImplementation(function ({ initial }) {
+      return new Memory({ initial, maximum: initial });
+    });
+    try {
+      expect(search()).toBeNull();
+      const fallback = bindRegion(region, grid, rest);
+      for (const key of ['node', 'weight', 'base', 'half'] as const)
+        expect(Buffer.from(actual[key].buffer).equals(Buffer.from(fallback[key].buffer))).toBe(
+          true,
+        );
+    } finally {
+      fixed.mockRestore();
+    }
+  });
+
   it('preserves the portable heap tie order and exact weights on a regular grid', async () => {
     const region = buildWarpRegion(new BoxGeometry(20, 20, 20, 32, 32, 32), null);
     const grid = await buildWarpGrid(region, 3);

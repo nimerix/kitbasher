@@ -71,6 +71,10 @@ after editing any of the following sources.
   It also refits indexed geometry in reverse node order. Only a complete
   refit is copied back to the original tree.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
+  The binding search puts its distance queue at the end of linear memory.
+  When full, it grows in place up to 32 MiB within the 128 MiB job limit.
+  Read the result through fresh views after growth. An unsuccessful grow
+  returns control to the portable search with the same ordering for ties.
   The local step processes two independent rotations at a time, preserving
   the original order of accumulation and each node's convergence test. It
   uses the host sine and cosine functions for larger angles. Edge weights

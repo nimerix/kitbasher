@@ -249,7 +249,7 @@ void rotate(u32 count, const u32 *free, const u32 *start, const u32 *edges, cons
 u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
             const double *lengths, u32 sources, const u32 *nodes,
             unsigned char *count, u32 *found, float *distances,
-            DistanceEntry *heap, u32 capacity) {
+            DistanceEntry *heap, u32 capacity, u32 maxPages) {
     if (sources > capacity) return 0;
     u32 size = sources;
     for (u32 i = 0; i < sources; i++) heap[i+1] = (DistanceEntry){.d = 0, .vertex = nodes[i], .node = i};
@@ -267,7 +267,17 @@ u32 nearest(u32 slots, const u32 *start, const u32 *neighbors,
         for (u32 e = start[v]; e < start[v+1]; e++) {
             const u32 u = neighbors[e];
             if (count[u] >= slots) continue;
-            if (size >= capacity) return 0;
+            if (size == capacity) {
+                // The queue is the last allocation in this private instance.
+                // Grow in place to preserve distances and equal-key order.
+                const u32 pages = __builtin_wasm_memory_size(0);
+                if (pages >= maxPages) return 0;
+                const u32 entries = 65536 / sizeof(DistanceEntry);
+                const u32 more = (capacity + entries - 1) / entries;
+                const u32 grow = more < maxPages - pages ? more : maxPages - pages;
+                if (__builtin_wasm_memory_grow(0, grow) == (u32)-1) return 0;
+                capacity += grow * entries;
+            }
             pushDistance(heap, size++, (DistanceEntry){.d = next.d + lengths[e], .vertex = u, .node = next.node});
         }
     }
