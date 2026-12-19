@@ -769,6 +769,7 @@ function HelpDialog() {
     ['Copy / Cut / Paste components', keys('copy', 'cut', 'paste')],
     ['Rename component', key('rename')],
     ['Find a component', key('search')],
+    ['Select all matches', 'Shift + Enter in Parts search'],
     ['Context menu', 'Right-click / Shift + F10'],
     ['Center orbit on selection', `${key('centerOrbit')} (keeps zoom)`],
     ['Orbit selection by default', key('orbitSelection')],

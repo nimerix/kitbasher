@@ -20,6 +20,27 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-19',
+    title: 'Select and export matching parts',
+    changes: [
+      {
+        kind: 'new',
+        text: 'Search or filter the Parts panel and choose all matches with Shift + Enter in the search field. Reveal selection brings selected rows back into view.',
+        guide: 'parts',
+      },
+      {
+        kind: 'improved',
+        text: 'Show, hide, lock or unlock several parts in one step. The inspector counts hidden and locked parts and explains when a lock prevents merging.',
+        guide: 'parts',
+      },
+      {
+        kind: 'new',
+        text: 'Review the names of included parts before downloading. During isolation, choose Isolated parts to export just the visible pieces in that set.',
+        guide: 'export',
+      },
+    ],
+  },
+  {
     date: '2026-12-18',
     title: 'Faster loading and editing',
     changes: [
