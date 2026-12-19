@@ -28,7 +28,7 @@ import {
   Spline,
 } from 'lucide-react';
 import { clipLimits } from '../core/clipping';
-import { chooseTransformTool, executeEditorCommand } from '../core/commands';
+import { chooseTransformTool, executeEditorCommand, mergeBlockedReason } from '../core/commands';
 import {
   primaryShortcutText,
   usePreferences,
@@ -103,7 +103,7 @@ function OperationTools() {
     s.tool === 'align' && s.operation.mode === 'surface' ? 'paint' : s.tool,
   );
   const canCut = useEditor((s) => !!cutSource(s));
-  const canMerge = useEditor((s) => s.selected.length >= 2);
+  const mergeBlocked = useEditor(mergeBlockedReason);
   const measureKey = useShortcut('measure');
   const [more, setMore] = useState(false);
   const container = useRef<HTMLDivElement>(null);
@@ -133,7 +133,9 @@ function OperationTools() {
         title={
           id === 'cutModel' && !canCut
             ? 'Cut model · Select one visible, unlocked part and finish pending edits'
-            : withShortcut(hint, shortcut)
+            : id === 'merge' && mergeBlocked
+              ? mergeBlocked
+              : withShortcut(hint, shortcut)
         }
         onPointerEnter={id === 'refine' ? queuePreparation : undefined}
         onPointerLeave={id === 'refine' ? cancelPreparation : undefined}
@@ -141,12 +143,11 @@ function OperationTools() {
         onBlur={id === 'refine' ? cancelPreparation : undefined}
         aria-label={id === 'cutModel' ? 'Cut model' : undefined}
         aria-pressed={id === 'merge' || id === 'cutModel' ? undefined : active === id}
-        disabled={id === 'cutModel' ? !canCut : id === 'merge' && !canMerge}
+        disabled={id === 'cutModel' ? !canCut : id === 'merge' && !!mergeBlocked}
         onClick={() => {
           if (more) close();
           const editor = useEditor.getState();
-          if (id === 'cutModel') executeEditorCommand('cutModel');
-          else if (id === 'merge') editor.setModal('merge');
+          if (id === 'cutModel' || id === 'merge') executeEditorCommand(id);
           else if (id === 'paint') {
             editor.setTool('align');
             editor.setOperation({ mode: 'surface' });

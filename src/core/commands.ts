@@ -22,7 +22,7 @@ import {
   transformSelection,
   warpMovesFromPatches,
 } from './transform-selection';
-import type { SurfacePoint } from './types';
+import type { Part, SurfacePoint } from './types';
 
 function waitForReleasedSculpt(run: () => Promise<void>) {
   let resolveSave!: () => void;
@@ -139,12 +139,33 @@ export interface CommandContext {
   point?: SurfacePoint;
 }
 
+/** A mixed selection can be changed in either direction in a single edit. */
+export function selectionCounts(parts: Part[]) {
+  let hidden = 0,
+    locked = 0;
+  for (const part of parts) {
+    if (!part.visible) hidden++;
+    if (part.locked) locked++;
+  }
+  return { hidden, locked, visible: parts.length - hidden, unlocked: parts.length - locked };
+}
+
+export function mergeBlockedReason(state: EditorState) {
+  if (state.busy) return 'Wait for the current operation to finish.';
+  if (state.selected.length < 2) return 'Select at least two parts to merge.';
+  const ids = partIds(state.selected);
+  return state.scene.parts.some((part) => part.locked && ids.has(part.id))
+    ? 'Unlock the selected parts before merging.'
+    : null;
+}
+
 export function editorCommands(context: CommandContext = {}) {
   const state = useEditor.getState();
   const ids = partIds(state.selected);
   const selected = state.scene.parts.filter((part) => ids.has(part.id));
   const hasSelection = selected.length > 0;
-  const editable = selected.some((part) => !part.locked);
+  const counts = selectionCounts(selected);
+  const editable = counts.unlocked > 0;
   const idle = !state.busy;
   const canIsolate = !!nextIsolation(state.scene.parts, state.selected, state.isolated);
   const command = (label: string, run: () => void, enabled = true, key?: KeyActionId) => ({
@@ -237,12 +258,7 @@ export function editorCommands(context: CommandContext = {}) {
       idle && editable,
       'transform',
     ),
-    focus: command(
-      'Frame selection',
-      () => state.focus(),
-      selected.some((part) => part.visible),
-      'focus',
-    ),
+    focus: command('Frame selection', () => state.focus(), counts.visible > 0, 'focus'),
     frameAll: command(
       'Frame all parts',
       () => state.focus(undefined, true),
@@ -252,7 +268,7 @@ export function editorCommands(context: CommandContext = {}) {
     centerOrbit: command(
       'Center orbit on selection',
       state.centerOrbit,
-      selected.some((part) => part.visible),
+      counts.visible > 0,
       'centerOrbit',
     ),
     pivot: command(
@@ -279,7 +295,7 @@ export function editorCommands(context: CommandContext = {}) {
     merge: command(
       'Merge selected parts…',
       () => state.setModal('merge'),
-      idle && selected.length >= 2 && selected.every((part) => !part.locked),
+      selected.length >= 2 && !mergeBlockedReason(state),
     ),
     inspect: command(
       'Inspect selected interfaces',
@@ -288,12 +304,17 @@ export function editorCommands(context: CommandContext = {}) {
           explode: 0,
           inspection: { ...state.view.inspection, enabled: true, scope: 'selected' },
         }),
-      selected.filter((part) => part.visible).length >= 2,
+      counts.visible >= 2,
+    ),
+    show: command(
+      'Show selected',
+      () => updateSelected({ visible: true }),
+      idle && counts.hidden > 0,
     ),
     hide: command(
       'Hide selected',
       () => updateSelected({ visible: false }),
-      idle && selected.some((part) => part.visible),
+      idle && counts.visible > 0,
     ),
     hideOthers: command(
       'Hide others',
@@ -329,7 +350,7 @@ export function editorCommands(context: CommandContext = {}) {
     unlock: command(
       'Unlock selected',
       () => updateSelected({ locked: false }),
-      idle && selected.some((part) => part.locked),
+      idle && counts.locked > 0,
     ),
     new: command('New assembly…', () => state.setModal('new'), idle, 'new'),
     open: command('Open scene…', () => context.openScene?.(), idle && !!context.openScene, 'open'),

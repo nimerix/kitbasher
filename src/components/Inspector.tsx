@@ -8,7 +8,10 @@ import { SculptControls } from './SculptControls';
 import { WarpControls } from './WarpControls';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Box,
+  Boxes,
+  Eye,
+  EyeOff,
+  GitMerge,
   Check,
   CheckCheck,
   Copy,
@@ -20,14 +23,13 @@ import {
   MousePointer2,
   Pencil,
   ScanLine,
-  Settings2,
   SlidersHorizontal,
   Trash2,
   UnlockKeyhole,
   X,
 } from 'lucide-react';
 import { Euler, Quaternion, Vector3 } from 'three';
-import { executeEditorCommand } from '../core/commands';
+import { executeEditorCommand, mergeBlockedReason, selectionCounts } from '../core/commands';
 import { snapHoldsPosition, useEditor } from '../core/store';
 import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
@@ -1019,53 +1021,7 @@ export function Inspector({ onClose }: { onClose: () => void }) {
         ) : tool === 'align' || tool === 'joint' ? (
           <AssemblyInspector />
         ) : selected.length > 1 ? (
-          <>
-            <div className="multi-selection">
-              <div className="selected-part-icon">
-                <Box size={28} />
-              </div>
-              <h2>{selected.length} parts selected</h2>
-              <p>Transform them together, align them, or merge them into one mesh.</p>
-            </div>
-            <Section title="Transform">
-              <TransformAdjustments />
-            </Section>
-            <div className="multi-selection-actions">
-              <button
-                className="button primary full-width"
-                onClick={() => useEditor.getState().setModal('merge')}
-              >
-                <BoxesIcon />
-                Merge selected
-              </button>
-              <button
-                className="button secondary full-width"
-                onClick={() => useEditor.getState().setTool('align')}
-              >
-                <ScanLine size={14} />
-                Align parts
-              </button>
-              <button
-                className="button secondary full-width"
-                onClick={() => useEditor.getState().duplicateSelected()}
-              >
-                <Copy size={14} />
-                Duplicate parts
-              </button>
-              <button
-                className="button secondary full-width"
-                onClick={() => useEditor.getState().deleteSelected()}
-              >
-                <Trash2 size={14} />
-                Delete unlocked parts
-              </button>
-            </div>
-            <div className="multi-selection-appearance">
-              <Section title="Appearance">
-                <EditorColor parts={parts.filter((p) => partIds(selected).has(p.id))} />
-              </Section>
-            </div>
-          </>
+          <MultiSelection parts={parts.filter((p) => partIds(selected).has(p.id))} />
         ) : part ? (
           <>
             <PartProperties part={part} />
@@ -1102,6 +1058,88 @@ export function Inspector({ onClose }: { onClose: () => void }) {
   );
 }
 
-function BoxesIcon() {
-  return <Settings2 size={14} />;
+const batchActions = [
+  ['show', 'Show', Eye, 'hidden'],
+  ['hide', 'Hide', EyeOff, 'visible'],
+  ['lock', 'Lock', LockKeyhole, 'unlocked'],
+  ['unlock', 'Unlock', UnlockKeyhole, 'locked'],
+] as const;
+
+function MultiSelection({ parts }: { parts: Part[] }) {
+  const busy = useEditor((s) => !!s.busy);
+  const mergeBlocked = useEditor(mergeBlockedReason);
+  const counts = selectionCounts(parts);
+  return (
+    <>
+      <div className="selected-part-heading multi-selection">
+        <div className="selected-part-icon">
+          <Boxes size={24} />
+        </div>
+        <div>
+          <h2>{parts.length} parts selected</h2>
+          <p role="status">
+            {counts.hidden} hidden · {counts.locked} locked
+          </p>
+        </div>
+      </div>
+      <div className="batch-actions" role="group" aria-label="Selected parts">
+        {batchActions.map(([id, label, Icon, affected]) => (
+          <button
+            key={id}
+            className="button secondary"
+            aria-label={`${label} selected`}
+            disabled={busy || !counts[affected]}
+            onClick={() => executeEditorCommand(id)}
+          >
+            <Icon size={14} />
+            {label}
+          </button>
+        ))}
+      </div>
+      <Section title="Transform">
+        <TransformAdjustments />
+      </Section>
+      <div className="multi-selection-actions">
+        <button
+          className="button primary full-width"
+          disabled={!!mergeBlocked}
+          aria-describedby={mergeBlocked ? 'merge-blocked' : undefined}
+          onClick={() => executeEditorCommand('merge')}
+        >
+          <GitMerge size={14} />
+          Merge selected
+        </button>
+        {mergeBlocked ? <p id="merge-blocked">{mergeBlocked}</p> : null}
+        <button
+          className="button secondary full-width"
+          disabled={busy || !counts.unlocked}
+          onClick={() => executeEditorCommand('align')}
+        >
+          <ScanLine size={14} />
+          Align parts
+        </button>
+        <button
+          className="button secondary full-width"
+          disabled={busy}
+          onClick={() => executeEditorCommand('duplicate')}
+        >
+          <Copy size={14} />
+          Duplicate parts
+        </button>
+        <button
+          className="button secondary full-width"
+          disabled={busy || !counts.unlocked}
+          onClick={() => executeEditorCommand('delete')}
+        >
+          <Trash2 size={14} />
+          Delete unlocked parts
+        </button>
+      </div>
+      <div className="multi-selection-appearance">
+        <Section title="Appearance">
+          <EditorColor parts={parts} />
+        </Section>
+      </div>
+    </>
+  );
 }

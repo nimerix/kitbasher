@@ -1329,19 +1329,22 @@ optgroup {
 .inspector-empty kbd {
   font-size: 10px;
 }
-.multi-selection {
-  padding: 28px 17px 22px;
-}
 .multi-selection h2 {
-  font-size: 15px;
-  font-weight: 500;
-  color: #c6ced7;
-  margin: 17px 0 8px;
+  font-size: 14px;
+  font-weight: 550;
+  margin-bottom: 5px;
 }
-.multi-selection p {
-  font-size: 10px;
-  line-height: 1.9;
-  color: #8698ab;
+.multi-selection p,
+.multi-selection-actions p {
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.batch-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin: 0 16px 15px;
 }
 .multi-selection-actions {
   display: flex;

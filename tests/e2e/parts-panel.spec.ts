@@ -144,6 +144,45 @@ test('keeps the result controls reachable on a phone with a status filter and no
   expect(await selectedNames(page)).toEqual(['Left arm', 'Right arm']);
 });
 
+test('batch actions respect a mixed selection in the inspector, toolbar and context menu', async ({
+  page,
+}) => {
+  const inspector = page.getByRole('complementary', { name: 'Properties inspector' });
+  const action = (name: string) => inspector.getByRole('button', { name, exact: true });
+  const menu = page.getByRole('menu', { name: 'Component actions' });
+  const item = (name: string) => menu.getByRole('menuitem', { name, exact: true });
+  const merge = page.getByRole('toolbar').getByRole('button', { name: 'Merge', exact: true });
+  await page.getByRole('button', { name: 'Hide Left arm', exact: true }).click();
+  await page.getByRole('button', { name: 'Hide Torso shell', exact: true }).click();
+  await row(page, 'Left arm').click();
+  await row(page, 'Display base').click({ modifiers: ['ControlOrMeta'] });
+  await expect(inspector).toContainText('1 hidden · 1 locked');
+  await expect(action('Merge selected')).toBeDisabled();
+  await expect(merge).toBeDisabled();
+  await expect(inspector).toContainText('Unlock the selected parts before merging.');
+  await row(page, 'Left arm').click({ button: 'right' });
+  for (const label of ['Show selected', 'Hide selected', 'Lock selected', 'Unlock selected']) {
+    await expect(item(label)).toBeEnabled();
+  }
+  await item('Show selected').click();
+  await expect(page.locator('.part-row.muted .part-select')).toHaveText('Torso shell');
+  await expect(action('Show selected')).toBeDisabled();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(inspector).toContainText('1 hidden · 1 locked');
+  await action('Unlock selected').click();
+  await expect(merge).toBeEnabled();
+  await expect(action('Merge selected')).toBeEnabled();
+  await action('Lock selected').click();
+  await expect(action('Delete unlocked parts')).toBeDisabled();
+  await expect(inspector).toContainText('1 hidden · 2 locked');
+  await action('Hide selected').click();
+  await expect(inspector).toContainText('2 hidden · 2 locked');
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(inspector).toContainText('1 hidden · 2 locked');
+  await action('Show selected').click();
+  await expect(page.locator('.part-row.muted .part-select')).toHaveText('Torso shell');
+});
+
 async function screenPoint(page: Page, id: string) {
   const canvas = (await page.locator('canvas').boundingBox())!;
   const ndc = await page.evaluate(async (id) => {

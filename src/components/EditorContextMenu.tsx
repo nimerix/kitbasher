@@ -67,6 +67,7 @@ const icons = {
   cutModel: ScissorsLineDashed,
   merge: GitMerge,
   inspect: Layers2,
+  show: Eye,
   hide: EyeOff,
   hideOthers: EyeClosed,
   isolate: ScanEye,
@@ -104,7 +105,6 @@ function OpenContextMenu({
   const commands = editorCommands(context);
   const selected = state.scene.parts.filter((part) => partIds(state.selected).has(part.id));
   const hasSelection = selected.length > 0;
-  const unlocked = selected.some((part) => !part.locked);
   const close = useCallback((restore = false) => {
     if (menu.current?.contains(document.activeElement))
       (document.activeElement as HTMLElement).blur();
@@ -188,7 +188,12 @@ function OpenContextMenu({
         ['group', 'ungroup'],
         ['focus', 'pivot', 'align', 'paint', 'joint', 'cutModel', 'merge', 'inspect'],
         ['isolate', 'isolateNearby'],
-        ['hide', 'hideOthers', unlocked ? 'lock' : 'unlock', 'showAll'],
+        [
+          ...(['show', 'hide'] as const).filter((id) => commands[id].enabled),
+          'hideOthers',
+          ...(['lock', 'unlock'] as const).filter((id) => commands[id].enabled),
+          'showAll',
+        ],
         ['selectAll', 'deselect'],
       ]
     : [
