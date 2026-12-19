@@ -131,13 +131,28 @@ export type PartTreeEntry =
   /** `parts` is the whole group; `shown` is the part of it a search leaves listed. */
   | { kind: 'group'; group: PartGroup; parts: Part[]; shown: Part[] };
 
+const partFilters = {
+  all: () => true,
+  visible: (part: Part) => part.visible,
+  hidden: (part: Part) => !part.visible,
+  locked: (part: Part) => part.locked,
+  unlocked: (part: Part) => !part.locked,
+};
+export type PartFilter = keyof typeof partFilters;
+
 /**
  * What the Parts list shows, in scene order. A group sits where its first part is, with its parts
  * under it. A search lists the parts whose names match, and every part of a group whose name does.
+ * The status filter still applies to individual members when the group name matches.
  */
-export function partTree(scene: GroupedScene, query = ''): PartTreeEntry[] {
+export function partTree(
+  scene: GroupedScene,
+  query = '',
+  filter: PartFilter = 'all',
+): PartTreeEntry[] {
   const search = query.toLowerCase();
   const matches = (name: string) => name.toLowerCase().includes(search);
+  const passes = partFilters[filter];
   const groups = new Map(liveGroups(scene).map((group) => [group.id, group]));
   const members = new Map<string, Part[]>();
   for (const part of scene.parts)
@@ -151,13 +166,17 @@ export function partTree(scene: GroupedScene, query = ''): PartTreeEntry[] {
   for (const part of scene.parts) {
     const group = part.groupId ? groups.get(part.groupId) : undefined;
     if (!group) {
-      if (matches(part.name)) entries.push({ kind: 'part', part });
+      if (passes(part) && matches(part.name)) entries.push({ kind: 'part', part });
       continue;
     }
     if (placed.has(group.id)) continue;
     placed.add(group.id);
     const parts = members.get(group.id)!;
-    const shown = matches(group.name) ? parts : parts.filter((member) => matches(member.name));
+    const allNames = matches(group.name);
+    const shown =
+      allNames && filter === 'all'
+        ? parts
+        : parts.filter((member) => passes(member) && (allNames || matches(member.name)));
     if (shown.length) entries.push({ kind: 'group', group, parts, shown });
   }
   return entries;

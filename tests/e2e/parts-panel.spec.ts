@@ -1,9 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readSavedScene } from './saved-scene';
 
 const row = (page: Page, name: string) => page.locator('.part-select', { hasText: name }).first();
 const selectedNames = (page: Page) =>
   page
-    .locator('.part-row.selected .part-select')
+    .locator('.part-row.selected:not(.group-row) .part-select')
     .evaluateAll((rows) => rows.map((row) => row.getAttribute('title')));
 
 test.beforeEach(async ({ page }) => {
@@ -45,6 +46,102 @@ test('the eye on a selected row shows or hides every selected part', async ({ pa
   expect(await muted()).toEqual(['Right arm']);
   await page.keyboard.press('ControlOrMeta+z');
   expect(await muted()).toEqual(['Torso shell', 'Power pack', 'Optics & head', 'Right arm']);
+});
+
+test('selects just the matches, reveals them after hiding, and exports those parts', async ({
+  page,
+}) => {
+  const search = page.getByRole('textbox', { name: 'Search parts' });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await row(page, 'Left shoulder').click();
+  await row(page, 'Right arm').click({ modifiers: ['Shift'] });
+  await page.keyboard.press('ControlOrMeta+g');
+  await row(page, 'Torso shell').click();
+  await search.fill('arm');
+  await page.getByLabel('Filter parts').selectOption('visible');
+  await expect(page.locator('.tree-count')).toHaveText('2 of 4');
+  await expect(button('Select all 4 parts in Group 1')).toBeVisible();
+  await expect(button('Hide all 4 parts in Group 1')).toBeVisible();
+  await expect(page.getByText('1 selected outside results')).toBeVisible();
+  await button('Collapse Group 1').click();
+  await button('Select 2 matches').click();
+  await expect(page.getByRole('heading', { name: '2 parts selected' })).toBeVisible();
+  await button('Expand Group 1').click();
+  expect(await selectedNames(page)).toEqual(['Left arm', 'Right arm']);
+  await button('Hide Left arm and 1 more selected').click();
+  await expect(page.getByText('No matching parts')).toBeVisible();
+  await expect(button('Select 0 matches')).toBeDisabled();
+  await expect(page.getByText('2 selected outside results')).toBeVisible();
+  await page.locator('.tree-folder').click();
+  await button('Reveal selection').click();
+  await expect(search).toHaveValue('');
+  await expect(page.getByLabel('Filter parts')).toHaveValue('all');
+  await expect(row(page, 'Left arm')).toBeFocused();
+  await expect(page.locator('.part-row.selected.muted')).toHaveCount(2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('.part-row.muted')).toHaveCount(0);
+  await button('Export').click();
+  await page.getByLabel('Export scope').selectOption('selected');
+  await page.getByRole('button', { name: /^Kitbasher scene/ }).click();
+  const download = page.waitForEvent('download');
+  await button('Export assembly').click();
+  const { scene } = await readSavedScene(await (await download).path());
+  expect(scene.parts.map((part) => part.id)).toEqual(['arm-L', 'arm-R']);
+  expect(await selectedNames(page)).toEqual(['Left arm', 'Right arm']);
+  // Neither selecting, revealing nor exporting should consume a history step.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('.group-row')).toHaveCount(0);
+});
+
+test('search keeps Enter, supports Shift+Enter and starts a fresh range at the first match', async ({
+  page,
+}) => {
+  const search = page.getByRole('textbox', { name: 'Search parts' });
+  await row(page, 'Right arm').click();
+  await search.fill('arm');
+  await search.press('Enter');
+  expect(await selectedNames(page)).toEqual(['Left arm']);
+  await search.press('Shift+Enter');
+  expect(await selectedNames(page)).toEqual(['Left arm', 'Right arm']);
+  await search.press('Escape');
+  await row(page, 'Right shoulder').click({ modifiers: ['Shift'] });
+  expect(await selectedNames(page)).toEqual(['Left arm', 'Right shoulder']);
+  await expect(page.getByRole('button', { name: /^Undo \(/ })).toBeDisabled();
+});
+
+test('reveals the primary part inside a folded group without changing selection or isolation', async ({
+  page,
+}) => {
+  await row(page, 'Right arm').click();
+  await row(page, 'Left arm').click({ modifiers: ['ControlOrMeta'] });
+  await page.keyboard.press('ControlOrMeta+g');
+  await page.keyboard.press('i');
+  await page.getByRole('button', { name: 'Collapse Group 1' }).click();
+  await page.getByRole('button', { name: 'Reveal selection' }).click();
+  await expect(row(page, 'Right arm')).toBeFocused();
+  await expect(page.locator('.part-isolated-icon')).toHaveCount(2);
+  expect(await selectedNames(page)).toEqual(['Left arm', 'Right arm']);
+});
+
+test('keeps the result controls reachable on a phone with a status filter and no matches', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByRole('button', { name: 'Show parts panel' }).click();
+  const search = page.getByRole('textbox', { name: 'Search parts' });
+  await page.getByLabel('Filter parts').selectOption('unlocked');
+  await search.fill('arm');
+  const select = page.getByRole('button', { name: 'Select 2 matches' });
+  await expect(select).toBeInViewport({ ratio: 1 });
+  await select.click();
+  await search.fill('missing');
+  await search.press('Shift+Enter');
+  await expect(page.getByText('2 selected outside results')).toBeVisible();
+  const reveal = page.getByRole('button', { name: 'Reveal selection' });
+  await expect(reveal).toBeInViewport({ ratio: 1 });
+  await reveal.click();
+  await expect(row(page, 'Left arm')).toBeInViewport();
+  expect(await selectedNames(page)).toEqual(['Left arm', 'Right arm']);
 });
 
 async function screenPoint(page: Page, id: string) {
@@ -167,4 +264,12 @@ test('a long list scrolls to a distant selection and keeps ranges and keyboard f
   await expect(action.locator('svg')).toBeVisible();
   await action.press('Enter');
   await expect(page.getByRole('button', { name: 'Unlock Copy 76', exact: true })).toBeFocused();
+  const search = page.getByRole('textbox', { name: 'Search parts' });
+  await search.fill('copy');
+  await page.getByRole('button', { name: 'Select 150 matches' }).click();
+  await expect(page.locator('.part-row.selected')).toHaveCount(150);
+  await page.getByLabel('Filter parts').selectOption('locked');
+  await expect(page.getByText('149 selected outside results')).toBeVisible();
+  await page.getByRole('button', { name: 'Select 1 match', exact: true }).click();
+  expect(await selectedNames(page)).toEqual(['Copy 76']);
 });

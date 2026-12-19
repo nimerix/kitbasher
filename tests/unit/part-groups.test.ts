@@ -80,6 +80,19 @@ describe('groups', () => {
     const [entry] = partTree(scene, 'b');
     expect(entry.kind === 'group' && entry.parts.map((p) => p.id)).toEqual(['b', 'd']);
   });
+  it('filters matching group members by status while retaining the whole group for its controls', () => {
+    const scene = grouped();
+    scene.parts[1].locked = true;
+    scene.parts[3].visible = false;
+    const hidden = partTree(scene, 'arms', 'hidden');
+    expect(treeOrder(hidden)).toEqual(['d']);
+    expect(hidden[0].kind === 'group' && hidden[0].parts.map((p) => p.id)).toEqual(['b', 'd']);
+    expect(treeOrder(partTree(scene, 'arms', 'visible'))).toEqual(['b']);
+    expect(treeOrder(partTree(scene, 'arms', 'locked'))).toEqual(['b']);
+    expect(treeOrder(partTree(scene, 'arms', 'unlocked'))).toEqual(['d']);
+    expect(treeOrder(partTree(scene, 'b', 'hidden'))).toEqual([]);
+    expect(treeOrder(partTree(scene, '', 'unlocked'))).toEqual(['a', 'd', 'c', 'e']);
+  });
   it('treats a part whose group is missing as ungrouped', () => {
     const scene = { ...grouped(), groups: [{ id: 'g2', name: 'Head' }] };
     expect(treeOrder(partTree(scene))).toEqual(['a', 'b', 'c', 'd', 'e']);
