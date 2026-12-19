@@ -222,6 +222,7 @@ export class LiveView {
   private unsubscribe: (() => void) | null = null;
   private pending: NodeJS.Timeout | null = null;
   private keepAlive: NodeJS.Timeout | null = null;
+  private nextBroadcast = 0;
 
   constructor(
     private readonly appDirectory = defaultAppDirectory(),
@@ -305,6 +306,8 @@ export class LiveView {
     for (const controller of this.computing) controller.abort();
     this.unsubscribe?.();
     if (this.pending) clearTimeout(this.pending);
+    this.pending = null;
+    this.nextBroadcast = 0;
     if (this.keepAlive) clearInterval(this.keepAlive);
     for (const client of this.clients) client.end();
     this.clients.clear();
@@ -345,10 +348,15 @@ export class LiveView {
   }
 
   private schedule() {
-    this.pending ??= setTimeout(() => {
+    if (!this.clients.size || this.pending) return;
+    // Let the edit acknowledgement go out first. After an idle period send
+    // the newest scene on the next turn. During a drag, group updates that
+    // arrive within 30 ms of the previous broadcast.
+    const wait = Math.max(1, Math.ceil(this.nextBroadcast - performance.now()));
+    this.pending = setTimeout(() => {
       this.pending = null;
       this.broadcast();
-    }, 30);
+    }, wait);
   }
 
   private message() {
@@ -378,6 +386,7 @@ export class LiveView {
 
   private broadcast() {
     if (!this.clients.size) return;
+    this.nextBroadcast = performance.now() + 30;
     const message = this.message();
     for (const client of this.clients) client.write(message);
   }

@@ -6,7 +6,7 @@ import { gzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BoxGeometry } from 'three';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedDocument } from '../../../mcp/document';
 import { LiveView } from '../../../mcp/live';
 import { Session } from '../../../mcp/session';
@@ -67,6 +67,51 @@ afterEach(async () => {
   stream.close();
   live.stop();
   await client.close();
+});
+
+it('sends isolated edits on the next turn and combines a burst into the newest scene', async () => {
+  const initial = await stream.current();
+  const publish = (name: string) => sharedDocument.replace({ ...sharedDocument.scene, name });
+  const snapshots = vi.spyOn(sharedDocument, 'historyCounts');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    publish('One');
+    publish('Two');
+    expect(snapshots).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(snapshots).toHaveBeenCalledTimes(1);
+    publish('Three');
+    vi.advanceTimersByTime(10);
+    publish('Four');
+    vi.advanceTimersByTime(19);
+    expect(snapshots).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(snapshots).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(100);
+    publish('Five');
+    vi.advanceTimersByTime(1);
+    expect(snapshots).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(90);
+    expect(snapshots).toHaveBeenCalledTimes(3);
+  } finally {
+    snapshots.mockRestore();
+    vi.useRealTimers();
+  }
+  const newest = await stream.current();
+  expect(newest.version).toBe(initial.version + 5);
+  expect(stream.names()).toEqual([initial.scene.name, 'Two', 'Four', 'Five']);
+});
+
+it('drops a queued update when the host stops and can broadcast after a restart', async () => {
+  await stream.current();
+  sharedDocument.replace({ ...sharedDocument.scene, name: 'On hold' });
+  stream.close();
+  live.stop();
+  const restarted = new URL(await live.start());
+  stream = listen(`${restarted.origin}${restarted.pathname}live/events`);
+  expect((await stream.current()).scene.name).toBe('On hold');
+  sharedDocument.replace({ ...sharedDocument.scene, name: 'Resumed' });
+  expect((await stream.current()).scene.name).toBe('Resumed');
 });
 
 it('processes a local mesh preview without changing the shared scene', async () => {
@@ -145,6 +190,7 @@ function listen(url: string) {
       if (newest && test(newest)) return Promise.resolve(newest);
       return new Promise<Message>((resolve) => waiting.push({ test, resolve }));
     },
+    names: () => messages.map((message) => message.scene.name),
     current: () => stream.until((m) => m.version === sharedDocument.version),
     close: () => request.destroy(),
   };
