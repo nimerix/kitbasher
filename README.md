@@ -701,8 +701,13 @@ Painted plane constraints are retained as metadata in GLB and the Blender packag
 their current solved placement is exported, while live plane solving remains in
 Kitbasher. Older scenes without plane constraints open normally.
 
-Export all, visible, or selected parts. Formats that carry color use each part's material
-tint; editor colors and lighting are never exported. Joints and plane constraints are kept only
+Export defaults to **All parts**. Expand **Review** to see the part names and any
+hidden parts. **Selected parts** includes hidden selections. **Visible parts** follows
+the eye controls across the assembly. During isolation, choose **Isolated parts** for
+just the visible isolated pieces, excluding nearby surfaces.
+
+Formats that carry color use each part's material tint. Editor colors and lighting
+are never exported. Joints and plane constraints are kept only
 when both of their parts are included. GLB uses meters as required by glTF. 3MF
 retains separate objects but does not store colors or joints in this exporter. 3MF
 is XML text, so very dense assemblies report an error (one of 5 million triangles did
@@ -785,9 +790,18 @@ During contact painting, undo removes the last brush stroke before scene changes
 | Open scene                     | `Ctrl/⌘ + O`                                    |
 | Export assembly                | `Ctrl/⌘ + Shift + E`                            |
 | Find a component               | `Ctrl/⌘ + F`                                    |
+| Select all matches             | `Shift + Enter` in Parts search                 |
 
-Select All includes hidden and locked components. Moving, cutting, and deleting
-still respect part locks. Component copy/cut/paste uses a clipboard within the
+Search by part or group name and filter by visibility or lock state. Press **Enter**
+in search for the first match or **Shift + Enter** for all matches. **Reveal selection**
+clears filters and opens folders containing selected parts. **Select all** includes
+every part, even those outside the results.
+
+The inspector shows how many selected parts are hidden or locked. Show, hide,
+lock, or unlock the selection in one undoable step. Moving, cutting, and deleting
+respect locks. Unlock all selected parts before merging.
+
+Component copy/cut/paste uses a clipboard within the
 open editor, which survives opening another scene and clears on page reload.
 It retains geometry, colors, transforms, pivots, joints, and plane constraints
 between copied parts. Relationships to parts outside the selection are omitted. Copies paste with a

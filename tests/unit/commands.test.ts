@@ -55,6 +55,33 @@ describe('component clipboard and selection', () => {
     executeEditorCommand('deselect');
     expect(useEditor.getState().selected).toEqual([]);
   });
+  it('changes only selected visibility or locks and restores mixed states in one step', () => {
+    const state = useEditor.getState;
+    state().patchParts(['a', 'b'], { visible: false });
+    state().selectParts(['a', 'fixed']);
+    const before = state();
+    expect(editorCommands().merge.enabled).toBe(false);
+    for (const id of ['show', 'hide', 'lock', 'unlock'] as const) {
+      expect(editorCommands()[id].enabled).toBe(true);
+      executeEditorCommand(id);
+      const [a, b, fixed] = state().scene.parts;
+      expect(b).toBe(before.scene.parts[1]);
+      if (id === 'show' || id === 'hide') {
+        expect([a.visible, fixed.visible]).toEqual([id === 'show', id === 'show']);
+        expect([a.locked, fixed.locked]).toEqual([false, true]);
+      } else {
+        expect([a.locked, fixed.locked]).toEqual([id === 'lock', id === 'lock']);
+        expect([a.visible, fixed.visible]).toEqual([false, true]);
+        expect(editorCommands().merge.enabled).toBe(id === 'unlock');
+      }
+      expect(editorCommands()[id].enabled).toBe(false);
+      executeEditorCommand(id);
+      expect(state().past.length).toBe(before.past.length + 1);
+      executeEditorCommand('undo');
+      expect(state().scene).toBe(before.scene);
+      expect(state().selected).toEqual(['a', 'fixed']);
+    }
+  });
   it('preserves internal joint constraints and part pivots with fresh ids on repeated pastes', () => {
     const scene = useEditor.getState().scene;
     executeEditorCommand('copy');

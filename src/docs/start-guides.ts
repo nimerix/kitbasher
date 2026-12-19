@@ -225,7 +225,7 @@ export const startGuides: DocArticle[] = [
         title: 'Parts, Joints, and Constraints',
         image: referenceImages.partsControls,
         paragraphs: [
-          'The left panel’s Parts tab lists individual mesh objects under the assembly name, with grouped parts in a folder for their group. Filter the list to visible, hidden, or locked parts. Search by name and press Enter to select the first match. Use the eye and lock controls to manage each part. Large meshes use color swatches in place of previews.',
+          'The Parts tab lists meshes under the assembly name, with a folder for each group. Filter by Visible, Hidden, Locked, or Unlocked. Search by name and press Enter for the first match or Shift + Enter for all matches. Use the eye and lock controls to manage each part. Large meshes use color swatches in place of previews.',
           'Joints lists parent-to-child connections and lets you select their child or remove the relationship. Constraints lists saved plane relationships with their editing and suppression controls. The search field follows the active tab.',
         ],
       },
@@ -395,7 +395,7 @@ export const startGuides: DocArticle[] = [
           'Press I again without a new selection to return to the full view.',
         ],
         paragraphs: [
-          'Isolation is temporary view state: it does not change saved visibility, undo history, or exported visibility. The other parts remain in the assembly and still participate in joints, retained constraints, and No clip.',
+          'Isolation leaves saved visibility and undo history unchanged. Other parts still participate in joints, retained constraints, and No clip. To export only the visible isolated parts, choose Isolated parts under Include in the export dialog.',
           'Hide others in the context menu is different: it changes part visibility in the scene, is undoable, and affects exports scoped to visible parts.',
         ],
       },
@@ -423,17 +423,19 @@ export const startGuides: DocArticle[] = [
     intro:
       'A Kitbasher scene contains individual mesh parts and the relationships between them. Keep those parts organized and editable while exploring poses and alternative builds.',
     image: {
-      src: './images/joints.webp',
-      alt: 'Kitbasher parts and joint controls for an editable multipart Scout assembly.',
-      caption: 'Parts remain individually selectable even when joints connect their movement.',
+      src: './images/parts.webp',
+      alt: 'Scout with both arm rows selected in a group of four and the inspector showing visibility and lock controls.',
+      caption:
+        'Search for arm and choose Select 2 matches to select both arms and leave the shoulders alone.',
     },
     sections: [
       {
         id: 'selection',
         title: 'Select exactly what you need',
         paragraphs: [
-          'Click a visible component in the viewport or its row in the Parts panel. Hold Ctrl or ⌘ while clicking to add or remove parts from a selection; in the viewport, Shift does the same. In the Parts panel, Shift + click selects every part listed between the part you clicked last and this one. Search parts by name to reach an internal or obscured component without picking through other surfaces.',
-          'Select All includes hidden and locked components. Check the resulting selection before an operation; move, cut, and delete still respect locks. A multiple selection acts together for supported transforms, but it does not create a new mesh object. To keep parts together, group them.',
+          'Click a component in the viewport or its row in the Parts panel. Hold Ctrl or ⌘ while clicking to add or remove parts. In the viewport, Shift does the same. In the Parts panel, Shift + click selects a range from the last part you clicked.',
+          'Search for a part or group name and optionally filter by visibility or lock state. Press Enter in search for the first result. Choose Select matches or press Shift + Enter to replace the selection with every match, including those in folded groups. Select all still includes the entire assembly, even hidden and locked parts.',
+          'Filtering leaves the selection intact. If selected parts fall outside the results, the panel tells you how many. Reveal selection clears the search and filter, opens the relevant folders, and focuses the first selected row. Visibility and isolation stay as they were.',
         ],
         table: {
           headers: ['Action', 'Default shortcut'],
@@ -441,6 +443,7 @@ export const startGuides: DocArticle[] = [
             ['Select all', 'Ctrl/⌘ + A'],
             ['Deselect all', 'Ctrl/⌘ + Shift + A; Esc in Select mode'],
             ['Find a part', 'Ctrl/⌘ + F'],
+            ['Select all matches', 'Shift + Enter in Parts search'],
             ['Rename one component', 'F2'],
             ['Duplicate selected', 'Ctrl/⌘ + D'],
             ['Group selected', 'Ctrl/⌘ + G'],
@@ -455,6 +458,7 @@ export const startGuides: DocArticle[] = [
         paragraphs: [
           'Select two or more parts and choose Group selected in the context menu, or press Ctrl/⌘ + G. The Parts panel shows the group as a folder with its parts under it. A part belongs to one group at a time; grouping it again moves it to the new group.',
           'Clicking a grouped part in the viewport selects the whole group, so it moves, hides, and copies as one. Click a part’s row in the Parts panel to select only that part. Click the group’s row to select the group, use its arrow to fold it, and double-click its name to rename it.',
+          'A count of 2 of 4 means two members match the current filters. Select 2 matches picks just the results. Clicking the group name or its eye still acts on the whole group.',
           'Ungroup, or Ctrl/⌘ + Shift + G, ends the groups of the selected parts and leaves the parts where they are. Groups are saved with the scene. Copying a whole group pastes a new group; copying some of a group’s parts pastes them into the same group.',
         ],
       },
@@ -465,7 +469,8 @@ export const startGuides: DocArticle[] = [
         image: referenceImages.partsControls,
         paragraphs: [
           'Use the eye control beside a part to hide or show it. On a row that is part of a larger selection, the eye hides or shows every selected part, and a group’s eye hides or shows the whole group. Visibility belongs to the scene and matters when exporting visible parts. Use the lock control to protect a stationary reference or a component whose placement is already established.',
-          'A hidden component still exists in the scene. A locked component can still be selected for inspection and unlocking. Temporary isolation is useful when you only want a cleaner view; it leaves the saved visibility unchanged.',
+          'Select several parts to see how many are hidden or locked in the inspector. Show, Hide, Lock, and Unlock apply to the entire selection, including parts outside the search results. Undo restores the previous mix in one step.',
+          'You can still select locked parts. Move, cut, and delete respect locks. Unlock any locked parts in a selection before merging it.',
         ],
       },
       {

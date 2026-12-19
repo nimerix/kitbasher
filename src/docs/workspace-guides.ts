@@ -226,9 +226,9 @@ export const workspaceGuides: DocArticle[] = [
       'Keep a .kitbash copy before merging anything. For a miniature with two head options, hide the spare head and export Visible parts. Use 3MF for separate objects in one file. STL can send all the selected triangles together or save one file per part.',
     image: {
       src: './images/export.webp',
-      alt: 'Export dialog showing GLB, Blender with joints, 3MF, STL, and Kitbasher scene options.',
+      alt: 'Export dialog listing Torso shell and Power pack under Selected parts, with Power pack marked Hidden.',
       caption:
-        'The export summary shows the included part count and dimensions before downloading.',
+        'Expand Review to check the names and visibility of the parts you are about to download.',
     },
     sections: [
       {
@@ -271,15 +271,17 @@ export const workspaceGuides: DocArticle[] = [
         steps: [
           'Choose Export or Ctrl/⌘ + Shift + E.',
           'Select the file format and edit File name.',
-          'Set Include to All parts, Visible parts, or Selected parts.',
+          'Set Include to All parts, Visible parts, or Selected parts. During isolation, you can also choose Isolated parts.',
+          'Expand Review to check the list. Hidden parts are marked, and the dialog counts any included parts outside the isolated view.',
           'For separate STLs, choose Print-ready geometry and check One STL per part (ZIP). This option appears when you include at least two parts. Each file keeps its part’s scale and position.',
           'For multiple parts in one 3MF, use Space parts apart for printing to place each piece on the bed with at least 10 mm between pieces. The exported copies keep their orientation and scale. Leave this off to keep the assembled positions.',
-          'Review the part count and dimensions in millimeters. For a spaced 3MF, compare the layout width and depth with your printer bed.',
+          'Check the dimensions in millimeters. For a spaced 3MF, compare the layout width and depth with your printer bed.',
           'Choose Export assembly and wait for the browser download.',
           'Open the result in the receiving application and verify scale, orientation, and the intended part count.',
         ],
         paragraphs: [
-          'All parts includes hidden originals. Visible parts uses saved part visibility; temporary alignment and isolation views do not redefine the scene’s exported parts. Relationships survive a subset export only when both related parts are included.',
+          'All parts is the default. Both All parts and Selected parts can include hidden parts. Visible parts follows the eye controls across the whole assembly, even during isolation.',
+          'Isolated parts includes only visible members of the isolated set. Nearby surfaces stay out of the file, even if you select one. Formats that support relationships keep them only when both parts are included.',
         ],
       },
       {

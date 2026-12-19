@@ -12,6 +12,7 @@ import {
   Link2,
   LockKeyhole,
   ListFilter,
+  ListChecks,
   ScanEye,
   Search,
   Trash2,
@@ -23,7 +24,7 @@ import { useAssembly } from '../hooks/useAssembly';
 import { referencePlanes } from '../core/references';
 import { triangleCount } from '../core/geometry';
 import { partIds, partTree, selectionRange, treeOrder } from '../core/part-tree';
-import type { PartTreeEntry } from '../core/part-tree';
+import type { PartFilter, PartTreeEntry } from '../core/part-tree';
 import type { Part } from '../core/types';
 import { distinctColors, swatchBackground, swatchColors } from '../core/appearance';
 import { PartPreview, previewLimit } from './PartPreview';
@@ -118,21 +119,13 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
   const [tab, setTab] = useState<'parts' | 'joints' | 'constraints'>('parts'),
     [query, setQuery] = useState(''),
     [expanded, setExpanded] = useState(true);
-  const [filter, setFilter] = useState('all');
+  const [filter, setFilter] = useState<PartFilter>('all');
   const searchKey = useShortcut('search');
   const search = useRef<HTMLInputElement>(null);
-  const treeContainer = useRef<HTMLDivElement>(null);
-  const tree = useMemo(() => {
-    const entries = partTree(scene, query);
-    if (filter === 'all') return entries;
-    const matches = (part: Part) =>
-      filter === 'locked' ? part.locked : filter === 'hidden' ? !part.visible : part.visible;
-    return entries.flatMap<PartTreeEntry>((entry) => {
-      if (entry.kind === 'part') return matches(entry.part) ? [entry] : [];
-      const shown = entry.shown.filter(matches);
-      return shown.length ? [{ ...entry, shown }] : [];
-    });
-  }, [scene, query, filter]);
+  const primaryRow = useRef<HTMLButtonElement>(null);
+  const filtered = !!query || filter !== 'all';
+  const tree = useMemo(() => partTree(scene, query, filter), [scene, query, filter]);
+  const order = useMemo(() => treeOrder(tree), [tree]);
   const linked = useMemo(() => new Set(scene.joints.map((j) => j.childId)), [scene.joints]);
   const names = useMemo(
     () => (tab === 'joints' ? new Map(scene.parts.map((p) => [p.id, p.name])) : null),
@@ -146,17 +139,39 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
     search.current?.focus();
   };
   useEffect(() => {
-    if (tab === 'parts' && selected.length === 1) {
-      treeContainer.current
-        ?.querySelector('.part-row.selected:not(.group-row)')
-        ?.scrollIntoView({ block: 'nearest' });
-    }
+    if (tab === 'parts' && selected.length === 1)
+      primaryRow.current?.scrollIntoView({ block: 'nearest' });
   }, [selected, tab]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set()),
     [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
   // Where Shift+click ranges from: the last part clicked here, or else the last one selected.
   const anchor = useRef<string | null>(null);
+  const matches = filtered ? partIds(order) : null;
+  const outside = matches ? selected.filter((id) => !matches.has(id)).length : 0;
+  const folded =
+    !expanded ||
+    (collapsed.size > 0 &&
+      scene.parts.some(
+        (part) => part.groupId && collapsed.has(part.groupId) && chosen.has(part.id),
+      ));
+  const selectMatches = () => {
+    if (!order.length) return;
+    anchor.current = order[0];
+    useEditor.getState().selectParts(order);
+  };
+  const revealSelection = () => {
+    setQuery('');
+    setFilter('all');
+    setExpanded(true);
+    const remaining = new Set(collapsed);
+    for (const part of scene.parts) {
+      if (part.groupId && chosen.has(part.id)) remaining.delete(part.groupId);
+    }
+    setCollapsed(remaining);
+    // Wait for the selected row to mount. Revealing only changes the list.
+    requestAnimationFrame(() => primaryRow.current?.focus());
+  };
   /** Clicks a part, or a group with these parts. */
   const choose = (event: MouseEvent, ids: string[]) => {
     const state = useEditor.getState();
@@ -166,7 +181,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
           ? anchor.current
           : state.selected.at(-1);
       anchor.current = from ?? ids[0];
-      state.selectParts(selectionRange(treeOrder(tree), from, ids));
+      state.selectParts(selectionRange(order, from, ids));
       return;
     }
     anchor.current = ids[0];
@@ -189,6 +204,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
       >
         <button
           className="part-select"
+          ref={selected[0] === part.id ? primaryRow : undefined}
           aria-pressed={chosen.has(part.id)}
           onClick={(e) => choose(e, [part.id])}
           onDoubleClick={() => useEditor.getState().focus()}
@@ -245,8 +261,10 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
       </div>
     );
   };
-  const groupRow = ({ group, parts }: Extract<PartTreeEntry, { kind: 'group' }>) => {
+  const groupRow = ({ group, parts, shown }: Extract<PartTreeEntry, { kind: 'group' }>) => {
     const ids = parts.map((part) => part.id);
+    const partial = shown.length !== parts.length;
+    const groupLabel = partial ? `all ${parts.length} parts in ${group.name}` : group.name;
     const whole = ids.every((id) => chosen.has(id));
     const open = !collapsed.has(group.id);
     const visible = parts.some((part) => part.visible);
@@ -299,19 +317,25 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
           <button
             className="part-select"
             aria-pressed={whole}
+            aria-label={partial ? `Select ${groupLabel}` : undefined}
+            aria-description={
+              partial ? `${shown.length} of ${parts.length} parts match` : undefined
+            }
             onClick={(e) => choose(e, ids)}
             onDoubleClick={() => setRenaming(group.id)}
-            title={`${group.name} · double-click to rename`}
+            title={`${partial ? 'Select ' : ''}${groupLabel} · double-click to rename`}
           >
             <Group size={14} />
             <span>{group.name}</span>
-            <span className="tree-count">{parts.length}</span>
+            <span className="tree-count">
+              {partial ? `${shown.length} of ${parts.length}` : parts.length}
+            </span>
           </button>
         )}
         <div className="part-actions">
           <button
-            title={`${visible ? 'Hide' : 'Show'} ${others ? `${selected.length} selected parts` : 'group'}`}
-            aria-label={`${visible ? 'Hide' : 'Show'} ${group.name}${others ? ` and ${others} more selected` : ''}`}
+            title={`${visible ? 'Hide' : 'Show'} ${others ? `${selected.length} selected parts` : partial ? groupLabel : 'group'}`}
+            aria-label={`${visible ? 'Hide' : 'Show'} ${groupLabel}${others ? ` and ${others} more selected` : ''}`}
             onClick={() => patchParts(others ? selected : ids, { visible: !visible })}
           >
             {visible ? <Eye size={14} /> : <EyeOff size={14} />}
@@ -373,11 +397,13 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
             placeholder={`Search ${tab}`}
             value={query}
             onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing) return;
               if (event.key === 'Escape') clearSearch();
               if (event.key === 'Enter' && tab === 'parts') {
-                const first = treeOrder(tree)[0];
-                if (first) {
-                  select(first);
+                event.preventDefault();
+                if (order.length) {
+                  if (event.shiftKey && filtered) selectMatches();
+                  else select(order[0]);
                   search.current?.select();
                 }
               }
@@ -403,7 +429,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
               aria-label="Filter parts"
               value={filter}
               onChange={(event) => {
-                setFilter(event.target.value);
+                setFilter(event.target.value as PartFilter);
                 setExpanded(true);
                 setCollapsed(new Set());
               }}
@@ -412,16 +438,48 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
               <option value="visible">Visible</option>
               <option value="hidden">Hidden</option>
               <option value="locked">Locked</option>
+              <option value="unlocked">Unlocked</option>
             </select>
           </label>
         ) : null}
       </div>
-      {filter !== 'all' && tab === 'parts' ? (
-        <button className="filter-clear" onClick={() => setFilter('all')}>
-          {filter} parts <X size={12} />
-        </button>
+      {tab === 'parts' && filtered ? (
+        <div className="part-results">
+          <button
+            className="select-matches"
+            title="Replace selection with matching parts (Shift+Enter in search)"
+            aria-keyshortcuts="Shift+Enter"
+            disabled={!order.length}
+            onClick={selectMatches}
+          >
+            <ListChecks size={14} />
+            Select {order.length} {order.length === 1 ? 'match' : 'matches'}
+          </button>
+          {filter !== 'all' ? (
+            <button className="filter-clear" onClick={() => setFilter('all')}>
+              {filter} parts <X size={12} />
+            </button>
+          ) : (
+            <kbd>Shift+Enter</kbd>
+          )}
+        </div>
       ) : null}
-      <div className="part-tree" ref={treeContainer}>
+      {tab === 'parts' && (filtered || (selected.length > 0 && folded)) ? (
+        <div className="part-results">
+          <span role="status">
+            {outside ? `${outside} selected outside results` : `${selected.length} selected`}
+          </span>
+          <button
+            className="reveal-selection"
+            disabled={!selected.length}
+            title="Clear filters and focus the first selected part"
+            onClick={revealSelection}
+          >
+            Reveal selection
+          </button>
+        </div>
+      ) : null}
+      <div className="part-tree">
         {tab === 'parts' ? (
           <>
             <button

@@ -25,6 +25,7 @@ import {
 } from './geometry';
 import { weldedPositionIndex } from './mesh-topology';
 import { ImportLimit, readObj, readStl } from './model-readers';
+import { partIds } from './part-tree';
 import { assertReadable, blobParts, readBytes, sceneFileBlob, sceneSubset } from './scene-file';
 import type { Part, SceneDocument } from './types';
 
@@ -65,6 +66,19 @@ export async function download(
 
 export const downloadScene = async (scene: SceneDocument, name = scene.name) =>
   download(await sceneFileBlob(scene), `${safeFilename(name)}.kitbash`);
+
+/** Keep scene order for every format. Nearby surfaces are only viewport context. */
+export function exportScopes(parts: Part[], selected: string[], isolated: string[] | null) {
+  const chosen = partIds(selected);
+  const isolation = isolated && partIds(isolated);
+  const visible = parts.filter((part) => part.visible);
+  return {
+    all: parts,
+    visible,
+    selected: parts.filter((part) => chosen.has(part.id)),
+    isolated: isolation ? visible.filter((part) => isolation.has(part.id)) : [],
+  };
+}
 
 export interface ImportOptions {
   units: 'auto' | 'mm' | 'cm' | 'm' | 'in';
