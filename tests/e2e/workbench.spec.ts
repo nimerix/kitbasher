@@ -187,9 +187,12 @@ test('keeps the export action and expanded parts list in reach on a small phone'
   const dialog = page.getByRole('dialog', { name: 'Export assembly' });
   const download = dialog.getByRole('button', { name: 'Export assembly' });
   await expect(download).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByLabel('Export scope')).toBeInViewport({ ratio: 1 });
+  const review = dialog.getByRole('button', { name: 'Review 15 parts' });
+  await expect(review).toBeInViewport({ ratio: 1 });
   await expect(dialog.getByText('.3mf', { exact: true })).toBeVisible();
   await dialog.getByRole('button', { name: /^Multipart model/ }).click();
-  const review = dialog.getByRole('button', { name: 'Review 15 parts' });
+  await expect(review).toBeInViewport({ ratio: 1 });
   await review.evaluate((button) => button.scrollIntoView({ block: 'end' }));
   await review.press('Enter');
   const list = dialog.getByRole('list', { name: 'Included parts' });
