@@ -72,6 +72,7 @@ it.skipIf(!enabled)('profiles coarse and dense sculpt strokes', () => {
       setupMs: initial.ms,
       prepareMs: prepare.ms,
       firstDabMs: durations[0],
+      warm,
       warmP95Ms: warm[Math.floor(warm.length * 0.95)],
       warmWorstMs: warm.at(-1),
       finishMs: finish.ms,
