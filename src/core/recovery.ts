@@ -22,7 +22,8 @@ const meshes = 'geometries';
 
 // Store small sections directly to avoid separate Blob reads for tiny
 // parts. Larger records keep a Blob handle until their batch is decoded.
-const inlineBytes = 16 * 1024;
+const batchBytes = 8 * 1024 * 1024;
+let inlineBytes = 16 * 1024;
 interface StoredMesh {
   layout: GeometryLayout;
   data: Blob | ArrayBuffer;
@@ -53,7 +54,9 @@ const requested = <T>(request: IDBRequest<T>) =>
 function finished(transaction: IDBTransaction) {
   const done = new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
+    // A request's error bubbles before the transaction has finished aborting.
+    transaction.onerror = (event) =>
+      reject(event.target instanceof IDBRequest ? event.target.error : transaction.error);
     transaction.onabort = () => reject(transaction.error);
   });
   // A failed request can reject first, leaving nothing awaiting this promise.
@@ -66,19 +69,18 @@ type MeshRecord = [string, StoredMesh];
 // Amortize transaction and Blob read latency across small parts. A scan over
 // the byte budget still travels alone and is read in bounded sections.
 function* batches(records: Iterable<MeshRecord>) {
-  const byteLimit = 8 * 1024 * 1024;
   let batch: MeshRecord[] = [];
   let bytes = 0;
   for (const record of records) {
     const size = byteLength(record[1]);
-    if (batch.length && bytes + size > byteLimit) {
+    if (batch.length && bytes + size > batchBytes) {
       yield batch;
       batch = [];
       bytes = 0;
     }
     batch.push(record);
     bytes += size;
-    if (bytes >= byteLimit || batch.length === 32) {
+    if (bytes >= batchBytes || batch.length === 32) {
       yield batch;
       batch = [];
       bytes = 0;
@@ -114,6 +116,31 @@ async function storeMeshes(db: IDBDatabase, batch: MeshRecord[]) {
   const checks = [];
   for (const [, { data }] of batch) if (data instanceof Blob) checks.push(assertReadable(data));
   if (checks.length) await Promise.all(checks);
+  try {
+    await writeBatch(db, batch);
+  } catch (error) {
+    // Ephemeral WebKit stores can reject Blobs while accepting the same
+    // bytes inline. Retry the aborted batch once, within its memory budget.
+    if (
+      !checks.length ||
+      !(error instanceof DOMException) ||
+      error.name !== 'UnknownError' ||
+      !/blob/i.test(error.message) ||
+      batch.some(([, record]) => byteLength(record) > batchBytes)
+    )
+      throw error;
+    for (const [, record] of batch) {
+      if (!(record.data instanceof Blob)) continue;
+      const bytes = await record.data.arrayBuffer();
+      if (bytes.byteLength !== record.data.size) throw error;
+      record.data = bytes;
+    }
+    await writeBatch(db, batch);
+    inlineBytes = batchBytes;
+  }
+}
+
+async function writeBatch(db: IDBDatabase, batch: MeshRecord[]) {
   const transaction = db.transaction(meshes, 'readwrite');
   const done = finished(transaction);
   const store = transaction.objectStore(meshes);

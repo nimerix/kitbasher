@@ -324,6 +324,98 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
   });
 });
 
+test('recovers after IndexedDB rejects Blobs and keeps later batches inline in this tab', async ({
+  page,
+}) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const result = await page.evaluate(async () => {
+    const recoveryPath = '/src/core/recovery.ts';
+    const storePath = '/src/core/store.ts';
+    const { saveRecovery, readRecovery }: typeof import('../../src/core/recovery') = await import(
+      recoveryPath
+    );
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    const source = useEditor.getState().scene.parts.find((part) => part.id === 'head')!;
+    const parts = ['first', 'second', 'third'].map((id) => ({
+      ...source,
+      id,
+      geometry: source.geometry.clone(),
+    }));
+    const put = IDBObjectStore.prototype.put;
+    const writes: string[] = [];
+    IDBObjectStore.prototype.put = function (...args: [unknown, IDBValidKey?]) {
+      const request = put.apply(this, args);
+      if (this.name !== 'geometries') return request;
+      const { data } = args[0] as { data: Blob | ArrayBuffer };
+      writes.push(data.constructor.name);
+      if (writes.length !== 1) return request;
+      // Fail a queued request and abort the whole transaction, as in an
+      // ephemeral WebKit store. The transaction error is still null when
+      // the request error bubbles.
+      const duplicate = this.add(...args);
+      Object.defineProperty(duplicate, 'error', {
+        value: new DOMException('Error preparing Blob/File data to be stored', 'UnknownError'),
+      });
+      return duplicate;
+    };
+    try {
+      await saveRecovery({ name: 'First', parts: parts.slice(0, 2), joints: [] });
+      await saveRecovery({ name: 'Next', parts, joints: [] });
+      const restored = (await readRecovery())!.scene;
+      const expected = source.geometry.getAttribute('position').array;
+      return {
+        writes,
+        ids: restored.parts.map((part) => part.id),
+        same: restored.parts.every(({ geometry }) =>
+          geometry.getAttribute('position').array.every((v, i) => v === expected[i]),
+        ),
+      };
+    } finally {
+      IDBObjectStore.prototype.put = put;
+    }
+  });
+  expect(result).toEqual({
+    writes: ['Blob', 'Blob', 'ArrayBuffer', 'ArrayBuffer', 'ArrayBuffer'],
+    ids: ['first', 'second', 'third'],
+    same: true,
+  });
+});
+
+test('a failed inline retry and an oversized Blob both preserve the preceding save', async ({
+  page,
+}) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const before = await storedRecovery(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    const writes = ((window as unknown as { writes: string[] }).writes = [] as string[]);
+    IDBObjectStore.prototype.put = function (...args: [unknown, IDBValidKey?]) {
+      if (this.name !== 'geometries') return put.apply(this, args);
+      const { data } = args[0] as { data: Blob | ArrayBuffer };
+      writes.push(data.constructor.name);
+      if (data instanceof Blob)
+        throw new DOMException('Error preparing Blob/File data', 'UnknownError');
+      throw new DOMException('No space', 'QuotaExceededError');
+    };
+  });
+  const writes = () => page.evaluate(() => (window as unknown as { writes: string[] }).writes);
+  await addDensePart(page, 1000);
+  await expect.poll(writes).toEqual(['Blob', 'ArrayBuffer']);
+  const failed = page.getByText('Recovery unavailable · save a scene file');
+  await expect(failed).toBeVisible();
+  expect(await storedRecovery(page)).toEqual(before);
+  await page.keyboard.press('ControlOrMeta+z');
+  await saved(page);
+  await addDensePart(page, 140000);
+  await expect(failed).toBeVisible();
+  expect(await writes()).toEqual(['Blob', 'ArrayBuffer', 'Blob']);
+  expect(await storedRecovery(page)).toEqual(before);
+});
+
 test('a failed batch discards earlier orphan meshes and keeps the last complete save', async ({
   page,
 }) => {

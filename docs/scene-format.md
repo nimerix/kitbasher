@@ -275,8 +275,12 @@ Autosave uses version 2's section layout in IndexedDB, in two object stores:
 
 - `geometries` holds one record per mesh. The record pairs its layout with the same
   section bytes in either a `Blob` or, for new meshes up to 16 KiB, an `ArrayBuffer`.
-  The reader accepts both at any size. Builds predating inline records require
-  Blobs, so save a portable scene file before reverting to an older build.
+  Some temporary WebKit profiles reject Blob storage. If IndexedDB reports
+  that error, the editor retries the batch once as inline bytes and keeps
+  writing inline in that tab if it succeeds. The retry and the higher inline
+  limit both stop at 8 MiB. Larger meshes still require Blob storage.
+  The reader accepts both at any size. Builds predating inline records
+  require Blobs, so save a portable scene file before reverting to an older build.
 - `scenes` holds a `current` record with the header's metadata, where each part's
   `geometry` is a key in `geometries`.
 
