@@ -41,8 +41,10 @@ upstream seam, border, lock and attribute rules. Keep candidate order, tie
 handling, the capacity check and the error limits aligned with upstream.
 
 For the reusable preview worker, two additional WASM exports prepare one
-immutable, uncolored source and reduce it to different targets. The worker
-owns that instance and its entire heap. A change to the source or border
+immutable, uncolored source and reduce it to different targets. They require
+positions welded by `generatePositionRemap`. The preview therefore skips the
+second position hash. The general kernel still accepts duplicate positions.
+The worker owns that instance and its entire heap. A change to the source or border
 rule invalidates the preparation. Each attempt begins with the same sorted
 candidates, copies only the mutable quadrics and boundary loops, and uses
 fresh scratch for the later passes. No collapse is shared between targets.

@@ -2,7 +2,7 @@ import { BoxGeometry, PlaneGeometry } from 'three';
 import { describe, expect, it, vi } from 'vitest';
 import { binaryGeometry } from '../../src/core/geometry';
 import { MeshProcessor } from '../../src/core/mesh-processing';
-import { prepareReduction } from '../../src/core/prepared-reduction';
+import { prepareWeldedReduction } from '../../src/core/prepared-reduction';
 import type { BinaryGeometry } from '../../src/core/types';
 import { MeshoptSimplifier } from '../../src/vendor/meshoptimizer/simplifier';
 
@@ -60,6 +60,29 @@ describe('prepared triangle reduction', () => {
     }
   });
 
+  it('welds indexed seams and opposite signs of zero before preparing edges', async () => {
+    const mesh = binaryGeometry(new BoxGeometry(8, 8, 8, 56, 56, 56));
+    const side = 57 * 57 * 3;
+    // Each face has its own copy of each corner along a shared edge.
+    for (let i = 0; i < mesh.positions.length; ++i) {
+      if (mesh.positions[i] === 0) mesh.positions[i] = Math.floor(i / side) % 2 ? -0 : 0;
+    }
+    const preview = new MeshProcessor(mesh);
+    await preview.prepareReduction(true);
+    const prepared = await preview.process({
+      mode: 'decimate',
+      ratio: 1,
+      error: 0.001,
+      lockBorder: true,
+    });
+    expect(prepared.mesh.positions.length / 3).toBe(6 * 56 * 56 + 2);
+    const options = { mode: 'decimate' as const, ratio: 0.33, error: 0.001, lockBorder: true };
+    const actual = await preview.process(options, undefined, true);
+    const reference = await new MeshProcessor(mesh).process(options);
+    expect(actual.error).toBe(reference.error);
+    expectSameMesh(actual.mesh, reference.mesh);
+  });
+
   it('returns to the regular kernel if the private instance cannot start', async () => {
     const data = binaryGeometry(new PlaneGeometry(8, 6, 160, 120));
     const options = { mode: 'decimate' as const, ratio: 0.45, error: 0.001, lockBorder: true };
@@ -84,8 +107,8 @@ describe('prepared triangle reduction', () => {
     const mesh = binaryGeometry(new PlaneGeometry(6, 10, 160, 120));
     const indices = Uint32Array.from(mesh.indices!);
     const plain = { ...mesh, indices };
-    const united = prepareReduction(plain, false)!;
-    const locked = prepareReduction(plain, true)!;
+    const united = prepareWeldedReduction(plain, false)!;
+    const locked = prepareWeldedReduction(plain, true)!;
     for (const [run, ratio] of [
       [locked, 0.3],
       [united, 0.3],
@@ -107,10 +130,12 @@ describe('prepared triangle reduction', () => {
       expect(Buffer.from(actual.buffer).equals(Buffer.from(baseline.buffer))).toBe(true);
       actual.fill(0);
     }
-    expect(prepareReduction({ ...plain, colors: mesh.positions }, true)).toBeUndefined();
-    expect(prepareReduction({ ...plain, indices: indices.slice(0, 900) }, true)).toBeUndefined();
+    expect(prepareWeldedReduction({ ...plain, colors: mesh.positions }, true)).toBeUndefined();
     expect(
-      prepareReduction({ ...plain, indices: new Uint32Array(1_100_001) }, true),
+      prepareWeldedReduction({ ...plain, indices: indices.slice(0, 900) }, true),
+    ).toBeUndefined();
+    expect(
+      prepareWeldedReduction({ ...plain, indices: new Uint32Array(1_100_001) }, true),
     ).toBeUndefined();
   });
 });

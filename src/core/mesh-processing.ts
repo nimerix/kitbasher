@@ -1,4 +1,4 @@
-import { prepareReduction as prepareEdges } from './prepared-reduction';
+import { prepareWeldedReduction } from './prepared-reduction';
 import { MeshoptSimplifier } from '../vendor/meshoptimizer/simplifier';
 import { deserializeGeometry } from './geometry';
 import type { BinaryGeometry } from './types';
@@ -129,7 +129,7 @@ function sparse(data: BinaryGeometry, resolution: number): BinaryGeometry {
 export class MeshProcessor {
   private prepared?: BinaryGeometry;
   private closed?: boolean;
-  private reduction?: ReturnType<typeof prepareEdges>;
+  private reduction?: ReturnType<typeof prepareWeldedReduction>;
   constructor(
     private data: BinaryGeometry | undefined,
     private readonly kernels = wasmMeshKernels,
@@ -156,7 +156,7 @@ export class MeshProcessor {
     if (this.kernels !== wasmMeshKernels || this.reduction?.lockBorder === lockBorder) return;
     // Release the old instance before allocating one for a different border rule.
     this.reduction = undefined;
-    this.reduction = prepareEdges(this.prepared!, lockBorder);
+    this.reduction = prepareWeldedReduction(this.prepared!, lockBorder);
   }
 
   async process(

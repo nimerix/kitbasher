@@ -2448,7 +2448,13 @@ static size_t meshopt_simplifyEdge(unsigned int* destination, const unsigned int
 	// wedge table stores next vertex with identical position for each vertex
 	unsigned int* remap = resume ? seed->remap : allocator.allocate<unsigned int>(vertex_count);
 	unsigned int* wedge = resume ? seed->wedge : allocator.allocate<unsigned int>(vertex_count);
-	if (!resume)
+	if (prepare)
+	{
+		// The worker always welds first. Both hashers treat signed zero as equal.
+		for (size_t i = 0; i < vertex_count; ++i)
+			remap[i] = wedge[i] = unsigned(i);
+	}
+	else if (!resume)
 		buildPositionRemap(remap, wedge, vertex_positions_data, vertex_count, vertex_positions_stride, sparse_remap, allocator);
 
 	// classify vertices; vertex kind determines collapse rules, see kCanCollapse

@@ -16,7 +16,8 @@ interface ReductionExports extends WebAssembly.Exports {
 // header, padding and rounding. Later passes need less scratch than the seed.
 const maxSeed = 31 * 1024 * 1024;
 
-export function prepareReduction(data: BinaryGeometry, lockBorder: boolean) {
+/** Only pass positions welded by MeshProcessor. The preview kernel skips its own position hash. */
+export function prepareWeldedReduction(data: BinaryGeometry, lockBorder: boolean) {
   const { indices, positions, colors } = data;
   const module = MeshoptSimplifier.module;
   const vertices = positions.length / 3;
