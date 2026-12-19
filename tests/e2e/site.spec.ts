@@ -145,7 +145,17 @@ test('keeps the editor out of public pages and bounds the production startup req
     }
     // The development server uses source modules and injects a hot-reload client.
     if (!imports.some((url) => url.pathname.startsWith('/assets/'))) continue;
-    if (path === '/workbench/') expect(imports.length).toBeLessThanOrEqual(12);
+    if (path === '/workbench/') {
+      expect(imports.length).toBeLessThanOrEqual(12);
+      expect(new Set(imports.map((url) => url.href)).size).toBe(imports.length);
+      const entries = [...document.querySelectorAll('script[type="module"][src]')].map((node) =>
+        node.getAttribute('src'),
+      );
+      expect(entries).toEqual([
+        expect.stringMatching(/\/assets\/editor-[\w-]{8}\.js$/),
+        expect.stringMatching(/\/assets\/app-[\w-]{8}\.js$/),
+      ]);
+    }
     let bytes = 0;
     for (const url of imports) {
       const asset = await request.get(url.href);

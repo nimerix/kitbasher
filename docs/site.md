@@ -37,6 +37,11 @@ link before suggesting the workbench scripts and stylesheet for prefetch. The
 browser can ignore the hints. Data Saver skips them. The home page never
 executes the editor or fetches model data to prepare the link.
 
+On the workbench, the built HTML lists the editor module before the app
+entry. This lets the browser prepare the initial scene while the larger
+entry finishes downloading. Both scripts defer until the document is ready.
+The entry imports the same editor URL, so there is only one store.
+
 ## Check the build
 
 Run these commands from the repository root. The Worker check uses local assets.

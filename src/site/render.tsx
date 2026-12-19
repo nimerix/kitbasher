@@ -29,8 +29,28 @@ ${publicPaths.map((path) => `  <url><loc>${site.origin}${path}</loc></url>`).joi
 </urlset>
 `;
 
+// Run the existing store dependency as soon as it and Three are ready.
+// A module script still waits for the document. The entry imports the
+// same URL, so both share a single store and a single sample scene.
+function orderWorkbenchScripts(document: Document) {
+  const app = document.querySelector('script[type="module"][src]');
+  if (!app) return;
+  for (const preload of document.querySelectorAll('link[rel="modulepreload"]')) {
+    const src = preload.getAttribute('href');
+    if (!src || !/\/assets\/editor-[\w-]{8}\.js$/.test(src)) continue;
+    const script = document.createElement('script');
+    script.setAttribute('type', 'module');
+    script.setAttribute('crossorigin', preload.getAttribute('crossorigin') ?? '');
+    script.setAttribute('src', src);
+    app.before(script);
+    preload.remove();
+    break;
+  }
+}
+
 export function renderPage(template: string, path: string, guide: string | null = null) {
   const { document } = parseHTML(template);
+  if (path === '/workbench/') orderWorkbenchScripts(document);
   let content = '';
   if (path === '/docs/') {
     const root = document.getElementById('root')!;
