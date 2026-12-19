@@ -137,6 +137,74 @@ test('exports separate meshes to Blender GLB and multipart 3MF', async ({ page }
   }
 });
 
+test('reviews hidden parts and writes only selected parts and their shared joints', async ({
+  page,
+}) => {
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Hide Power pack').click();
+  await page.locator('.part-select[title="Power pack"]').click({ modifiers: ['ControlOrMeta'] });
+  await button('Export').click();
+  const scope = page.getByLabel('Export scope');
+  await expect(scope).toHaveValue('all');
+  await expect(scope.locator('[value=isolated]')).toHaveCount(0);
+  const review = page.getByRole('button', { name: /Review 15 parts/ });
+  await expect(review).toContainText('1 hidden');
+  await review.press('Enter');
+  const items = page.getByRole('list', { name: 'Included parts' }).getByRole('listitem');
+  await expect(items).toHaveCount(15);
+  await scope.selectOption('visible');
+  await expect(items).toHaveCount(14);
+  await expect(items.filter({ hasText: 'Power pack' })).toHaveCount(0);
+  await scope.selectOption('selected');
+  await expect(items).toHaveCount(2);
+  await expect(items.first()).toHaveText('Torso shell');
+  await expect(items.last()).toContainText('Power pack');
+  await expect(items.last()).toContainText('Hidden');
+  await page.getByRole('button', { name: /^Kitbasher scene/ }).click();
+  const downloading = page.waitForEvent('download');
+  await button('Export assembly').click();
+  const { scene } = await readSavedScene(await (await downloading).path());
+  expect(scene.parts.map((part) => [part.id, part.visible])).toEqual([
+    ['torso', true],
+    ['backpack', false],
+  ]);
+  expect(scene.joints.map((joint) => joint.id)).toEqual(['joint-pack']);
+  await expect(page.locator('.part-row.selected')).toHaveCount(2);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('.part-row.muted')).toHaveCount(0);
+});
+
+test('keeps the export action and expanded parts list in reach on a small phone', async ({
+  page,
+}) => {
+  await page.keyboard.press('F2');
+  const name = page.getByRole('textbox', { name: 'Component name' });
+  const longName = 'Torso'.repeat(20);
+  await name.fill(longName);
+  await name.press('Enter');
+  await page.setViewportSize({ width: 320, height: 568 });
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Export assembly' });
+  const download = dialog.getByRole('button', { name: 'Export assembly' });
+  await expect(download).toBeInViewport({ ratio: 1 });
+  await expect(dialog.getByText('.3mf', { exact: true })).toBeVisible();
+  await dialog.getByRole('button', { name: /^Multipart model/ }).click();
+  const review = dialog.getByRole('button', { name: 'Review 15 parts' });
+  await review.evaluate((button) => button.scrollIntoView({ block: 'end' }));
+  await review.press('Enter');
+  const list = dialog.getByRole('list', { name: 'Included parts' });
+  await expect(list).toBeInViewport({ ratio: 1 });
+  await expect(list.getByText(longName, { exact: true })).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(list).toBeFocused();
+  await list.press('End');
+  await expect(list.getByRole('listitem').last()).toBeInViewport();
+  await expect(download).toBeInViewport({ ratio: 1 });
+  for (const element of [dialog, list]) {
+    expect(await element.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  }
+});
+
 test('keeps the workbench usable on a narrow screen', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole('button', { name: 'Show parts panel', exact: true })).toBeVisible();

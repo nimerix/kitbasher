@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowRight,
   Box,
   CheckCircle2,
   ChevronRight,
+  EyeOff,
   FileBox,
   FileJson,
   FolderOpen,
@@ -15,15 +16,17 @@ import {
   Package,
   Plus,
   ScanLine,
+  ScanEye,
   Settings2,
   ShieldCheck,
   Upload,
   X,
 } from 'lucide-react';
 import { useEditor } from '../core/store';
-import { downloadCurrentScene, saveCurrentScene } from '../core/commands';
+import { downloadCurrentScene, saveCurrentScene, selectionCounts } from '../core/commands';
 import { driveAutosave } from '../core/drive-sync';
-import type { SceneDocument } from '../core/types';
+import { partIds } from '../core/part-tree';
+import type { Part, SceneDocument } from '../core/types';
 import { bindingsFor, formatBindings } from '../core/keybindings';
 import type { KeyActionId } from '../core/keybindings';
 import { usePreferences } from '../core/preferences';
@@ -34,6 +37,7 @@ import {
   export3mfAsync,
   exportBlenderPackage,
   exportGlb,
+  exportScopes,
   exportStl,
   exportStlArchiveAsync,
   importModels,
@@ -84,15 +88,80 @@ function CutModelDialog() {
 }
 
 export type ExportFormat = 'glb' | '3mf' | 'stl' | 'kitbash' | 'blender';
+type ExportScope = keyof ReturnType<typeof exportScopes>;
+
+const ExportReview = memo(function ExportReview({
+  parts,
+  scope,
+  isolated,
+}: {
+  parts: Part[];
+  scope: ExportScope;
+  isolated: string[] | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const list = useRef<HTMLUListElement>(null);
+  useEffect(() => {
+    if (open) list.current?.scrollIntoView({ block: 'nearest' });
+  }, [open, scope]);
+  const { hidden } = selectionCounts(parts);
+  const ids = isolated && partIds(isolated);
+  const outside = ids ? parts.filter((part) => !ids.has(part.id)).length : 0;
+  if (!parts.length)
+    return (
+      <p className="export-empty" role="status">
+        {scope === 'isolated' ? 'No visible parts in isolation.' : 'No parts to export.'}
+      </p>
+    );
+  return (
+    <div className="export-review">
+      <button aria-expanded={open} aria-controls="export-parts" onClick={() => setOpen(!open)}>
+        <ChevronRight size={14} />
+        Review {parts.length} {parts.length === 1 ? 'part' : 'parts'}
+        {hidden > 0 ? (
+          <span className="export-hidden">
+            <EyeOff size={13} /> {hidden} hidden
+          </span>
+        ) : null}
+      </button>
+      <ul
+        id="export-parts"
+        ref={list}
+        key={scope}
+        aria-label="Included parts"
+        hidden={!open}
+        tabIndex={0}
+      >
+        {open
+          ? parts.map((part) => (
+              <li key={part.id}>
+                <span>{part.name}</span>
+                {!part.visible ? <span className="export-hidden">Hidden</span> : null}
+              </li>
+            ))
+          : null}
+      </ul>
+      {scope === 'isolated' || outside > 0 ? (
+        <p className="export-isolation">
+          <ScanEye size={14} />
+          {scope === 'isolated'
+            ? 'Only visible isolated parts. Nearby surfaces are excluded.'
+            : `${outside} ${outside === 1 ? 'part' : 'parts'} outside isolation`}
+        </p>
+      ) : null}
+    </div>
+  );
+});
 
 function ExportDialog() {
   const scene = useEditor((s) => s.scene),
     selected = useEditor((s) => s.selected),
+    isolated = useEditor((s) => s.isolated),
     notify = useEditor((s) => s.notify);
   const [format, setFormat] = useState<ExportFormat>('glb'),
     [separate, setSeparate] = useState(false),
     [arrange, setArrange] = useState(false),
-    [scope, setScope] = useState('all'),
+    [scope, setScope] = useState<ExportScope>('all'),
     [name, setName] = useState(scene.name),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
@@ -101,12 +170,11 @@ function ExportDialog() {
   useEffect(() => {
     void import('../core/glb').catch(() => {});
   }, []);
-  const selection = useMemo(() => {
-    if (scope === 'visible') return scene.parts.filter((p) => p.visible);
-    if (scope !== 'selected') return scene.parts;
-    const ids = new Set(selected);
-    return scene.parts.filter((p) => ids.has(p.id));
-  }, [scene.parts, scope, selected]);
+  const scopes = useMemo(
+    () => exportScopes(scene.parts, selected, isolated),
+    [scene.parts, selected, isolated],
+  );
+  const selection = scopes[scope];
   const layout = useMemo(
     () => (format === '3mf' && arrange && selection.length > 1 ? arrangeForPrint(selection) : null),
     [format, arrange, selection],
@@ -161,7 +229,10 @@ function ExportDialog() {
       name: 'Kitbasher scene',
       ext: '.kitbash',
       description: 'Editable parts, joints, colors & source metadata',
-      summary: 'Complete assembly data included',
+      summary:
+        scope === 'all'
+          ? 'Complete assembly data included'
+          : 'Keeps connections between included parts',
       icon: FileJson,
     },
   ];
@@ -211,6 +282,7 @@ function ExportDialog() {
             <button
               key={option.id}
               aria-pressed={format === option.id}
+              disabled={busy}
               className={`export-format ${format === option.id ? 'active' : ''}`}
               onClick={() => setFormat(option.id)}
             >
@@ -233,6 +305,7 @@ function ExportDialog() {
             <span>File name</span>
             <input
               value={name}
+              disabled={busy}
               onChange={(e) => setName(e.target.value)}
               aria-label="Export file name"
             />
@@ -242,67 +315,70 @@ function ExportDialog() {
             <select
               aria-label="Export scope"
               value={scope}
-              onChange={(e) => setScope(e.target.value)}
+              disabled={busy}
+              onChange={(e) => setScope(e.target.value as ExportScope)}
             >
-              <option value="all">All parts ({scene.parts.length})</option>
-              <option value="visible">
-                Visible parts ({scene.parts.filter((p) => p.visible).length})
+              <option value="all">All parts ({scopes.all.length})</option>
+              <option value="visible">Visible parts ({scopes.visible.length})</option>
+              <option value="selected" disabled={!scopes.selected.length}>
+                Selected parts ({scopes.selected.length})
               </option>
-              <option value="selected" disabled={!selected.length}>
-                Selected parts ({selected.length})
-              </option>
+              {isolated || scope === 'isolated' ? (
+                <option value="isolated">Isolated parts ({scopes.isolated.length})</option>
+              ) : null}
             </select>
           </label>
+          <ExportReview parts={parts} scope={scope} isolated={isolated} />
           {(format === 'stl' || format === '3mf') && parts.length > 1 && (
             <label className="mesh-check export-separate">
               <input
                 type="checkbox"
+                disabled={busy}
                 checked={format === '3mf' ? arrange : separate}
                 onChange={(e) => (format === '3mf' ? setArrange : setSeparate)(e.target.checked)}
               />
               {format === '3mf' ? 'Space parts apart for printing' : 'One STL per part (ZIP)'}
             </label>
           )}
-          <div className="export-summary">
-            <Package size={28} strokeWidth={1} />
-            <strong>
-              {parts.length} {parts.length === 1 ? 'part' : 'parts'}
-            </strong>
-            <span>
-              {dimensions
-                .toArray()
-                .map((n) => n.toFixed(1))
-                .join(' × ')}{' '}
-              mm
-            </span>
-            <small>{option.summary}</small>
-          </div>
+          {parts.length > 0 ? (
+            <div className="export-summary">
+              <Package size={22} strokeWidth={1.4} />
+              <span>
+                {dimensions
+                  .toArray()
+                  .map((n) => n.toFixed(1))
+                  .join(' × ')}{' '}
+                mm
+              </span>
+              <small>{option.summary}</small>
+            </div>
+          ) : null}
           <p className="export-note">
             <ShieldCheck size={13} />
             Exports are downloaded to your device.
           </p>
         </div>
+        {format === 'stl' ? (
+          <div className="dialog-info">
+            <InfoIcon />
+            <span>
+              {archive
+                ? 'Each STL keeps its part’s position and scale. Unzip the files to arrange them in your slicer.'
+                : 'STL stores triangles only. Use Boolean union first if you need a continuous solid. Meshes are not automatically made watertight.'}
+            </span>
+          </div>
+        ) : null}
+        {format === '3mf' ? (
+          <div className="dialog-info">
+            <InfoIcon />
+            <span>
+              {layout
+                ? `Parts keep their orientation, with at least ${printSpacing} mm between them. Check bed size and supports in your slicer. The scene stays assembled.`
+                : '3MF keeps the assembled positions. Arrange parts in your slicer to print them separately. Use .kitbash or the Blender package for joints and material colors.'}
+            </span>
+          </div>
+        ) : null}
       </div>
-      {format === 'stl' ? (
-        <div className="dialog-info">
-          <InfoIcon />
-          <span>
-            {archive
-              ? 'Each STL keeps its part’s position and scale. Unzip the files to arrange them in your slicer.'
-              : 'STL stores triangles only. Use Boolean union first if you need a continuous solid. Meshes are not automatically made watertight.'}
-          </span>
-        </div>
-      ) : null}
-      {format === '3mf' ? (
-        <div className="dialog-info">
-          <InfoIcon />
-          <span>
-            {layout
-              ? `Parts keep their orientation, with at least ${printSpacing} mm between them. Check bed size and supports in your slicer. The scene stays assembled.`
-              : '3MF keeps the assembled positions. Arrange parts in your slicer to print them separately. Use .kitbash or the Blender package for joints and material colors.'}
-          </span>
-        </div>
-      ) : null}
       {error ? (
         <p className="form-error" role="alert">
           {error}

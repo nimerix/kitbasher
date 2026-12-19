@@ -15,7 +15,7 @@ import {
   uid,
 } from '../../src/core/geometry';
 import { saveCurrentScene } from '../../src/core/commands';
-import { exportStl, importModels } from '../../src/core/files';
+import { exportScopes, exportStl, importModels } from '../../src/core/files';
 import { displayedPosition, explodeFrame, transferView } from '../../src/core/navigation';
 import { parseScene, sceneSubset } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
@@ -151,6 +151,22 @@ describe('scene files', () => {
     expect(lone.joints).toEqual([]);
     expect(lone.constraints).toEqual([]);
     expect(() => parseScene(serializeScene(lone))).not.toThrow();
+  });
+
+  it('keeps export membership in scene order and never widens an empty scope', () => {
+    const hidden = { ...part('hidden'), visible: false };
+    const locked = { ...part('locked'), locked: true };
+    const nearby = part('nearby');
+    const parts = [hidden, locked, nearby];
+    const scopes = exportScopes(parts, ['nearby', 'hidden'], ['locked', 'hidden']);
+    expect(scopes.all).toBe(parts);
+    expect(scopes.visible).toEqual([locked, nearby]);
+    expect(scopes.selected).toEqual([hidden, nearby]);
+    expect(scopes.isolated).toEqual([locked]);
+    expect(exportScopes(parts, ['removed'], ['hidden']).selected).toEqual([]);
+    expect(exportScopes(parts, [], ['removed', 'hidden']).isolated).toEqual([]);
+    expect(exportScopes(parts, [], null).isolated).toEqual([]);
+    expect(exportScopes([hidden], [], null).visible).toEqual([]);
   });
 
   it('reports a failed save instead of throwing out of the command', async () => {

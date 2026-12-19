@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { BoxGeometry } from 'three';
 import { serializeGeometry } from '../../src/core/geometry';
+import { readSavedScene } from './saved-scene';
 
 // Flow: I / Shift+I and the isolation bar -> a view-only isolated set -> other parts hidden,
 // or drawn and pickable only where a distance field puts them near the isolated part.
@@ -224,6 +225,50 @@ test('I isolates the selection in the viewport only, and I again shows everythin
   expect(await drawn(page, 'b', front)).toBe(true);
   await expect(notice).toHaveCount(0);
   await expect(page.locator('.part-row.outside-isolation')).toHaveCount(0);
+});
+
+test('exports only visible isolated parts even when the selection and nearby surfaces differ', async ({
+  page,
+}) => {
+  await page.keyboard.press('Shift+I');
+  await expect.poll(async () => (await view(page)).detail).not.toBeNull();
+  await page.locator('.part-select[title="Far piece"]').click();
+  const before = await view(page);
+  expect(before.isolated).toEqual(['a']);
+  expect(before.selected).toEqual(['c']);
+  expect(before.shown).toEqual({ a: true, b: true, c: false });
+  const open = page.getByRole('button', { name: 'Export', exact: true });
+  const scope = page.getByLabel('Export scope');
+  const save = page.getByRole('button', { name: 'Export assembly', exact: true });
+  const list = page.getByRole('list', { name: 'Included parts' });
+  await open.click();
+  await expect(scope).toHaveValue('all');
+  await expect(page.getByText('2 parts outside isolation')).toBeVisible();
+  await page.getByRole('button', { name: /Review 3 parts/ }).click();
+  await expect(list.getByRole('listitem')).toHaveCount(3);
+  await scope.selectOption('visible');
+  await expect(list.getByRole('listitem')).toHaveCount(3);
+  await scope.selectOption('selected');
+  await expect(list.getByRole('listitem')).toHaveText('Far piece');
+  await scope.selectOption('isolated');
+  await expect(list.getByRole('listitem')).toHaveText('Moving piece');
+  await expect(page.getByText(/Nearby surfaces are excluded/)).toBeVisible();
+  await page.getByRole('button', { name: /^Kitbasher scene/ }).click();
+  const download = page.waitForEvent('download');
+  await save.click();
+  const { scene } = await readSavedScene(await (await download).path());
+  expect(scene.parts.map((part) => part.id)).toEqual(['a']);
+  const { selected, isolated, visible, past, revision } = before;
+  expect(await view(page)).toMatchObject({ selected, isolated, visible, past, revision });
+
+  await page.getByRole('button', { name: 'Hide Moving piece', exact: true }).click();
+  await open.click();
+  await scope.selectOption('isolated');
+  await expect(scope).toHaveValue('isolated');
+  await expect(page.getByText('No visible parts in isolation.')).toBeVisible();
+  await expect(save).toBeDisabled();
+  await scope.selectOption('visible');
+  await expect(save).toBeEnabled();
 });
 
 test('Shift+I also draws other parts where they come within the distance', async ({ page }) => {
