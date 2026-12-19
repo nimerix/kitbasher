@@ -40,6 +40,21 @@ scores both directions during that traversal. Other edges still use the
 upstream seam, border, lock and attribute rules. Keep candidate order, tie
 handling, the capacity check and the error limits aligned with upstream.
 
+For the reusable preview worker, two additional WASM exports prepare one
+immutable, uncolored source and reduce it to different targets. The worker
+owns that instance and its entire heap. A change to the source or border
+rule invalidates the preparation. Each attempt begins with the same sorted
+candidates, copies only the mutable quadrics and boundary loops, and uses
+fresh scratch for the later passes. No collapse is shared between targets.
+
+The wrapper in [prepared-reduction.ts](../../core/prepared-reduction.ts)
+budgets 32 MiB for the initial data, with a further 32 MiB for scratch.
+These limits apply to the private instance. The regular module, original
+scene and result buffers are separate. Keep the byte estimates in sync
+with the structure sizes and candidate bound in `simplifier.cpp`.
+The exports use Clang's WebAssembly export attributes and need no additional
+linker flags.
+
 The binding initializes on first use. A dedicated worker may receive the
 compiled module from a previous job. Each instance allocates a separate
 heap. If cloning the module fails, the worker uses the embedded bytes.

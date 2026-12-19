@@ -24,12 +24,11 @@ self.onmessage = async ({
     const { processor } = cached;
     if (data.module) await MeshoptSimplifier.initialize(data.module);
     if (!data.options) {
-      await processor.prepare();
+      await processor.prepareReduction(true);
       return;
     }
-    const result = await processor.process(data.options, (detail) => {
-      self.postMessage({ type: 'progress', detail });
-    });
+    const progress = (detail: string) => self.postMessage({ type: 'progress', detail });
+    const result = await processor.process(data.options, progress, data.retain);
     self.postMessage({ type: 'progress', detail: 'Returning processed mesh' });
     const geometry = deserializeGeometry(result.mesh);
     const snapshot = snapshotGeometry(geometry);

@@ -1,3 +1,4 @@
+import { prepareReduction as prepareEdges } from './prepared-reduction';
 import { MeshoptSimplifier } from '../vendor/meshoptimizer/simplifier';
 import { deserializeGeometry } from './geometry';
 import type { BinaryGeometry } from './types';
@@ -128,6 +129,7 @@ function sparse(data: BinaryGeometry, resolution: number): BinaryGeometry {
 export class MeshProcessor {
   private prepared?: BinaryGeometry;
   private closed?: boolean;
+  private reduction?: ReturnType<typeof prepareEdges>;
   constructor(
     private data: BinaryGeometry | undefined,
     private readonly kernels = wasmMeshKernels,
@@ -148,7 +150,20 @@ export class MeshProcessor {
     this.data = undefined;
   }
 
-  async process(options: MeshProcessOptions, onProgress?: (detail: string) => void) {
+  /** Only the reusable preview worker keeps a private simplifier heap. */
+  async prepareReduction(lockBorder: boolean) {
+    if (!this.prepared) await this.prepare();
+    if (this.kernels !== wasmMeshKernels || this.reduction?.lockBorder === lockBorder) return;
+    // Release the old instance before allocating one for a different border rule.
+    this.reduction = undefined;
+    this.reduction = prepareEdges(this.prepared!, lockBorder);
+  }
+
+  async process(
+    options: MeshProcessOptions,
+    onProgress?: (detail: string) => void,
+    retainReduction = false,
+  ) {
     if (!options || !['decimate', 'remesh'].includes(options.mode))
       throw new Error('Choose reduction or remeshing.');
     if (options.mode === 'decimate') {
@@ -174,12 +189,18 @@ export class MeshProcessor {
         onProgress?.('Packing reduced mesh');
         return { mesh: structuredClone(data), error: 0 };
       }
-      const [reduced, deviation] = await this.kernels.reduce(
-        data,
-        target,
-        options.error,
-        options.lockBorder,
-      );
+      if (retainReduction) await this.prepareReduction(options.lockBorder);
+      let result: [Uint32Array, number] | undefined;
+      if (this.reduction && this.reduction.lockBorder === options.lockBorder) {
+        try {
+          result = this.reduction.reduce(target, options.error);
+        } catch {
+          // Discard the private heap and retry through the ordinary kernel.
+          this.reduction = undefined;
+        }
+      }
+      const [reduced, deviation] =
+        result ?? (await this.kernels.reduce(data, target, options.error, options.lockBorder));
       if (!reduced.length)
         throw new Error(
           'The reduction would remove the entire mesh. Use a higher triangle target.',
@@ -187,6 +208,7 @@ export class MeshProcessor {
       onProgress?.('Packing reduced mesh');
       return { mesh: compact(data, reduced), error: deviation as number | null };
     }
+    this.reduction = undefined;
     if (this.closed === undefined) {
       onProgress?.('Checking closed surface');
       this.closed = hasClosedEdges(indices, data.positions.length / 3, true);
