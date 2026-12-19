@@ -7,6 +7,7 @@ import { STLExporter } from 'three/addons/exporters/STLExporter.js';
 import { preview } from 'vite';
 
 const runs = Number(process.env.KITBASHER_LOAD_RUNS ?? 7);
+const touch = process.env.KITBASHER_TOUCH_LOAD === '1';
 const resume = process.env.KITBASHER_RESUME_LOAD === '1';
 const live = process.env.KITBASHER_LIVE_LOAD === '1';
 if (resume && live) throw Error('A shared scene has no local recovery.');
@@ -62,6 +63,10 @@ async function measure(context, url, shaped, counts, reopening = false) {
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
   try {
+    if (touch) {
+      const client = await page.context().newCDPSession(page);
+      await client.send('Emulation.setCPUThrottlingRate', { rate: 4 });
+    }
     if (shaped) {
       const network = await page.context().newCDPSession(page);
       await network.send('Network.enable');
@@ -123,7 +128,10 @@ async function measure(context, url, shaped, counts, reopening = false) {
     await page.goto(url, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => performance.getEntriesByName('sample-frame').length);
     const canvas = await page.locator('.viewport canvas').boundingBox();
-    await page.mouse.click(canvas.x + canvas.width * 0.62, canvas.y + canvas.height * 0.37);
+    const x = canvas.x + canvas.width * 0.62;
+    const y = canvas.y + canvas.height * 0.37;
+    if (touch) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
     await page.waitForFunction(() => performance.getEntriesByName('selected').length, null, {
       timeout: 3000,
     });
@@ -240,7 +248,16 @@ try {
     for (const build of builds) build.rows = [];
     for (let i = 0; i < runs; i++) {
       for (const build of i % 2 ? [...builds].reverse() : builds) {
-        const context = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+        const context = await browser.newContext(
+          touch
+            ? {
+                viewport: { width: 1280, height: 900 },
+                deviceScaleFactor: 2,
+                hasTouch: true,
+                isMobile: true,
+              }
+            : { viewport: { width: 1440, height: 1000 } },
+        );
         try {
           if (resume) await measure(context, build.url, shaped, [1]);
           const row = await measure(
@@ -281,7 +298,15 @@ try {
         }),
       );
       console.log(
-        JSON.stringify({ directory, network, chrome: browser.version(), runs, medians, rows }),
+        JSON.stringify({
+          directory,
+          network,
+          chrome: browser.version(),
+          touch,
+          runs,
+          medians,
+          rows,
+        }),
       );
     }
   }
