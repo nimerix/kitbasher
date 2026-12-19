@@ -650,6 +650,51 @@ test('draws into a coarse face with pen pressure and undoes topology with displa
   await expect.poll(() => mesh(page)).toEqual(heavy);
 });
 
+test('preserves the pen path when several moves arrive before the next draw', async ({ page }) => {
+  await openSculpt(page);
+  const before = await mesh(page);
+  const trail = await Promise.all(
+    [-2, -1.2, -0.6, 0.4, 1.2, 2].map((x) => screen(page, [x, 0, 2])),
+  );
+  const draw = async (burst: boolean) => {
+    await page.evaluate(
+      async ({ trail, burst }) => {
+        const canvas = document.querySelector('canvas')!;
+        const frame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        const pen = { pointerId: 17, pointerType: 'pen', isPrimary: true, bubbles: true };
+        const dispatch = (type: string, index: number) => {
+          const { x, y } = trail[index];
+          canvas.dispatchEvent(
+            new PointerEvent(type, {
+              ...pen,
+              clientX: x,
+              clientY: y,
+              buttons: type === 'pointerup' ? 0 : 1,
+              pressure: 0.25 + index * 0.12,
+            }),
+          );
+        };
+        dispatch('pointerdown', 0);
+        await frame();
+        await frame();
+        for (let i = 1; i < trail.length; i++) {
+          dispatch('pointermove', i);
+          if (!burst) await frame();
+        }
+        dispatch('pointerup', trail.length - 1);
+      },
+      { trail, burst },
+    );
+    await expect.poll(() => inStore(page, (state) => state.sculpt?.past.length)).toBe(1);
+    return mesh(page);
+  };
+  const continuous = await draw(false);
+  expect(continuous.peak).toBeGreaterThan(before.peak);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => mesh(page)).toEqual(before);
+  expect(await draw(true)).toEqual(continuous);
+});
+
 test('cancels an active stroke and reopens the completed stroke from disk', async ({ page }) => {
   await openSculpt(page);
   const before = await mesh(page);

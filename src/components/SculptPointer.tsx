@@ -530,11 +530,27 @@ export function SculptPointer() {
       } while ((active.work || active.path.pending) && performance.now() < until);
       if (active.released && !active.work && !active.path.pending) detach(true);
     };
-    const schedule = () => {
+    let pending = false;
+    const schedule = (motion = false) => {
+      pending = true;
       if (frame) return;
+      // Let short pen moves reach the next draw. Spend half of the usual
+      // slice now and reserve the other half for unfinished work or a
+      // burst of further events. Only refresh after a complete dab.
+      const active = motion && stroke && !stroke.work && !stroke.released ? stroke : null;
+      const budget = active ? 3 : 6;
+      if (active) {
+        drain(active, performance.now() + budget);
+        if (!active.work && !active.path.pending) {
+          pending = false;
+          refresh();
+        }
+      }
       frame = requestAnimationFrame(() => {
         frame = 0;
-        if (stroke) drain(stroke, performance.now() + 6);
+        if (!pending) return;
+        pending = false;
+        if (stroke) drain(stroke, performance.now() + budget);
         if (stroke && (stroke.work || stroke.path.pending)) schedule();
         refresh();
       });
@@ -670,7 +686,7 @@ export function SculptPointer() {
         for (const sample of events.length ? events : [event]) stroke.path.push(sample);
       } else if (!canvas.contains(event.target as Node) || event.pointerType === 'touch') return;
       hover = event;
-      schedule();
+      schedule(!replayed);
     };
     const release = (event: PointerEvent, replayed = false) => {
       if (!replayed && queuedPointer?.down.pointerId === event.pointerId) {
