@@ -199,31 +199,44 @@ export function sliverTriangle(mesh: RefineMesh, t: number, twiceArea = 2 * tria
   return twiceArea > 0 && twiceArea < 0.04 * Math.max(length2(a, b), length2(b, c), length2(a, c));
 }
 
+// Bound each scan so an unoptimized pass during JIT compilation cannot
+// stall a whole multi-million-corner edit. Return false to stop early.
+function scanInBlocks(length: number, visit: (first: number, end: number) => void | false) {
+  const block = 32768;
+  for (let i = 0; i < length; i += block)
+    if (visit(i, Math.min(i + block, length)) === false) return false;
+  return true;
+}
+
 function trianglesAround(mesh: RefineMesh, painted?: Uint8Array) {
   const { weldedCount, triangleCount, weldOf, corners } = mesh;
   const start = new Uint32Array(weldedCount + 1);
-  for (let t = 0; t < triangleCount; t++) {
-    if (painted && !painted[t]) continue;
-    const a = weldOf[corners[t * 3]],
-      b = weldOf[corners[t * 3 + 1]],
-      c = weldOf[corners[t * 3 + 2]];
-    start[a]++;
-    if (b !== a) start[b]++;
-    if (c !== a && c !== b) start[c]++;
-  }
+  scanInBlocks(triangleCount, (first, end) => {
+    for (let t = first; t < end; t++) {
+      if (painted && !painted[t]) continue;
+      const a = weldOf[corners[t * 3]],
+        b = weldOf[corners[t * 3 + 1]],
+        c = weldOf[corners[t * 3 + 2]];
+      start[a]++;
+      if (b !== a) start[b]++;
+      if (c !== a && c !== b) start[c]++;
+    }
+  });
   for (let v = 1; v <= weldedCount; v++) start[v] += start[v - 1];
   const triangles = new Uint32Array(start[weldedCount]);
   // Fill in reverse so each list stays in triangle order and the final
   // write pointer is the start of that vertex's incidence list.
-  for (let t = triangleCount - 1; t >= 0; t--) {
-    if (painted && !painted[t]) continue;
-    const a = weldOf[corners[t * 3]],
-      b = weldOf[corners[t * 3 + 1]],
-      c = weldOf[corners[t * 3 + 2]];
-    triangles[--start[a]] = t;
-    if (b !== a) triangles[--start[b]] = t;
-    if (c !== a && c !== b) triangles[--start[c]] = t;
-  }
+  scanInBlocks(triangleCount, (first, end) => {
+    for (let t = triangleCount - 1 - first; t >= triangleCount - end; t--) {
+      if (painted && !painted[t]) continue;
+      const a = weldOf[corners[t * 3]],
+        b = weldOf[corners[t * 3 + 1]],
+        c = weldOf[corners[t * 3 + 2]];
+      triangles[--start[a]] = t;
+      if (b !== a) triangles[--start[b]] = t;
+      if (c !== a && c !== b) triangles[--start[c]] = t;
+    }
+  });
   return { triangleStart: start, trianglesOf: triangles };
 }
 
@@ -280,18 +293,21 @@ export function rebuildTopology(
   const limit = triangleCount / 8;
   let changed = triangleCount - source.triangleCount;
   if (changed > limit) return buildTopology(mesh);
-  for (let i = 0; i < last; i += 3) {
-    const a = ids[old[i]],
-      b = ids[old[i + 1]],
-      c = ids[old[i + 2]];
-    const x = weldOf[corners[i]],
-      y = weldOf[corners[i + 1]],
-      z = weldOf[corners[i + 2]];
-    if (a === x && b === y && c === z) continue;
-    if (++changed > limit) return buildTopology(mesh);
-    dirty[a] = dirty[b] = dirty[c] = 1;
-    dirty[x] = dirty[y] = dirty[z] = 1;
-  }
+  const local = scanInBlocks(source.triangleCount, (first, end) => {
+    for (let i = first * 3; i < end * 3; i += 3) {
+      const a = ids[old[i]],
+        b = ids[old[i + 1]],
+        c = ids[old[i + 2]];
+      const x = weldOf[corners[i]],
+        y = weldOf[corners[i + 1]],
+        z = weldOf[corners[i + 2]];
+      if (a === x && b === y && c === z) continue;
+      if (++changed > limit) return false;
+      dirty[a] = dirty[b] = dirty[c] = 1;
+      dirty[x] = dirty[y] = dirty[z] = 1;
+    }
+  });
+  if (!local) return buildTopology(mesh);
   for (let i = last; i < triangleCount * 3; i++) dirty[weldOf[corners[i]]] = 1;
   dirty.fill(1, source.weldedCount);
   const rows = trianglesAround(mesh);
@@ -465,14 +481,19 @@ export function moveVertex(
   mesh.touched[welded] = 1;
 }
 
-/** `array` itself when it holds `length` values, otherwise a copy with room to grow. */
+/** Grow by whole items so the next complete position, colour or face fits. */
 function room<T extends Float32Array | Float64Array | Uint32Array | Uint8Array>(
   array: T,
-  length: number,
+  count: number,
+  width = 1,
 ): T {
+  const length = count * width;
   if (array.length >= length) return array;
+  // Large cuts usually add only a small fraction of new vertices.
+  const extra =
+    array.byteLength < 1024 * 1024 ? array.length : width * Math.ceil(array.length / (8 * width));
   const grown = new (array.constructor as new (length: number) => T)(
-    Math.max(length, array.length * 2),
+    Math.max(length, array.length + extra),
   );
   grown.set(array);
   return grown;
@@ -481,7 +502,7 @@ function room<T extends Float32Array | Float64Array | Uint32Array | Uint8Array>(
 /** Appends a welded vertex at a world position, marked touched. */
 export function addWeldedVertex(mesh: RefineMesh, x: number, y: number, z: number): number {
   const welded = mesh.weldedCount++;
-  mesh.position = room(mesh.position, mesh.weldedCount * 3);
+  mesh.position = room(mesh.position, mesh.weldedCount, 3);
   mesh.touched = room(mesh.touched, mesh.weldedCount);
   mesh.crease = room(mesh.crease, mesh.weldedCount);
   mesh.crease[welded] = 0;
@@ -499,7 +520,7 @@ export function addGeometryVertex(
   mesh.weldOf = room(mesh.weldOf, mesh.vertexCount);
   mesh.weldOf[vertex] = welded;
   if (mesh.color) {
-    mesh.color = room(mesh.color, mesh.vertexCount * mesh.colorSize);
+    mesh.color = room(mesh.color, mesh.vertexCount, mesh.colorSize);
     for (let k = 0; k < mesh.colorSize; k++)
       mesh.color[vertex * mesh.colorSize + k] = color ? color[k] : 0;
   }
@@ -516,7 +537,7 @@ export function setTriangle(mesh: RefineMesh, triangle: number, a: number, b: nu
 /** Appends a triangle of three geometry vertices. */
 export function addTriangle(mesh: RefineMesh, a: number, b: number, c: number): number {
   const triangle = mesh.triangleCount++;
-  mesh.corners = room(mesh.corners, mesh.triangleCount * 3);
+  mesh.corners = room(mesh.corners, mesh.triangleCount, 3);
   setTriangle(mesh, triangle, a, b, c);
   return triangle;
 }
@@ -798,20 +819,14 @@ function fillRefinedGeometry(
   const sourceVertexCount = mesh.sourceVertexCount;
   const cornerCount = triangleCount * 3;
 
-  // The source vertex whose position and normal each geometry vertex copies, or unused when moved.
+  // Keep the first source vertex for each weld. New corners can copy its attributes.
   const representative = new Uint32Array(weldedCount).fill(unused);
-  for (let g = 0; g < sourceVertexCount; g++) {
-    const v = weldOf[g];
-    if (v !== unused && representative[v] === unused) representative[v] = g;
-  }
-  const copies = new Uint32Array(vertexCount);
-  for (let g = 0; g < vertexCount; g++) {
-    const v = weldOf[g];
-    if (v === unused) copies[g] = g;
-    else if (touched[v] || representative[v] === unused) copies[g] = unused;
-    else copies[g] = g < sourceVertexCount ? g : representative[v];
-  }
-
+  scanInBlocks(sourceVertexCount, (first, end) => {
+    for (let g = first; g < end; g++) {
+      const v = weldOf[g];
+      if (v !== unused && representative[v] === unused) representative[v] = g;
+    }
+  });
   // A touched vertex back at its source's world position writes the source's own bits.
   const e = matrixWorld.elements;
   const start = new Float64Array(3);
@@ -913,15 +928,35 @@ function fillRefinedGeometry(
     promote,
     refill ? result.attributes.normal : undefined,
   );
+
+  // Most output vertices are still in their source slots after a small cut.
+  // Seed plain arrays in bulk, then repair changed and reordered corners below.
+  const points = count >= 32768 ? packedVectors(source, 'position') : undefined;
+  const normals = points && packedVectors(source, 'normal');
+  const prefilled =
+    points &&
+    normals &&
+    sourceVertexCount <= count &&
+    points.length === 3 * sourceVertexCount &&
+    normals.length === points.length;
+  if (prefilled) {
+    outPosition.array.set(points);
+    normal.target.array.set(normals);
+  }
   for (let i = 0; i < count; i++) {
     const g = from[i];
     const v = weldOf[g];
-    if (copies[g] !== unused) position.copy(copies[g], i);
-    else if (restored[v]) position.copy(g < sourceVertexCount ? g : representative[v], i);
+    if (prefilled && g === i && g < sourceVertexCount) {
+      if (v !== unused && touched[v] && !restored[v])
+        outPosition.setXYZ(i, local[v * 3], local[v * 3 + 1], local[v * 3 + 2]);
+      continue;
+    }
+    const slot = g < sourceVertexCount || v === unused ? g : representative[v];
+    const moved = slot === unused || (v !== unused && touched[v] !== 0);
+    if (!moved || restored[v]) position.copy(slot, i);
     else outPosition.setXYZ(i, local[v * 3], local[v * 3 + 1], local[v * 3 + 2]);
-    const original = copies[g] !== unused ? copies[g] : g < sourceVertexCount ? g : unused;
-    if (original !== unused) normal.copy(original, i);
-    else if (refill) normal.target.setXYZ(i, 0, 0, 0);
+    if (!moved || g < sourceVertexCount) normal.copy(slot, i);
+    else if (refill || prefilled) normal.target.setXYZ(i, 0, 0, 0);
   }
 
   // Normal of each corner at a moved vertex: area-weighted over its fan, from positions as written.

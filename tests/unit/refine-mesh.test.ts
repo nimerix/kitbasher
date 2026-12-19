@@ -19,7 +19,9 @@ import {
   medianEdgeLength,
   moveVertex,
   rebuildTopology,
+  refillRefinedGeometry,
   setTriangle,
+  trimRefineMesh,
   vertexNormal,
   writeRefinedGeometry,
 } from '../../src/core/refine-mesh';
@@ -89,6 +91,80 @@ it('builds sorted topology for a closed mesh with two 40,000-valence vertices', 
   // A pole shares every edge with two triangles. Only its distinct
   // neighbours should reach the sort.
   expect(sortedRows).toEqual([count, count]);
+});
+
+it('keeps large cut buffers aligned and trims the working margin before undo', () => {
+  const source = new SphereGeometry(5, 255, 178).toNonIndexed();
+  const colors = new Float32Array(source.attributes.position.count * 3).fill(0.5);
+  source.setAttribute('color', new BufferAttribute(colors, 3));
+  const mesh = buildRefineMesh(source, new Matrix4());
+  const before = { ...mesh };
+  const { middle, other } = splitEdge(mesh, 1_500);
+  expect(other).toBeGreaterThanOrEqual(0);
+  const saved = trimRefineMesh(mesh);
+
+  for (const [name, stride, count] of [
+    ['position', 3, mesh.weldedCount],
+    ['color', 3, mesh.vertexCount],
+    ['corners', 3, mesh.triangleCount],
+    ['weldOf', 1, mesh.vertexCount],
+  ] as const) {
+    const original = before[name]!;
+    const grown = mesh[name]!;
+    expect(original.byteLength).toBeGreaterThanOrEqual(1024 * 1024);
+    expect(grown.length % stride).toBe(0);
+    expect(grown.length).toBeGreaterThan(count * stride);
+    expect(grown.length / stride).toBeLessThanOrEqual(
+      Math.ceil((original.length / stride) * 1.125),
+    );
+    expect(saved[name]).toHaveLength(stride * count);
+    expect(saved[name]!.buffer.byteLength).toBe(saved[name]!.byteLength);
+    if (name !== 'corners') {
+      const previous = Buffer.from(original.buffer);
+      expect(Buffer.from(saved[name]!.buffer, 0, previous.byteLength).equals(previous)).toBe(true);
+    }
+  }
+  expect(saved.weldOf[saved.corners[1_500 * 3 + 1]]).toBe(middle);
+  expect(saved.color!.at(-1)).toBe(0.5);
+  expect(saved.touched[middle]).toBe(1);
+});
+
+it('writes and refills a large split mesh without losing moved corners or source bits', () => {
+  const source = new SphereGeometry(3, 96, 64).toNonIndexed();
+  const matrix = new Matrix4().makeRotationX(0.23);
+  const normals = source.attributes.normal;
+  const words = new Uint32Array(normals.array.buffer);
+  words[0] = 0x7fc12345;
+  words[1] = 0x80000000;
+  const mesh = buildRefineMesh(source, matrix);
+  const { middle, other } = splitEdge(mesh, 1_500);
+  const topology = buildTopology(mesh);
+  const preview = writeRefinedGeometry(source, matrix, mesh, topology);
+  expect(preview.attributes.position.count).toBeGreaterThan(32_768);
+  expect(changedTriangles(source, preview, [1_500, other])).toEqual([]);
+
+  // Restore one welded vertex, move another and overwrite stale preview data.
+  const v = mesh.weldOf[1000];
+  const p = mesh.position.subarray(3 * v, 3 * v + 3);
+  moveVertex(mesh, v, p[0], p[1], p[2]);
+  mesh.position[3 * middle] += 0.01;
+  preview.attributes.position.array.fill(-1);
+  preview.attributes.normal.array.fill(-1);
+  expect(refillRefinedGeometry(preview, source, matrix, mesh, topology)).toBe(true);
+
+  // An interleaved normal takes the general per-corner copy path.
+  source.setAttribute(
+    'normal',
+    new InterleavedBufferAttribute(new InterleavedBuffer(normals.array, 3), 3, 0),
+  );
+  const expected = writeRefinedGeometry(source, matrix, mesh, topology);
+  for (const name of ['position', 'normal']) {
+    expect(
+      Buffer.from(preview.attributes[name].array.buffer).equals(
+        Buffer.from(expected.attributes[name].array.buffer),
+      ),
+    ).toBe(true);
+  }
 });
 
 it('copies only complete unchanged neighbour lists after a local cut', () => {
