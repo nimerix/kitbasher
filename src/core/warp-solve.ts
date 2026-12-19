@@ -1,4 +1,4 @@
-import { warpLinearSystem } from './warp-kernel';
+import { warpLinearSystem, warpRotations } from './warp-kernel';
 import type { Vec3 } from './types';
 import type { WarpGrid } from './warp-grid';
 
@@ -74,6 +74,8 @@ interface WarpSystem extends ReturnType<typeof warpLinearSystem> {
   freeNodes: Uint32Array;
   /** Row-major rotation matrix per node. */
   rotation: Float64Array;
+  restNodes: Float64Array;
+  local: ReturnType<typeof warpRotations>;
 }
 
 const systems = new WeakMap<WarpGrid, WarpSystem>();
@@ -233,6 +235,21 @@ function sameKey(a: Float64Array, b: number[]) {
   return true;
 }
 
+// Rest edges, weights and the matrix must refer to the same pose even when
+// an existing grid is rebound. Targets can move without rebuilding any of them.
+function systemFor(grid: WarpGrid, restNodes: Float64Array, key: number[], guides: number[]) {
+  let system = systems.get(grid);
+  if (
+    system?.restNodes !== restNodes ||
+    !sameKey(system.key, key) ||
+    !sameKey(system.guideKey, guides)
+  ) {
+    system = buildSystem(grid, restNodes, key, guides);
+    systems.set(grid, system);
+  }
+  return system;
+}
+
 function buildSystem(
   grid: WarpGrid,
   restNodes: Float64Array,
@@ -240,7 +257,7 @@ function buildSystem(
   guides: number[],
 ): WarpSystem {
   const { fixed, edgeStart, edges } = grid;
-  const { edgeWeight, stiffness } = stretchFrame(grid, restNodes);
+  const { edge, edgeWeight, stiffness } = stretchFrame(grid, restNodes);
   const count = fixed.length;
   const row = new Int32Array(count).fill(-1);
   let free = 0;
@@ -303,13 +320,17 @@ function buildSystem(
     rowStart[k + 1] = columns.length;
   }
 
+  const linear = warpLinearSystem(diagonal, rowStart, columns, values);
+  const local = warpRotations(grid, freeNodes, edge, edgeWeight, linear.rhs.buffer.byteLength);
   return {
+    ...linear,
+    local,
+    restNodes,
     key: Float64Array.from(key),
     guideKey: Float64Array.from(guides),
     row,
     freeNodes,
-    ...warpLinearSystem(diagonal, rowStart, columns, values),
-    rotation: new Float64Array(count * 9),
+    rotation: local?.rotation ?? new Float64Array(count * 9),
   };
 }
 
@@ -332,18 +353,10 @@ export function writeRotation(
   out[o + 8] = 1 - 2 * (x * x + y * y);
 }
 
-/** Right-hand side for the current rotations and targets. */
-function assemble(
-  grid: WarpGrid,
-  system: WarpSystem,
-  restNodes: Float64Array,
-  constraints: WarpConstraint[],
-  terms: ConstraintTerm[],
-  guides: WarpGuides | undefined,
-) {
+function assembleEdges(grid: WarpGrid, system: WarpSystem, restNodes: Float64Array) {
   const { edgeStart, edges } = grid;
   const { edgeWeight } = stretchFrame(grid, restNodes);
-  const { key, row, freeNodes, rotation: R, rhs } = system;
+  const { freeNodes, rotation: R, rhs } = system;
   // Edges in both directions: Σ_j w_ij (R_i + R_j − 2I)(g_i − g_j).
   for (let k = 0; k < freeNodes.length; k++) {
     const i = freeNodes[k];
@@ -375,6 +388,20 @@ function assemble(
     rhs[k * 3 + 1] = by + R[m + 3] * sx + R[m + 4] * sy + R[m + 5] * sz - 2 * sy;
     rhs[k * 3 + 2] = bz + R[m + 6] * sx + R[m + 7] * sy + R[m + 8] * sz - 2 * sz;
   }
+}
+
+/** Right-hand side for the current rotations and targets. */
+function assemble(
+  grid: WarpGrid,
+  system: WarpSystem,
+  restNodes: Float64Array,
+  constraints: WarpConstraint[],
+  terms: ConstraintTerm[],
+  guides: WarpGuides | undefined,
+) {
+  const { key, row, rotation: R, rhs, local } = system;
+  if (local) local.assemble(rhs);
+  else assembleEdges(grid, system, restNodes);
 
   // Constraints: λ a_k (t − Σ_k a_k g_k − Σ_n R_n r_n), the skinned point at rest displacement.
   for (let i = 0, c = 0; i < key.length; c++) {
@@ -774,6 +801,7 @@ function fitRotations(
   const { edgeStart, edges } = grid;
   const { freeNodes, rotation } = system;
   const { positions: P, rotations: Q } = state;
+  if (system.local?.fit(P, Q, rotationIterations)) return;
   const { edge, edgeWeight } = stretchFrame(grid, restNodes);
   for (let k = 0; k < freeNodes.length; k++) {
     const i = freeNodes[k];
@@ -888,9 +916,7 @@ export function warpResponse(
 ): Float64Array {
   const { key } = constraintTerms(constraints, grid, restNodes);
   const guiding = guideKey(guides);
-  let system = systems.get(grid);
-  if (!system || !sameKey(system.key, key) || !sameKey(system.guideKey, guiding))
-    systems.set(grid, (system = buildSystem(grid, restNodes, key, guiding)));
+  const system = systemFor(grid, restNodes, key, guiding);
   const cached = responses.get(system);
   if (
     cached &&
@@ -1002,9 +1028,7 @@ export function solveWarp(
   const { key, terms } = constraintTerms(constraints, grid, restNodes);
   const guiding = guideKey(guides);
   if (!key.length && !guiding.length && !grid.fixed.includes(1)) return 0;
-  let system = systems.get(grid);
-  if (!system || !sameKey(system.key, key) || !sameKey(system.guideKey, guiding))
-    systems.set(grid, (system = buildSystem(grid, restNodes, key, guiding)));
+  const system = systemFor(grid, restNodes, key, guiding);
 
   const { fixed } = grid;
   const { freeNodes, rotation, x } = system;

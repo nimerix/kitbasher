@@ -14,7 +14,7 @@ export function kernelFactory(binary: string) {
       }
       const memory = new WebAssembly.Memory({ initial: 1 + Math.ceil(bytes / page) });
       const instance = new WebAssembly.Instance(compiled, {
-        env: { memory, hypot: Math.hypot },
+        env: { memory, hypot: Math.hypot, sin: Math.sin, cos: Math.cos },
       });
       return { buffer: memory.buffer, exports: instance.exports };
     } catch {

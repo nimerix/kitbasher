@@ -31,7 +31,7 @@ for (const [name, exports] of Object.entries({
   ],
   spatial: ['build', 'refit'],
   topology: ['weld', 'fits', 'normals', 'extents', 'radius2'],
-  warp: ['solve', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
+  warp: ['solve', 'assemble', 'rotate', 'nearest', 'normalSum', 'flat', 'skin', 'localize'],
 })) {
   const dir = mkdtempSync(join(tmpdir(), `kitbasher-${name}-`));
   const object = join(dir, 'kernel.o');
@@ -75,7 +75,7 @@ for (const [name, exports] of Object.entries({
     const bytes = readFileSync(wasm);
     const memory = new WebAssembly.Memory({ initial: 2 });
     const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), {
-      env: { memory, hypot: Math.hypot },
+      env: { memory, hypot: Math.hypot, sin: Math.sin, cos: Math.cos },
     });
     if (instance.exports.__heap_base.value > 65536)
       throw new Error(name + ' kernel exceeds its reserved page');

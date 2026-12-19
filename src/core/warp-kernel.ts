@@ -1,3 +1,4 @@
+import type { WarpGrid } from './warp-grid';
 import type { WarpModel } from './warp-model';
 import { kernelFactory, page } from './geometry-kernel';
 import binary from './warp-wasm';
@@ -58,6 +59,99 @@ export function warpLinearSystem(
         )
     : null;
   return { diagonal, inverseDiagonal, rowStart, columns, values, rhs, x, r, p, q, run };
+}
+
+/** The directed edges and their weights are constant across iterations.
+ * Store them with the rotation matrices. The host still owns the constraints
+ * and the authoritative positions and quaternions for the current gesture. */
+export function warpRotations(
+  grid: WarpGrid,
+  free: Uint32Array,
+  vectors: Float64Array,
+  weights: Float64Array,
+  used: number,
+) {
+  const { fixed, edgeStart, edges } = grid;
+  const n = fixed.length;
+  if (
+    free.length < 128 ||
+    edgeStart.length !== n + 1 ||
+    edgeStart[0] !== 0 ||
+    edgeStart[n] !== edges.length ||
+    vectors.length !== edges.length * 3 ||
+    weights.length !== edges.length
+  )
+    return null;
+  const bytes =
+    8 * (16 * n + vectors.length + 3 * free.length) +
+    free.byteLength +
+    edgeStart.byteLength +
+    edges.byteLength;
+  const kernel = createKernel(bytes, used);
+  if (!kernel) return null;
+  const { buffer } = kernel;
+  let offset = page;
+  const doubles = (length: number) => {
+    const view = new Float64Array(buffer, offset, length);
+    offset += view.byteLength;
+    return view;
+  };
+  const copy = (array: Uint32Array) => {
+    const address = offset;
+    new Uint32Array(buffer, offset, array.length).set(array);
+    offset += array.byteLength;
+    return address;
+  };
+  const rotation = doubles(n * 9),
+    points = doubles(n * 3),
+    quaternions = doubles(n * 4),
+    weighted = doubles(vectors.length),
+    contributions = doubles(3 * free.length);
+  for (const i of free) if (i >= n) return null;
+  for (let i = 0; i < n; i++) if (edgeStart[i + 1] < edgeStart[i]) return null;
+  for (let e = 0; e < edges.length; e++) {
+    if (edges[e] >= n) return null;
+    for (let d = 0; d < 3; d++) weighted[e * 3 + d] = weights[e] * vectors[e * 3 + d];
+  }
+  const nodes = copy(free),
+    starts = copy(edgeStart),
+    neighbors = copy(edges);
+  const assemble = kernel.exports.assemble as (...args: number[]) => void;
+  const rotate = kernel.exports.rotate as (...args: number[]) => void;
+  return {
+    rotation,
+    assemble(rhs: Float64Array) {
+      assemble(
+        free.length,
+        nodes,
+        starts,
+        neighbors,
+        weighted.byteOffset,
+        rotation.byteOffset,
+        contributions.byteOffset,
+      );
+      rhs.set(contributions);
+    },
+    fit(positions: Float64Array, rotations: Float64Array, steps: number) {
+      if (positions.length !== points.length || rotations.length !== quaternions.length)
+        return false;
+      points.set(positions);
+      quaternions.set(rotations);
+      rotate(
+        free.length,
+        nodes,
+        starts,
+        neighbors,
+        weighted.byteOffset,
+        rotation.byteOffset,
+        points.byteOffset,
+        quaternions.byteOffset,
+        steps,
+      );
+      rotations.set(quaternions);
+      return true;
+    },
+  };
 }
 
 /** Preserve the same order for equally distant nodes. Compute edge lengths

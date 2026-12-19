@@ -12,12 +12,15 @@ static inline Point multiply(u32 count, const double *diagonal,
                              const u32 *start, const u32 *columns,
                              const double *values, const Point *p, Point *q) {
     Point dot = {0, 0, 0};
+    u32 end = start[0];
     for (u32 i = 0; i < count; i++) {
         const Point a = p[i];
         Point v;
         v.xy = diagonal[i]*a.xy;
         v.z = diagonal[i]*a.z;
-        for (u32 e = start[i]; e < start[i+1]; e++) {
+        const u32 begin = end;
+        end = start[i+1];
+        for (u32 e = begin; e < end; e++) {
             const Point b = p[columns[e]];
             v.xy += values[e]*b.xy;
             v.z += values[e]*b.z;
@@ -87,6 +90,157 @@ void solve(u32 count, const double *diagonal, const double *inverse,
         for (u32 i = 0; i < count; i++) {
             p[i].xy = q[i].xy+(Pair){bx,by}*p[i].xy;
             p[i].z = q[i].z + bz*p[i].z;
+        }
+    }
+}
+
+
+// Use the same functions as the host for the less common large rotations.
+__attribute__((import_module("env"), import_name("sin"))) extern double hostSin(double);
+__attribute__((import_module("env"), import_name("cos"))) extern double hostCos(double);
+
+typedef struct {
+    Point a, b, c;
+} Matrix;
+typedef struct {
+    double x, y, z, w;
+} Quaternion;
+
+static inline Matrix toMatrix(Quaternion q) {
+    const double x = q.x, y = q.y, z = q.z, w = q.w;
+    return (Matrix){
+        {1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)},
+        {2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)},
+        {2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)},
+    };
+}
+
+static inline double dot(Point a, Point b) {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+}
+
+// Include the initial summand to keep the same addition order as the host.
+static inline double component(double start, Point r, Point sum, double rest) {
+    return start + r.x * sum.x + r.y * sum.y + r.z * sum.z - 2 * rest;
+}
+
+// Directed edge terms only. The host adds the handle and guide terms.
+void assemble(u32 count, const u32 *free, const u32 *start, const u32 *edges, const Point *weighted,
+              const Matrix *rotation, Point *rhs) {
+    for (u32 k = 0; k < count; k++) {
+        u32 i = free[k];
+        Point sum = {0}, value = {0};
+        for (u32 e = start[i]; e < start[i + 1]; e++) {
+            const Point w = weighted[e];
+            const Matrix r = rotation[edges[e]];
+            sum.xy += w.xy;
+            sum.z += w.z;
+            value.x += dot(r.a, w);
+            value.y += dot(r.b, w);
+            value.z += dot(r.c, w);
+        }
+        const Matrix r = rotation[i];
+        rhs[k] = (Point){component(value.x, r.a, sum, sum.x), component(value.y, r.b, sum, sum.y),
+                         component(value.z, r.c, sum, sum.z)};
+    }
+}
+
+// Compute the three rows of the deformation covariance in edge order.
+// Vectorize within a row since different nodes can have different valences.
+typedef struct {
+    Pair x, y, z;
+} PairedRow;
+typedef struct {
+    Pair x, y, z, w;
+} PairedQuaternion;
+typedef long long Mask __attribute__((vector_size(16), aligned(8)));
+static inline PairedRow pairRows(Point a, Point b) {
+    return (PairedRow){{a.x, b.x}, {a.y, b.y}, {a.z, b.z}};
+}
+
+static inline Matrix covariance(u32 i, const u32 *start, const u32 *edges, const Point *weighted,
+                                const Point *p) {
+    const Point pi = p[i];
+    Point a = {0}, b = {0}, c = {0};
+    for (u32 e = start[i]; e < start[i + 1]; e++) {
+        const Point w = weighted[e], pj = p[edges[e]];
+        const double dx = pi.x - pj.x, dy = pi.y - pj.y, dz = pi.z - pj.z;
+        a.xy += dx * w.xy;
+        a.z += dx * w.z;
+        b.xy += dy * w.xy;
+        b.z += dy * w.z;
+        c.xy += dz * w.xy;
+        c.z += dz * w.z;
+    }
+    return (Matrix){a, b, c};
+}
+// Fit two independent nodes at a time. A converged lane must keep its
+// exact quaternion while the other continues to iterate.
+static inline Pair keepConverged(Mask stop, Pair old, Pair update) {
+    return (Pair)(((Mask)old & stop) | ((Mask)update & ~stop));
+}
+
+void rotate(u32 count, const u32 *free, const u32 *start, const u32 *edges, const Point *weighted,
+            Matrix *rotation, const Point *p, Quaternion *quaternions, u32 steps) {
+    for (u32 k = 0; k < count; k += 2) {
+        // Duplicate the odd final node without touching a sentinel or an extra row.
+        const u32 i = free[k], j = free[k + 1 < count ? k + 1 : k];
+        const Matrix one = covariance(i, start, edges, weighted, p),
+                     two = covariance(j, start, edges, weighted, p);
+        const PairedRow a = pairRows(one.a, two.a), b = pairRows(one.b, two.b),
+                        c = pairRows(one.c, two.c);
+        const Quaternion l = quaternions[i], r = quaternions[j];
+        PairedQuaternion q = {{l.x, r.x}, {l.y, r.y}, {l.z, r.z}, {l.w, r.w}};
+        for (u32 s = 0; s < steps; s++) {
+            const PairedRow x = {1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y - q.z * q.w),
+                                 2.0 * (q.x * q.z + q.y * q.w)};
+            const PairedRow y = {2.0 * (q.x * q.y + q.z * q.w), 1.0 - 2.0 * (q.x * q.x + q.z * q.z),
+                                 2.0 * (q.y * q.z - q.x * q.w)};
+            const PairedRow z = {2.0 * (q.x * q.z - q.y * q.w), 2.0 * (q.y * q.z + q.x * q.w),
+                                 1.0 - 2.0 * (q.x * q.x + q.y * q.y)};
+            // Same rotation update, order of additions and small-angle branch
+            // as fitRotations in warp-solve.ts. No contraction or reassociation.
+            const Pair scale =
+                (Pair){1, 1} / (__builtin_elementwise_abs(x.x * a.x + y.x * b.x + z.x * c.x +
+                                                          x.y * a.y + y.y * b.y + z.y * c.y +
+                                                          x.z * a.z + y.z * b.z + z.z * c.z) +
+                                1e-9);
+            const Pair ox =
+                (y.x * c.x - z.x * b.x + y.y * c.y - z.y * b.y + y.z * c.z - z.z * b.z) * scale;
+            const Pair oy =
+                (z.x * a.x - x.x * c.x + z.y * a.y - x.y * c.y + z.z * a.z - x.z * c.z) * scale;
+            const Pair oz =
+                (x.x * b.x - y.x * a.x + x.y * b.y - y.y * a.y + x.z * b.z - y.z * a.z) * scale;
+            const Pair angle = __builtin_elementwise_sqrt(ox * ox + oy * oy + oz * oz);
+            const Mask stop = angle < (Pair){1e-9, 1e-9};
+            if (stop[0] && stop[1])
+                break;
+            const Pair square = angle * angle;
+            Pair sine = 0.5 - square / 48.0, pw = 1.0 - square / 8.0;
+            for (u32 lane = 0; lane < 2; lane++) {
+                if (!(angle[lane] < 1e-3)) {
+                    sine[lane] = hostSin(angle[lane] / 2) / angle[lane];
+                    pw[lane] = hostCos(angle[lane] / 2);
+                }
+            }
+            const Pair px = ox * sine, py = oy * sine, pz = oz * sine;
+            const Pair nx = pw * q.x + px * q.w + py * q.z - pz * q.y;
+            const Pair ny = pw * q.y - px * q.z + py * q.w + pz * q.x;
+            const Pair nz = pw * q.z + px * q.y - py * q.x + pz * q.w;
+            const Pair nw = pw * q.w - px * q.x - py * q.y - pz * q.z;
+            const Pair length = __builtin_elementwise_sqrt(nx * nx + ny * ny + nz * nz + nw * nw);
+
+            q = (PairedQuaternion){
+                keepConverged(stop, q.x, nx / length), keepConverged(stop, q.y, ny / length),
+                keepConverged(stop, q.z, nz / length), keepConverged(stop, q.w, nw / length)};
+        }
+        if (start[i] != start[i + 1]) {
+            quaternions[i] = (Quaternion){q.x[0], q.y[0], q.z[0], q.w[0]};
+            rotation[i] = toMatrix(quaternions[i]);
+        }
+        if (j != i && start[j] != start[j + 1]) {
+            quaternions[j] = (Quaternion){q.x[1], q.y[1], q.z[1], q.w[1]};
+            rotation[j] = toMatrix(quaternions[j]);
         }
     }
 }

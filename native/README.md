@@ -71,6 +71,11 @@ after editing any of the following sources.
   It also refits indexed geometry in reverse node order. Only a complete
   refit is copied back to the original tree.
 - `warp.c` binds and solves a deformation grid and evaluates drag previews.
+  The local step processes two independent rotations at a time, preserving
+  the original order of accumulation and each node's convergence test. It
+  uses the host sine and cosine functions for larger angles. Edge weights
+  and rotation matrices belong to the current rest pose. The matrix and
+  rotation workspaces share the 128 MiB kernel allocation limit.
 
 The script needs Clang with a wasm32 target and `wasm-ld`. Set `CLANG` and
 `WASM_LD` to override their paths. Keep the default floating-point order
