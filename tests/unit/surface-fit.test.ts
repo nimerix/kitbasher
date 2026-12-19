@@ -11,7 +11,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { partMatrix, partPivot, poseAtPivot, transformFromMatrix } from '../../src/core/geometry';
 import { surfaceAlignment, surfaceResidual } from '../../src/core/surface-fit';
-import { facesUnderBrush, readFace } from '../../src/core/surfaces';
+import { facesUnderBrush, patchFaceOrder, readFace } from '../../src/core/surfaces';
 import { solveAlignment } from '../../src/core/alignment';
 import { anchorError } from '../../src/core/constraints';
 import { selectionOrbitCenter } from '../../src/core/navigation';
@@ -105,6 +105,17 @@ const original = useEditor.getState();
 afterEach(() => useEditor.setState(original));
 
 describe('painted contact fitting', () => {
+  it('keeps first-occurrence order for sparse and dense patches and validates before narrowing indices', () => {
+    const { geometry } = fixture(false, 10);
+    const faces = [11, 94, 20, 11, 20, 17];
+    for (const ordered of [faces, Array.from({ length: 100 }, () => faces).flat()]) {
+      const before = ordered.slice();
+      expect(Array.from(patchFaceOrder(geometry, ordered, 'missing'))).toEqual([11, 94, 20, 17]);
+      expect(ordered).toEqual(before);
+      for (const bad of [2 ** 32, 1.75, NaN, -1, 800])
+        expect(() => patchFaceOrder(geometry, [...ordered, bad], 'missing')).toThrow('missing');
+    }
+  });
   it('recovers a rigid placement from painted surfaces with different tessellation and opposite normals', () => {
     const { source, target, op } = setup(4, 11);
     source.position = [-20, 14, -8];

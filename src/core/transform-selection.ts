@@ -1,6 +1,7 @@
 import { Quaternion, Vector3 } from 'three';
-import { isJointConnected, translationIsPinned } from './constraints';
+import { isJointConnected, selectionIsPinned } from './constraints';
 import { partPivot, quat, radians, sceneBounds, vec } from './geometry';
+import { partIds } from './part-tree';
 import { hiddenByIsolation } from './isolation';
 import type { TransformPatch } from './free-transform';
 import type { useEditor } from './store';
@@ -84,7 +85,7 @@ export function transformSelection(state: TransformState, tool: Tool) {
   const { scene, selected, view } = state;
   const parts = scene.parts.filter(
     (part) =>
-      selected.includes(part.id) &&
+      partIds(selected).has(part.id) &&
       part.visible &&
       !part.locked &&
       !hiddenByIsolation(state.isolated, state.nearbyParts, part.id),
@@ -128,8 +129,7 @@ export function transformSelection(state: TransformState, tool: Tool) {
           ? 'Pick a pivot on the model or press Escape to return.'
           : state.navigationMode || state.temporaryOrbit
             ? 'Finish camera navigation to adjust parts.'
-            : tool === 'translate' &&
-                parts.some((part) => translationIsPinned(scene.parts, scene.joints, part.id))
+            : tool === 'translate' && selectionIsPinned(scene.parts, scene.joints, parts)
               ? 'A locked connected part prevents movement. Unlock it or turn Keep connected off.'
               : tool === 'rotate' && locks?.every(Boolean)
                 ? 'All joint rotation axes are locked. Free an axis in Connections.'

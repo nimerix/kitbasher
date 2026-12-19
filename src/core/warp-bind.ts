@@ -1,6 +1,7 @@
+import { nearestWarpNodes } from './warp-kernel';
 import type { Vec3 } from './types';
 import type { WarpGrid } from './warp-grid';
-import { WarpRole, regionTriangleOf, type WarpRegion } from './warp-region';
+import { WarpRole, regionTriangleOf, type WarpGridRegion, type WarpRegion } from './warp-region';
 
 export const warpBindingNodes = 4;
 
@@ -55,7 +56,9 @@ class MinHeap {
     for (;;) {
       let c = 2 * i + 1;
       if (c >= last) break;
-      if (c + 1 < last && this.dist[c + 1] < this.dist[c]) c++;
+      // The slot after a lone left child still holds d, so choosing it
+      // ends this sift at the same position.
+      c += Number(this.dist[c + 1] < this.dist[c]);
       if (this.dist[c] >= d) break;
       this.dist[i] = this.dist[c];
       this.vertex[i] = this.vertex[c];
@@ -68,14 +71,14 @@ class MinHeap {
   }
 }
 
-export function bindRegion(
-  region: WarpRegion,
+function nearestNodes(
+  region: WarpGridRegion,
   grid: WarpGrid,
   restWorld: Float32Array | Float64Array,
-): WarpBinding {
-  const { weldedCount, role, adjacencyStart, adjacency } = region;
+) {
+  const { weldedCount, adjacencyStart, adjacency } = region;
   const slots = K + 1;
-  const foundNode = new Uint32Array(weldedCount * slots).fill(none);
+  const foundNode = new Uint32Array(weldedCount * slots);
   const foundDist = new Float32Array(weldedCount * slots);
   const count = new Uint8Array(weldedCount);
 
@@ -103,6 +106,19 @@ export function bindRegion(
     }
   }
 
+  return { foundNode, foundDist, count };
+}
+
+export function bindRegion(
+  region: WarpGridRegion,
+  grid: WarpGrid,
+  restWorld: Float32Array | Float64Array,
+): WarpBinding {
+  const { weldedCount, role, adjacencyStart, adjacency } = region;
+  const slots = K + 1;
+  const { foundNode, foundDist, count } =
+    nearestWarpNodes(adjacencyStart, adjacency, grid.nodes, restWorld, slots) ??
+    nearestNodes(region, grid, restWorld);
   const node = new Uint32Array(weldedCount * K).fill(none);
   const weight = new Float32Array(weldedCount * K);
   const normals = restNormals(region, restWorld);
@@ -137,11 +153,12 @@ export function bindRegion(
   }
 
   // The trapezoid offsets use the stored weights, so a rigid motion of every node stays rigid.
-  const baseOf = new Float64Array(weldedCount * 3);
+  const baseOf = new Float64Array(restWorld.subarray(0, weldedCount * 3));
   const half = new Float64Array(grid.nodes.length * 3);
   for (let n = 0; n < grid.nodes.length; n++)
     for (let a = 0; a < 3; a++) half[n * 3 + a] = 0.5 * restWorld[grid.nodes[n] * 3 + a];
   for (let v = 0; v < weldedCount; v++) {
+    if (!count[v] || role[v] === WarpRole.Outside) continue;
     let x = 0,
       y = 0,
       z = 0,
@@ -166,17 +183,13 @@ export function bindRegion(
       baseOf[o] = restWorld[o] - x / sum;
       baseOf[o + 1] = restWorld[o + 1] - y / sum;
       baseOf[o + 2] = restWorld[o + 2] - z / sum;
-    } else {
-      baseOf[o] = restWorld[o];
-      baseOf[o + 1] = restWorld[o + 1];
-      baseOf[o + 2] = restWorld[o + 2];
     }
   }
   return { node, weight, base: baseOf, half };
 }
 
 /** Area-weighted rest normal of each welded vertex over the region's triangles, unnormalized. */
-function restNormals(region: WarpRegion, restWorld: Float32Array | Float64Array) {
+function restNormals(region: WarpGridRegion, restWorld: Float32Array | Float64Array) {
   const { triangles } = region;
   const normals = new Float64Array(region.weldedCount * 3);
   for (let i = 0; i < triangles.length; i += 3) {

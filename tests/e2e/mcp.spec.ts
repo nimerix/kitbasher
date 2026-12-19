@@ -669,11 +669,82 @@ async function captureStaleSharedStream(page: Page) {
   });
 }
 
-test('recovers a shared scene after a mesh download fails during initial sync', async ({
+test('compresses large edits when the live host supports them', async ({ page }) => {
+  await call('add_parts', {
+    parts: Array.from({ length: 100 }, (_, i) => ({
+      name: 'Assembly piece ' + i,
+      position: [i, 0, 0],
+      shapes: [{ type: 'box', size: [1, 1, 1] }],
+    })),
+  });
+  const { url } = await call('open_live_view', { open_browser: false });
+  await page.goto(url);
+  await expect(page.locator('.part-row')).toHaveCount(100);
+  const rename = async (name: string) => {
+    await page.getByTitle('Rename assembly').click();
+    const field = page.getByRole('textbox', { name: 'Assembly name' });
+    await field.fill(name);
+    const posted = page.waitForResponse(/\/live\/edit$/);
+    await field.press('Enter');
+    const response = await posted;
+    expect(response.ok()).toBe(true);
+    expect((await call('get_scene')).name).toBe(name);
+    return response.request().headers()['content-encoding'];
+  };
+  expect(await rename('Compressed')).toBe('gzip');
+});
+
+test('retries only unconfirmed groups after a partial batch upload', async ({ page }) => {
+  await call('new_scene', { name: 'Shared batch' });
+  const { url } = await call('open_live_view', { open_browser: false });
+  const attempts = new Map<string, number>();
+  const encodings = new Set<string | undefined>();
+  let failed: string | undefined;
+  await page.route(/\/live\/geometry\//, async (route) => {
+    const request = route.request();
+    if (request.method() !== 'POST') return route.continue();
+    encodings.add(request.headers()['content-encoding']);
+    const key = request.url();
+    attempts.set(key, (attempts.get(key) ?? 0) + 1);
+    if (!failed && attempts.size === 2) {
+      failed = key;
+      return route.fulfill({ status: 502, body: 'Temporarily unavailable' });
+    }
+    return route.continue();
+  });
+  await page.goto(url);
+  await expect(page.getByText('Shared with agent')).toBeVisible();
+  const box = new Mesh(new BoxGeometry(6, 6, 6, 8, 8, 8));
+  const buffer = Buffer.from(new STLExporter().parse(box, { binary: true }).buffer);
+  await page.getByRole('button', { name: 'Import parts', exact: true }).click();
+  await page.getByLabel('Choose model files').setInputFiles(
+    Array.from({ length: 40 }, (_, i) => ({
+      name: `box-${i}.stl`,
+      mimeType: 'model/stl',
+      buffer,
+    })),
+  );
+  await page.getByRole('dialog').getByRole('button', { name: 'Import parts', exact: true }).click();
+  await expect.poll(async () => (await call('get_scene')).part_count).toBe(40);
+  expect(attempts.size).toBeGreaterThan(1);
+  expect(attempts.size).toBeLessThan(40);
+  const keys = [...attempts.keys()].flatMap((url) => url.split('/').at(-1)!.split(','));
+  expect(keys).toHaveLength(40);
+  expect(new Set(keys).size).toBe(40);
+  expect([...encodings]).toEqual(['gzip']);
+  expect(failed).toBeDefined();
+  for (const [key, count] of attempts) expect(count).toBe(key === failed ? 2 : 1);
+  await expect(page.locator('.part-row')).toHaveCount(40);
+});
+
+test('recovers a shared scene after a grouped mesh download fails during initial sync', async ({
   page,
 }) => {
   await call('add_parts', {
-    parts: [{ id: 'block', name: 'Shared block', shapes: [{ type: 'box', size: [8, 6, 4] }] }],
+    parts: [
+      { id: 'block', name: 'Shared block', shapes: [{ type: 'box', size: [8, 6, 4] }] },
+      { id: 'cap', name: 'Cap', shapes: [{ type: 'box', size: [10, 2, 5] }] },
+    ],
   });
   const { url } = await call('open_live_view', { open_browser: false });
   const attempts: string[] = [];
@@ -691,6 +762,8 @@ test('recovers a shared scene after a mesh download fails during initial sync', 
   await page.goto(url);
   await expect(page.locator(part('Shared block'))).toBeVisible();
   await expect(page.getByText('Shared with agent')).toBeVisible();
+  await expect(page.locator(part('Cap'))).toBeVisible();
+  expect(attempts[0].split(',')).toHaveLength(2);
   expect(attempts).toEqual([attempts[0], attempts[0]]);
   expect(streams).toBe(3);
 });

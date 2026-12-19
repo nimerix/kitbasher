@@ -1,12 +1,33 @@
 import { uid } from './geometry';
 import type { Part, PartGroup, SceneDocument } from './types';
 
+// Selections and isolation lists are immutable editor snapshots. Share each
+// lookup table across the viewport, annotations and the tree.
+const membership = new WeakMap<readonly string[], ReadonlySet<string>>();
+export function partIds(ids: readonly string[]) {
+  let set = membership.get(ids);
+  if (!set) {
+    set = new Set(ids);
+    membership.set(ids, set);
+  }
+  return set;
+}
+
+/** Index a snapshot when a command looks up many part ids. */
+export function partLookup(parts: Part[], lookups: number) {
+  if (lookups <= 4) return (id: string) => parts.find((part) => part.id === id);
+  const byId = new Map(parts.map((part) => [part.id, part]));
+  return (id: string) => byId.get(id);
+}
+
 type GroupedScene = Pick<SceneDocument, 'parts' | 'groups'>;
 
 /** The scene's groups that have parts. A part's `groupId` that names no group is ignored. */
 export function liveGroups(scene: GroupedScene): PartGroup[] {
-  const used = new Set(scene.parts.flatMap((part) => (part.groupId ? [part.groupId] : [])));
-  return (scene.groups ?? []).filter((group) => used.has(group.id));
+  if (!scene.groups?.length) return [];
+  const used = new Set<string>();
+  for (const part of scene.parts) if (part.groupId) used.add(part.groupId);
+  return scene.groups.filter((group) => used.has(group.id));
 }
 
 /** The group a part belongs to. */
@@ -16,13 +37,13 @@ export function groupOf(scene: GroupedScene, part: Part | undefined) {
 
 /** These parts and every other part of their groups, the given ones first. */
 export function withGroups(scene: GroupedScene, ids: string[]) {
+  if (!scene.groups?.length) return [...ids];
   const chosen = new Set(ids);
-  const groups = new Set(
-    scene.parts.flatMap((part) => {
-      const group = chosen.has(part.id) ? groupOf(scene, part) : undefined;
-      return group ? [group.id] : [];
-    }),
-  );
+  const groups = new Set<string>();
+  const known = new Set(scene.groups.map((group) => group.id));
+  for (const part of scene.parts) {
+    if (part.groupId && chosen.has(part.id) && known.has(part.groupId)) groups.add(part.groupId);
+  }
   const others = scene.parts.filter(
     (part) => !chosen.has(part.id) && part.groupId && groups.has(part.groupId),
   );
@@ -62,8 +83,10 @@ export function canGroup(scene: GroupedScene, ids: string[]) {
 
 /** Whether any of these parts is in a group. */
 export function canUngroup(scene: GroupedScene, ids: string[]) {
+  if (!scene.groups?.length) return false;
   const chosen = new Set(ids);
-  return scene.parts.some((part) => chosen.has(part.id) && !!groupOf(scene, part));
+  const known = new Set(scene.groups.map((group) => group.id));
+  return scene.parts.some((part) => part.groupId && chosen.has(part.id) && known.has(part.groupId));
 }
 
 /** Puts these parts in a new group, taking them out of any group they were in. */
@@ -118,8 +141,11 @@ export function partTree(scene: GroupedScene, query = ''): PartTreeEntry[] {
   const groups = new Map(liveGroups(scene).map((group) => [group.id, group]));
   const members = new Map<string, Part[]>();
   for (const part of scene.parts)
-    if (part.groupId && groups.has(part.groupId))
-      members.set(part.groupId, [...(members.get(part.groupId) ?? []), part]);
+    if (part.groupId && groups.has(part.groupId)) {
+      const list = members.get(part.groupId);
+      if (list) list.push(part);
+      else members.set(part.groupId, [part]);
+    }
   const entries: PartTreeEntry[] = [];
   const placed = new Set<string>();
   for (const part of scene.parts) {
@@ -153,11 +179,18 @@ export function selectionRange(
   anchor: string | null | undefined,
   target: string[],
 ) {
-  const at = target.map((id) => order.indexOf(id)).filter((index) => index >= 0);
   const from = anchor ? order.indexOf(anchor) : -1;
-  if (!at.length || from < 0) return target;
-  const low = Math.min(from, ...at),
-    high = Math.max(from, ...at);
+  if (from < 0) return target;
+  const pending = new Set(target);
+  const count = pending.size;
+  let low = from,
+    high = from;
+  for (let i = 0; pending.size && i < order.length; i++) {
+    if (!pending.delete(order[i])) continue;
+    low = Math.min(low, i);
+    high = Math.max(high, i);
+  }
+  if (pending.size === count) return target;
   const range = order.slice(low, high + 1);
   if (from === high) return range.reverse();
   return [order[from], ...range.filter((id) => id !== order[from])];

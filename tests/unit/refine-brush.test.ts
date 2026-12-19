@@ -3,7 +3,7 @@ import { applyEdge, solveEdge } from '../../src/core/refine-edge';
 import { creaseInput, flattenDab, smoothDab } from '../../src/core/refine-brush';
 import type { GuidePoint } from '../../src/core/refine-band';
 import { type RefineMesh, cloneRefineMesh, weldedCorner } from '../../src/core/refine-mesh';
-import { trianglesUnderBrush, verticesUnderBrush } from '../../src/core/refine-paint';
+import { slotsFor, trianglesUnderBrush, verticesUnderBrush } from '../../src/core/refine-paint';
 import type { Vec3 } from '../../src/core/types';
 import { chainPieces, modelOf, pointOn } from '../helpers/refine';
 import {
@@ -168,6 +168,19 @@ describe('Refine brushes', () => {
       0.5 * rippleAmplitude(model.mesh, 3, capAt([0, 3, 0], 0.4)),
     );
     expect(movedOutsideRadius(model.mesh, out, [0, 3, 0], 0.8)).toBe(0);
+  });
+
+  it('releases the outer smoothing ring before a different brush reuses the topology', () => {
+    const { mesh, topology } = modelOf(rippledSphere(3));
+    const copy = cloneRefineMesh(mesh, false);
+    const dab = { ...dabAt(copy, [0, 3, 0]), radius: 0.8, strength: 1 };
+    const slots = slotsFor(mesh, topology);
+    expect(smoothDab(copy, topology, dab).length).toBeGreaterThan(0);
+    expect(slots.every((i) => i === -1)).toBe(true);
+    const other = { ...dabAt(mesh, [1.2, 2.8, 0]), radius: 0.5 };
+    expect(verticesUnderBrush(mesh, topology, other.triangle, other.center, other.radius)).toEqual(
+      verticesUnderBrush(mesh, { ...topology }, other.triangle, other.center, other.radius),
+    );
   });
 
   it('returns and marks exactly the vertices a dab moved', () => {

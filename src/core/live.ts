@@ -1,7 +1,8 @@
+import { gzipSync, strToU8 } from 'fflate';
 import type { BufferGeometry } from 'three';
 import { uid } from './geometry';
 import { geometryBytes } from './history-budget';
-import { appendGeometry, parseSceneDocument, readGeometry, validateLayout } from './scene-file';
+import { appendGeometry, parseSceneDocument, rawGeometryLength, readMeshGroup } from './scene-file';
 import {
   cancelQueuedSculptActions,
   committedScene,
@@ -14,7 +15,15 @@ import {
 } from './store';
 import { useXR } from './xr-session';
 import { matchesSculptTarget, sculptHistoryBytes, type SculptTarget } from './sculpt-session';
-import { keepUnchanged, mergeScenes, sharedScene } from './sync';
+import {
+  gzipEditLimit,
+  gzipMeshLimit,
+  keepUnchanged,
+  mergeScenes,
+  meshRequests,
+  meshDownloads,
+  sharedScene,
+} from './sync';
 import type { GeometryLayout, SceneDocument } from './types';
 
 interface OrdinaryEdit {
@@ -64,6 +73,10 @@ function applyQueuedEdit(scene: SceneDocument, edit: QueuedEdit): SceneDocument 
 interface Message {
   version: number;
   epoch: number;
+  gzipUploads?: boolean;
+  gzipEdits?: boolean;
+  meshGroups?: boolean;
+  groupUploads?: boolean;
   replacementId?: string;
   scene: unknown;
   geometries: Record<string, GeometryLayout>;
@@ -92,12 +105,23 @@ function tabId() {
   }
 }
 
-const post = (path: string, body: unknown) =>
-  fetch(path, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-  });
+// Bound the work before fetch. Streaming compression here can defer the
+// request until after the next render. Count UTF-8 bytes as well as code units.
+function compressedEdit(json: string) {
+  if (json.length < 16 * 1024 || json.length > gzipEditLimit) return;
+  const data = strToU8(json);
+  if (data.length > gzipEditLimit) return;
+  const compressed = gzipSync(data, { level: 1 });
+  if (compressed.length < data.length) return compressed;
+}
+
+function post(path: string, value: unknown, gzip = false) {
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const json = JSON.stringify(value);
+  const compressed = gzip ? compressedEdit(json) : undefined;
+  if (compressed) headers['Content-Encoding'] = 'gzip';
+  return fetch(path, { method: 'POST', headers, body: compressed ?? json });
+}
 
 const errorOf = async (response: Response) =>
   ((await response.json().catch(() => ({}))) as { error?: string }).error;
@@ -118,6 +142,9 @@ export function joinLiveSession() {
   const meshes = new Map<string, BufferGeometry>();
   /** Mesh keys the server already holds. */
   const known = new Set<string>();
+  let gzipUploads = false;
+  let groupUploads = false;
+  let gzipEdits = false;
   const edits: QueuedEdit[] = [];
   const requests: HistoryRequest[] = [];
   /** The last scene the server sent. Unsent changes here are relative to it. */
@@ -235,20 +262,31 @@ export function joinLiveSession() {
   });
 
   const load = async (message: Message, signal: AbortSignal) => {
-    for (const [key, layout] of Object.entries(message.geometries)) {
-      if (meshes.has(key)) continue;
-      const response = await fetch(`live/geometry/${encodeURIComponent(key)}`, { signal }).catch(
-        () => null,
+    const pending = Object.entries(message.geometries).filter(([key]) => !meshes.has(key));
+    for (const batch of meshDownloads(pending, message.meshGroups)) {
+      const results = await Promise.all(
+        batch.map(async (group) => {
+          const keys = group.map(({ key }) => encodeURIComponent(key)).join(',');
+          const response = await fetch(`live/geometry/${keys}`, { signal }).catch(() => null);
+          // The mesh may be temporarily unavailable or gone from the latest scene.
+          if (!response || response.status === 404 || response.status >= 500) return false;
+          if (!response.ok) throw new Error(`${host} did not send a mesh.`);
+          const body = await response.blob().catch(() => null);
+          if (!body || signal.aborted) return false;
+          const decoded = await readMeshGroup(
+            body,
+            group.map(({ layout }) => layout),
+          );
+          if (signal.aborted) return false;
+          for (const [i, geometry] of decoded.entries()) {
+            const key = group[i].key;
+            geometry.uuid = key;
+            meshes.set(key, geometry);
+          }
+          return true;
+        }),
       );
-      // The mesh may be temporarily unavailable or gone from the latest scene.
-      if (!response || response.status === 404 || response.status >= 500) return false;
-      if (!response.ok) throw new Error(`${host} did not send a mesh.`);
-      const body = await response.blob().catch(() => null);
-      if (!body) return false;
-      validateLayout(layout, 0, body.size);
-      const geometry = await readGeometry(body, layout);
-      geometry.uuid = key;
-      meshes.set(key, geometry);
+      if (results.includes(false)) return false;
     }
     return true;
   };
@@ -260,6 +298,9 @@ export function joinLiveSession() {
       return geometry;
     });
     for (const key of Object.keys(message.geometries)) known.add(key);
+    gzipUploads = message.gzipUploads === true;
+    groupUploads = message.groupUploads === true;
+    gzipEdits = message.gzipEdits === true;
     const state = useEditor.getState();
     const local = committedScene(state);
     const first = !confirmed;
@@ -384,6 +425,7 @@ export function joinLiveSession() {
           if (loaded) apply(message);
           else if (!latest) refreshStream();
         } catch (error) {
+          controller.abort();
           if (!closed && generation === streamGeneration)
             notify(`The shared scene stopped updating. ${(error as Error).message}`);
         } finally {
@@ -396,13 +438,36 @@ export function joinLiveSession() {
     void pump();
   };
 
-  const upload = async (key: string, geometry: BufferGeometry) => {
+  const upload = async (group: { key: string; geometry: BufferGeometry }[]) => {
     const body: BlobPart[] = [];
-    const { layout } = appendGeometry(geometry, body, 0);
-    const response = await fetch(`live/geometry/${encodeURIComponent(key)}`, {
+    const keys = group.map(({ key }) => encodeURIComponent(key)).join(',');
+    const layouts = group.map(({ geometry }) => appendGeometry(geometry, body, 0).layout);
+    const layout = group.length === 1 ? layouts[0] : layouts;
+    const headers: Record<string, string> = { 'X-Kitbasher-Layout': JSON.stringify(layout) };
+    let data = new Blob(body);
+    // Keep large scans on the streaming path without a second copy. A tab
+    // connected to an older host can keep sending the original binary layout.
+    if (
+      gzipUploads &&
+      data.size >= 4096 &&
+      data.size <= gzipMeshLimit &&
+      typeof CompressionStream !== 'undefined'
+    ) {
+      try {
+        const stream = data.stream().pipeThrough(new CompressionStream('gzip'));
+        const compressed = await new Response(stream).blob();
+        if (compressed.size < data.size) {
+          data = compressed;
+          headers['Content-Encoding'] = 'gzip';
+        }
+      } catch {
+        // A failed codec must not keep retrying the same edit. Send the raw bytes.
+      }
+    }
+    const response = await fetch(`live/geometry/${keys}`, {
       method: 'POST',
-      headers: { 'X-Kitbasher-Layout': JSON.stringify(layout) },
-      body: new Blob(body),
+      headers,
+      body: data,
     });
     if (!response.ok) {
       const reason = (await errorOf(response)) ?? `${host} could not take a mesh.`;
@@ -503,27 +568,47 @@ export function joinLiveSession() {
           );
       }
       const scene = applyQueuedEdit(base.scene, edit);
-      for (const { geometry } of scene.parts) {
-        const key = geometry.uuid;
-        if (known.has(key)) continue;
+      const pending = new Map<string, BufferGeometry>();
+      for (const { geometry } of scene.parts)
+        if (!known.has(geometry.uuid)) pending.set(geometry.uuid, geometry);
+      const uploads = Array.from(pending, ([key, geometry]) => ({
+        key,
+        geometry,
+        bytes: rawGeometryLength(geometry),
+      }));
+      for (const batch of meshRequests(uploads, groupUploads)) {
+        if (!stillApplies()) return;
         uploadingMesh = true;
-        await upload(key, geometry);
+        // Wait for every upload in the batch before a retry can start. Only
+        // acknowledged meshes can be skipped on the next attempt.
+        const results = await Promise.allSettled(
+          batch.map(async (group) => {
+            await upload(group);
+            for (const { key, geometry } of group) {
+              known.add(key);
+              meshes.set(key, geometry);
+            }
+          }),
+        );
+        for (const result of results) if (result.status === 'rejected') throw result.reason;
         uploadingMesh = false;
-        known.add(key);
-        meshes.set(key, geometry);
       }
       if (!stillApplies()) return;
       if (replacementId) submittedReplacement = { id: replacementId, epoch };
-      const response = await post('live/edit', {
-        client,
-        base: base.version,
-        epoch,
-        checkpoint,
-        replace: !!replacementId,
-        replacementId,
-        sculpt,
-        scene: sharedScene(scene),
-      });
+      const response = await post(
+        'live/edit',
+        {
+          client,
+          base: base.version,
+          epoch,
+          checkpoint,
+          replace: !!replacementId,
+          replacementId,
+          sculpt,
+          scene: sharedScene(scene),
+        },
+        gzipEdits,
+      );
       if (response.ok) {
         awaited = ((await response.json()) as { version: number }).version;
         streamRetryDelay = firstStreamRetry;

@@ -16,6 +16,9 @@ import {
   type Raycaster,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { refitSpatialIndex } from './spatial-index';
+import { weldedVertexIndex } from './mesh-topology';
+import { directAttribute, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import type { SculptBrush } from './types';
 
 export type { SculptBrush } from './types';
@@ -50,7 +53,12 @@ interface Split {
   weld: number;
   faces: { id: number; previous: Face; child: number }[];
 }
+interface SculptMove {
+  weld: number;
+  local: Vector3;
+}
 interface SculptSample {
+  weld: number;
   footprint: Footprint;
   weight: number;
   mirrored: boolean;
@@ -58,8 +66,8 @@ interface SculptSample {
 interface Incidence {
   weldOf: Uint32Array<ArrayBuffer>;
   representative: Uint32Array<ArrayBuffer>;
-  faceStart: Uint32Array<ArrayBuffer>;
-  incidentFaces: Uint32Array<ArrayBuffer>;
+  cornerStart: Uint32Array<ArrayBuffer>;
+  incidentCorners: Uint32Array<ArrayBuffer>;
   adjacent: Int32Array<ArrayBuffer>;
   /** Welds whose faces an earlier stroke split, where `adjacent` no longer applies. */
   splitWelds: Uint8Array<ArrayBuffer>;
@@ -96,65 +104,24 @@ export const sculptFaceLimit = 1_200_000;
 
 const maskName = 'sculptMask';
 
-/** Exact coincident vertices share connectivity without welding a nearby thin shell. */
-function weldVertices(position: Attribute) {
-  const capacity = 2 ** Math.ceil(Math.log2(Math.max(16, position.count * 1.5)));
-  const table = new Uint32Array(capacity);
-  const weldOf = new Uint32Array(position.count);
-  const representative = new Uint32Array(position.count);
-  const coordinate = new Float64Array(1);
-  const bits = new Uint32Array(coordinate.buffer);
-  function hash(value: number) {
-    coordinate[0] = value || 0;
-    const mixed = Math.imul(bits[0] ^ bits[1], 0x85ebca6b);
-    return mixed ^ (mixed >>> 16);
-  }
-  let count = 0;
-  for (let vertex = 0; vertex < position.count; vertex++) {
-    const x = position.getX(vertex);
-    const y = position.getY(vertex);
-    const z = position.getZ(vertex);
-    let slot = (hash(x) ^ Math.imul(hash(y), 31) ^ Math.imul(hash(z), 961)) & (capacity - 1);
-    while (table[slot]) {
-      const candidate = representative[table[slot] - 1];
-      if (
-        position.getX(candidate) === x &&
-        position.getY(candidate) === y &&
-        position.getZ(candidate) === z
-      )
-        break;
-      slot = (slot + 1) & (capacity - 1);
-    }
-    if (!table[slot]) {
-      representative[count] = vertex;
-      table[slot] = ++count;
-    }
-    weldOf[vertex] = table[slot] - 1;
-  }
-  return { weldOf, representative: representative.slice(0, count) };
-}
-
-/** CSR incidence stays compact for indexed scans and for duplicated render vertices at seams. */
-function buildFaceIncidence(weldOf: Uint32Array, weldCount: number, corners: ArrayLike<number>) {
-  const faceStart = new Uint32Array(weldCount + 1);
-  for (let corner = 0; corner < corners.length; corner++) faceStart[weldOf[corners[corner]] + 1]++;
-  for (let weld = 0; weld < weldCount; weld++) faceStart[weld + 1] += faceStart[weld];
-  const next = faceStart.slice(0, -1);
-  const incidentFaces = new Uint32Array(corners.length);
-  for (let corner = 0; corner < corners.length; corner++)
-    incidentFaces[next[weldOf[corners[corner]]]++] = Math.floor(corner / 3);
-  return { faceStart, incidentFaces };
+// Keep the corner offsets in face order. Each offset gives both the
+// incident face and its render vertex, even at a duplicated STL seam.
+function buildCornerIncidence(weldOf: Uint32Array, weldCount: number, corners: ArrayLike<number>) {
+  const cornerStart = new Uint32Array(weldCount + 1);
+  for (let corner = 0; corner < corners.length; corner++) cornerStart[weldOf[corners[corner]]]++;
+  for (let weld = 0; weld < weldCount; weld++) cornerStart[weld + 1] += cornerStart[weld];
+  const incidentCorners = new Uint32Array(corners.length);
+  for (let corner = corners.length - 1; corner >= 0; corner--)
+    incidentCorners[--cornerStart[weldOf[corners[corner]]]] = corner;
+  return { cornerStart, incidentCorners };
 }
 
 /** Link corners through edges, then give each disconnected fan its own render vertex. */
-function weldSeams(position: Attribute, corners: Uint32Array) {
-  const { weldOf: coordinateOf, representative } = weldVertices(position);
-  const { faceStart, incidentFaces } = buildFaceIncidence(
-    coordinateOf,
-    representative.length,
-    corners,
-  );
-  const parent = Uint32Array.from(corners, (_vertex, corner) => corner);
+function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
+  const position = geometry.getAttribute('position');
+  const { indices: coordinateOf, vertices: count } = weldedVertexIndex(geometry);
+  const parent = new Uint32Array(corners.length);
+  for (let i = 0; i < parent.length; i++) parent[i] = i;
   function root(corner: number) {
     while (parent[corner] !== corner) {
       parent[corner] = parent[parent[corner]];
@@ -164,91 +131,134 @@ function weldSeams(position: Attribute, corners: Uint32Array) {
   }
   const adjacent = new Int32Array(corners.length).fill(-1);
   const valid = new Uint8Array(corners.length / 3);
+  const raw = packedVectors(geometry, 'position');
   const point = new Vector3(),
     left = new Vector3(),
     right = new Vector3();
   function validTriangle(face: number) {
     if (valid[face]) return valid[face] === 1;
     const corner = face * 3;
-    point.fromBufferAttribute(position, corners[corner]);
-    left.fromBufferAttribute(position, corners[corner + 1]).sub(point);
-    right.fromBufferAttribute(position, corners[corner + 2]).sub(point);
+    if (raw) {
+      point.fromArray(raw, 3 * corners[corner]);
+      left.fromArray(raw, 3 * corners[corner + 1]).sub(point);
+      right.fromArray(raw, 3 * corners[corner + 2]).sub(point);
+    } else {
+      point.fromBufferAttribute(position, corners[corner]);
+      left.fromBufferAttribute(position, corners[corner + 1]).sub(point);
+      right.fromBufferAttribute(position, corners[corner + 2]).sub(point);
+    }
     const area = left.cross(right).lengthSq();
     valid[face] = Number.isFinite(area) && area > 0 ? 1 : 2;
     return valid[face] === 1;
   }
 
-  for (let corner = 0; corner < corners.length; corner++) {
-    const face = Math.floor(corner / 3);
-    const end = face * 3 + ((corner + 1) % 3);
-    const u = corners[corner];
-    const v = corners[end];
-    if (u === v) {
-      parent[root(end)] = root(corner);
-      continue;
-    }
-    const a = coordinateOf[u],
-      b = coordinateOf[v];
-    // Looking up the smaller fan avoids walking a high-valence center for every spoke.
-    const smaller = faceStart[a + 1] - faceStart[a] <= faceStart[b + 1] - faceStart[b] ? a : b;
-    let reverse = -1;
-    let matchCount = 0;
-    let previous = -1;
-    for (let i = faceStart[smaller]; i < faceStart[smaller + 1]; i++) {
-      const neighbor = incidentFaces[i];
-      if (neighbor === face || neighbor === previous) continue;
-      previous = neighbor;
-      const start = neighbor * 3;
-      let shared = false;
-      for (let edge = 0; edge < 3; edge++) {
-        const p = start + edge;
-        const q = start + ((edge + 1) % 3);
-        if (coordinateOf[corners[p]] === b && coordinateOf[corners[q]] === a) {
-          shared = true;
-          reverse = p;
-          if (neighbor > face && corners[q] === u && corners[p] === v) {
-            parent[root(q)] = root(corner);
-            parent[root(p)] = root(end);
-          }
-        } else if (coordinateOf[corners[p]] === a && coordinateOf[corners[q]] === b) {
-          shared = true;
-          if (neighbor > face && corners[p] === u && corners[q] === v) {
-            parent[root(p)] = root(corner);
-            parent[root(q)] = root(end);
-          }
+  const nextCorner = (corner: number) => (corner % 3 === 2 ? corner - 2 : corner + 1);
+  // Two linear passes over linked lists group all corners sharing the same
+  // undirected edge. Each pass reverses the order so ties stay in face order.
+  const byLow = new Uint32Array(count);
+  const byHigh = new Uint32Array(count);
+  const next = new Uint32Array(corners.length);
+  const usedHigh: number[] = [];
+  for (let i = 0; i < corners.length; i++) {
+    const low = Math.min(coordinateOf[corners[i]], coordinateOf[corners[nextCorner(i)]]);
+    next[i] = byLow[low];
+    byLow[low] = i + 1;
+  }
+
+  // Collapsed triangles can repeat an edge. Count matching faces once, but
+  // keep every connection between shared render vertices on that edge.
+  function joinFan(first: number) {
+    for (let corner = first; corner >= 0; corner = next[corner] - 1) {
+      const end = nextCorner(corner),
+        face = Math.floor(corner / 3);
+      const u = corners[corner],
+        v = corners[end];
+      if (u === v) {
+        parent[root(end)] = root(corner);
+        continue;
+      }
+      const a = coordinateOf[u],
+        b = coordinateOf[v];
+      let reverse = -1,
+        matchCount = 0,
+        previous = -1;
+      for (let p = first; p >= 0; p = next[p] - 1) {
+        const neighbor = Math.floor(p / 3);
+        if (neighbor === face) continue;
+        if (neighbor !== previous) matchCount++;
+        previous = neighbor;
+        const q = nextCorner(p);
+        const reversed = coordinateOf[corners[p]] === b;
+        if (reversed) reverse = p;
+        const from = reversed ? q : p,
+          to = reversed ? p : q;
+        if (neighbor > face && corners[from] === u && corners[to] === v) {
+          parent[root(from)] = root(corner);
+          parent[root(to)] = root(end);
         }
       }
-      if (shared) matchCount++;
-    }
-    const match = Math.floor(reverse / 3);
-    if (matchCount === 1 && a !== b && reverse !== -1) adjacent[corner] = reverse;
-    else if (matchCount > 1) adjacent[corner] = -2;
-    if (
-      a !== b &&
-      matchCount === 1 &&
-      match > face &&
-      (corners[reverse] !== v || corners[match * 3 + ((reverse + 1) % 3)] !== u) &&
-      validTriangle(face) &&
-      validTriangle(match)
-    ) {
-      parent[root(match * 3 + ((reverse + 1) % 3))] = root(corner);
-      parent[root(reverse)] = root(end);
+      if (matchCount > 1) adjacent[corner] = -2;
+      else if (a !== b && reverse !== -1) adjacent[corner] = reverse;
     }
   }
 
-  const weldOf = new Uint32Array(position.count);
-  const weldByRoot = new Uint32Array(corners.length);
+  for (let low = 0; low < count; low++) {
+    let n = 0;
+    for (let i = byLow[low] - 1; i >= 0;) {
+      const high = Math.max(coordinateOf[corners[i]], coordinateOf[corners[nextCorner(i)]]);
+      const prev = next[i];
+      if (!byHigh[high]) usedHigh[n++] = high;
+      next[i] = byHigh[high];
+      byHigh[high] = i + 1;
+      i = prev - 1;
+    }
+    for (let j = 0; j < n; j++) {
+      const high = usedHigh[j],
+        first = byHigh[high] - 1;
+      byHigh[high] = 0;
+      const second = next[first] - 1;
+      if (low === high || (second >= 0 && next[second])) {
+        joinFan(first);
+        continue;
+      }
+      if (second < 0 || Math.floor(first / 3) === Math.floor(second / 3)) continue;
+      const end = nextCorner(first);
+      const reversed = coordinateOf[corners[first]] !== coordinateOf[corners[second]];
+      const from = reversed ? nextCorner(second) : second;
+      const to = reversed ? second : nextCorner(second);
+      if (reversed) {
+        adjacent[first] = second;
+        adjacent[second] = first;
+      }
+      if (
+        (corners[from] === corners[first] && corners[to] === corners[end]) ||
+        (reversed && validTriangle(Math.floor(first / 3)) && validTriangle(Math.floor(second / 3)))
+      ) {
+        parent[root(from)] = root(first);
+        parent[root(to)] = root(end);
+      }
+    }
+  }
+
+  const weldOf = coordinateOf;
+  const weldByRoot = next.fill(0);
   const used = new Uint8Array(position.count);
-  const fanRepresentative: number[] = [];
+  // All coordinates are normally a single fan. Only disconnected fans
+  // at identical positions need more space than the edge buckets.
+  let fanRepresentative = byHigh;
+  let weldCount = 0;
+  function addFan(vertex: number) {
+    if (weldCount === fanRepresentative.length)
+      fanRepresentative = resize(fanRepresentative, Math.max(32, weldCount * 2));
+    fanRepresentative[weldCount] = vertex;
+    return weldCount++;
+  }
   const copies: number[] = [];
   const copyByFan = new Map<number, Map<number, number>>();
   for (let corner = 0; corner < corners.length; corner++) {
     const original = corners[corner];
     const fan = root(corner);
-    if (!weldByRoot[fan]) {
-      weldByRoot[fan] = fanRepresentative.length + 1;
-      fanRepresentative.push(original);
-    }
+    if (!weldByRoot[fan]) weldByRoot[fan] = addFan(original) + 1;
     const weld = weldByRoot[fan] - 1;
     if (!used[original]) {
       used[original] = 1;
@@ -268,15 +278,14 @@ function weldSeams(position: Attribute, corners: Uint32Array) {
   }
   for (let vertex = 0; vertex < weldOf.length; vertex++) {
     if (used[vertex]) continue;
-    weldOf[vertex] = fanRepresentative.length;
-    fanRepresentative.push(vertex);
+    weldOf[vertex] = addFan(vertex);
   }
   const vertices = copies.length ? resize(weldOf, position.count + copies.length) : weldOf;
   for (const [weld, byVertex] of copyByFan)
     for (const duplicate of byVertex.values()) vertices[duplicate] = weld;
   return {
     weldOf: vertices,
-    representative: Uint32Array.from(fanRepresentative),
+    representative: fanRepresentative.subarray(0, weldCount),
     adjacent,
     copies,
   };
@@ -289,7 +298,15 @@ function resize<T extends AttributeArray>(array: T, length: number): T {
   return result;
 }
 
-function renderAttribute(source: Attribute) {
+function renderAttribute(name: string, source: Attribute) {
+  // A stroke only changes positions, normals and its private mask. Splitting
+  // a face allocates all new buffers before interpolating the extra vertices.
+  if (name !== 'position' && name !== 'normal' && directAttribute(source)) {
+    const view = new BufferAttribute(source.array, source.itemSize, source.normalized);
+    view.name = source.name;
+    view.gpuType = source.gpuType;
+    return view.setUsage(DynamicDrawUsage);
+  }
   const attribute = source.clone();
   return attribute.setUsage(DynamicDrawUsage);
 }
@@ -346,6 +363,7 @@ class Footprint {
 }
 
 const origin = new Vector3();
+const identity = new Matrix4();
 
 export class SculptMesh {
   readonly geometry = new BufferGeometry();
@@ -353,6 +371,7 @@ export class SculptMesh {
 
   private readonly world: Matrix4;
   private readonly inverse: Matrix4;
+  private readonly identity: boolean;
   private readonly orientation: number;
   private readonly source: BufferGeometry;
   private readonly initialVertices: number;
@@ -362,15 +381,16 @@ export class SculptMesh {
   private weldCount = 0;
   private weldOf = new Uint32Array(0);
   private representative = new Uint32Array(0);
-  private faceStart = new Uint32Array(0);
-  private incidentFaces = new Uint32Array(0);
+  private cornerStart = new Uint32Array(0);
+  private incidentCorners = new Uint32Array(0);
   private adjacent = new Int32Array(0);
   private splitWelds = new Uint8Array(0);
   private incidentEdits = new Map<number, Set<number>>();
-  private readonly editedFaces = new Set<number>();
+  private edited = new Uint8Array(0);
+  private editedFaceCount = 0;
   private readonly editedFaceBuckets = new Map<number, { bounds: Box3; faces: number[] }>();
   private readonly editedPoint = new Vector3();
-  private grabSamples: Map<number, SculptSample> | undefined;
+  private grabSamples: SculptSample[] | undefined;
   private changed = false;
   private readonly facePoints = [new Vector3(), new Vector3(), new Vector3()];
   private readonly faceEdges = [new Vector3(), new Vector3()];
@@ -378,6 +398,7 @@ export class SculptMesh {
   constructor(source: BufferGeometry, matrixWorld: Matrix4, mask?: Float32Array) {
     this.source = source;
     this.world = matrixWorld.clone();
+    this.identity = matrixWorld.equals(identity);
     this.inverse = matrixWorld.clone().invert();
     this.orientation = Math.sign(matrixWorld.determinant());
     this.initialVertices = this.vertexCount = source.getAttribute('position').count;
@@ -385,7 +406,7 @@ export class SculptMesh {
     this.geometry.name = source.name;
     this.geometry.userData = { ...source.userData };
     for (const [name, attribute] of Object.entries(source.attributes))
-      this.geometry.setAttribute(name, renderAttribute(attribute));
+      this.geometry.setAttribute(name, renderAttribute(name, attribute));
     const indices = new Uint32Array(this.faceCount * 3);
     if (source.index?.itemSize === 1 && !source.index.normalized)
       indices.set(source.index.array.subarray(0, indices.length));
@@ -403,8 +424,15 @@ export class SculptMesh {
     );
     this.geometry.boundingBox = source.boundingBox?.clone() ?? null;
     this.geometry.boundingSphere = source.boundingSphere?.clone() ?? null;
-    if (!this.geometry.boundingBox) this.geometry.computeBoundingBox();
-    if (!this.geometry.boundingSphere) this.geometry.computeBoundingSphere();
+    const positions = !this.geometry.boundingSphere && packedVectors(this.geometry, 'position');
+    if (positions) {
+      const box = this.geometry.boundingBox;
+      setMeshBounds(this.geometry, positions);
+      if (box) this.geometry.boundingBox = box;
+    } else {
+      if (!this.geometry.boundingBox) this.geometry.computeBoundingBox();
+      if (!this.geometry.boundingSphere) this.geometry.computeBoundingSphere();
+    }
   }
 
   getMask() {
@@ -416,20 +444,20 @@ export class SculptMesh {
 
   /** Build or reuse incidence before pen-down when the controller has an idle opportunity. */
   prepare() {
-    if (this.faceStart.length) return;
+    if (this.cornerStart.length) return;
     const cached = latestIncidence;
     if (
       cached?.source.deref() === this.source &&
       cached.position === this.source.getAttribute('position') &&
       cached.index === this.source.index
     ) {
-      const { weldOf, representative, faceStart, incidentFaces, adjacent, splitWelds } =
+      const { weldOf, representative, cornerStart, incidentCorners, adjacent, splitWelds } =
         cached.incidence;
       this.weldOf = weldOf;
       this.representative = representative;
       this.weldCount = representative.length;
-      this.faceStart = faceStart;
-      this.incidentFaces = incidentFaces;
+      this.cornerStart = cornerStart;
+      this.incidentCorners = incidentCorners;
       this.adjacent = adjacent;
       this.splitWelds = splitWelds;
       return;
@@ -439,8 +467,8 @@ export class SculptMesh {
     rememberIncidence(this.source, {
       weldOf: this.weldOf,
       representative: this.representative,
-      faceStart: this.faceStart,
-      incidentFaces: this.incidentFaces,
+      cornerStart: this.cornerStart,
+      incidentCorners: this.incidentCorners,
       adjacent: this.adjacent,
       splitWelds: this.splitWelds,
     });
@@ -450,8 +478,11 @@ export class SculptMesh {
     const key = Math.floor(face / 128);
     let bucket = this.editedFaceBuckets.get(key);
     if (!bucket) this.editedFaceBuckets.set(key, (bucket = { bounds: new Box3(), faces: [] }));
-    if (!this.editedFaces.has(face)) {
-      this.editedFaces.add(face);
+    if (face >= this.edited.length)
+      this.edited = resize(this.edited, this.geometry.index!.array.length / 3);
+    if (!this.edited[face]) {
+      this.edited[face] = 1;
+      this.editedFaceCount++;
       bucket.faces.push(face);
     }
     const position = this.attribute('position');
@@ -481,13 +512,11 @@ export class SculptMesh {
     if (raycaster.firstHitOnly) {
       const first = tree.raycastFirst(ray, side, near, far);
       if (first)
-        sourceHits = this.editedFaces.has(first.faceIndex!)
-          ? tree.raycast(ray, side, near, far)
-          : [first];
+        sourceHits = this.edited[first.faceIndex!] ? tree.raycast(ray, side, near, far) : [first];
     } else sourceHits = tree.raycast(ray, side, near, far);
     const found: Intersection[] = [];
     for (const hit of sourceHits) {
-      if (this.editedFaces.has(hit.faceIndex!)) continue;
+      if (this.edited[hit.faceIndex!]) continue;
       hit.point.applyMatrix4(world);
       hit.distance = hit.point.distanceTo(raycaster.ray.origin);
       hit.object = mesh;
@@ -559,7 +588,7 @@ export class SculptMesh {
   }
 
   private attribute(name: string) {
-    return this.geometry.getAttribute(name) as BufferAttribute;
+    return this.geometry.attributes[name] as BufferAttribute;
   }
 
   private face(id: number): Face {
@@ -570,10 +599,7 @@ export class SculptMesh {
 
   private buildIncidence() {
     const faces = (this.geometry.index!.array as Uint32Array).subarray(0, this.faceCount * 3);
-    const { weldOf, representative, adjacent, copies } = weldSeams(
-      this.attribute('position'),
-      faces,
-    );
+    const { weldOf, representative, adjacent, copies } = weldSeams(this.geometry, faces);
     if (copies.length) {
       this.ensureCapacity(this.vertexCount + copies.length, this.faceCount);
       for (const attribute of Object.values(this.geometry.attributes) as BufferAttribute[]) {
@@ -594,43 +620,53 @@ export class SculptMesh {
       capacity === weldOf.length ? representative : resize(representative, capacity);
     this.adjacent = adjacent;
     this.weldCount = representative.length;
-    const { faceStart, incidentFaces } = buildFaceIncidence(
+    const { cornerStart, incidentCorners } = buildCornerIncidence(
       weldOf,
       this.weldCount,
       this.geometry.index!.array.subarray(0, this.faceCount * 3),
     );
-    this.faceStart = faceStart;
-    this.incidentFaces = incidentFaces;
+    this.cornerStart = cornerStart;
+    this.incidentCorners = incidentCorners;
   }
 
-  private incidence(weld: number): Iterable<number> {
+  private *incidentFaces(weld: number): Iterable<number> {
     const edited = this.incidentEdits.get(weld);
-    if (edited) return edited;
-    if (weld + 1 >= this.faceStart.length) return [];
-    return this.incidentFaces.subarray(this.faceStart[weld], this.faceStart[weld + 1]);
+    if (edited) {
+      yield* edited;
+      return;
+    }
+    if (weld + 1 >= this.cornerStart.length) return;
+    for (let i = this.cornerStart[weld]; i < this.cornerStart[weld + 1]; i++)
+      yield Math.floor(this.incidentCorners[i] / 3);
   }
 
   private editIncidence(id: number, vertices: Face, add: boolean) {
     for (const vertex of vertices) {
       const weld = this.weldOf[vertex];
       let faces = this.incidentEdits.get(weld);
-      if (!faces) this.incidentEdits.set(weld, (faces = new Set(this.incidence(weld))));
+      if (!faces) this.incidentEdits.set(weld, (faces = new Set(this.incidentFaces(weld))));
       if (add) faces.add(id);
       else faces.delete(id);
     }
   }
 
   private worldAt(vertex: number, target = new Vector3()) {
-    return target.fromBufferAttribute(this.attribute('position'), vertex).applyMatrix4(this.world);
+    target.fromBufferAttribute(this.geometry.attributes.position, vertex);
+    return this.identity ? target : target.applyMatrix4(this.world);
   }
 
   private maskAt(weld: number) {
     const attribute = this.attribute(maskName);
     if (this.vertexCount === this.weldCount) return attribute.getX(this.representative[weld]);
     let protection = 0;
-    for (const face of this.incidence(weld)) {
-      for (const vertex of this.face(face))
-        if (this.weldOf[vertex] === weld) protection = Math.max(protection, attribute.getX(vertex));
+    if (this.incidentEdits.has(weld)) {
+      for (const vertex of this.renderVertices(weld))
+        protection = Math.max(protection, attribute.getX(vertex));
+    } else {
+      const index = this.geometry.index!.array;
+      const values = attribute.array;
+      for (let i = this.cornerStart[weld]; i < this.cornerStart[weld + 1]; i++)
+        protection = Math.max(protection, values[index[this.incidentCorners[i]]]);
     }
     return protection;
   }
@@ -640,7 +676,7 @@ export class SculptMesh {
     const index = this.geometry.index!.array;
     const weldOf = this.weldOf;
     let previous = -1;
-    for (const id of this.incidence(a)) {
+    for (const id of this.incidentFaces(a)) {
       if (previous === id) continue;
       previous = id;
       const corner = id * 3;
@@ -691,46 +727,92 @@ export class SculptMesh {
     return faces;
   }
 
-  private overlaps(id: number, footprint: Footprint) {
+  private overlaps(id: number, footprint: Footprint, values?: Float32Array) {
     const index = this.geometry.index!.array;
     const start = id * 3;
-    const a = this.worldAt(index[start], this.facePoints[0]);
-    const b = this.worldAt(index[start + 1], this.facePoints[1]);
-    const c = this.worldAt(index[start + 2], this.facePoints[2]);
+    const a = this.facePoints[0],
+      b = this.facePoints[1],
+      c = this.facePoints[2];
+    if (values) {
+      a.fromArray(values, index[start] * 3);
+      b.fromArray(values, index[start + 1] * 3);
+      c.fromArray(values, index[start + 2] * 3);
+    } else {
+      this.worldAt(index[start], a);
+      this.worldAt(index[start + 1], b);
+      this.worldAt(index[start + 2], c);
+    }
     const normal = this.faceEdges[0].subVectors(b, a).cross(this.faceEdges[1].subVectors(c, a));
     const facing = normal.dot(footprint.normal) * this.orientation;
     return Number.isFinite(facing) && facing > 0 && footprint.overlaps(a, b, c);
   }
 
-  private *patch(footprint: Footprint): Generator<void, Set<number>, void> {
-    const faces = new Set<number>();
+  // The patch, sample and normal passes run sequentially. Share one stamp
+  // per index so a tiny moving brush doesn't allocate mesh-sized arrays.
+  private marks = new Uint8Array(0);
+  private stamp = 0;
+  private visit(count: number) {
+    if (this.marks.length < count) this.marks = new Uint8Array(count);
+    if (this.stamp === 255) {
+      this.marks.fill(0);
+      this.stamp = 0;
+    }
+    return { marks: this.marks, stamp: ++this.stamp };
+  }
+
+  private *patch(footprint: Footprint, targetSquared: number) {
+    let refine = false;
+    const faces: number[] = [];
+    let accepted = 0;
     const seed = footprint.hit.face;
-    if (seed < 0 || seed >= this.faceCount || !Number.isInteger(seed)) return faces;
-    const visited = new Uint8Array(this.faceCount);
-    visited[seed] = 1;
-    const queue = [seed];
+    if (seed < 0 || seed >= this.faceCount || !Number.isInteger(seed)) return { faces, refine };
+    const { marks, stamp } = this.visit(this.faceCount);
+    marks[seed] = stamp;
+    const values = this.identity ? packedVectors(this.geometry, 'position') : undefined;
+    // Before any split, a boundary or a neighbor already queued for this
+    // patch needs no endpoint lookups. Split edges can have new neighbors.
+    const stable = !this.splitWelds.length && !this.incidentEdits.size;
+    const queue = faces;
+    queue.push(seed);
     const index = this.geometry.index!.array;
     const weldOf = this.weldOf;
     const enqueue = (neighbor: number) => {
-      if (visited[neighbor]) return;
-      visited[neighbor] = 1;
+      if (marks[neighbor] === stamp) return;
+      marks[neighbor] = stamp;
       queue.push(neighbor);
     };
     for (let i = 0; i < queue.length; i++) {
       if (i && (i & batchMask) === 0) yield;
       const face = queue[i];
-      if (!this.overlaps(face, footprint)) continue;
-      faces.add(face);
+      if (!this.overlaps(face, footprint, values)) continue;
+      // Keep accepted faces in the consumed prefix of the traversal queue.
+      faces[accepted++] = face;
+      // The overlap test has already transformed these points. Avoid a
+      // second walk of a dense patch when no edge needs subdivision.
+      if (!refine) {
+        const a = this.facePoints[0],
+          b = this.facePoints[1],
+          c = this.facePoints[2];
+        refine = !(
+          a.distanceToSquared(b) <= targetSquared &&
+          b.distanceToSquared(c) <= targetSquared &&
+          c.distanceToSquared(a) <= targetSquared
+        );
+      }
       const start = face * 3;
       for (let edge = 0; edge < 3; edge++) {
+        const reverse = this.adjacent[start + edge];
+        if (
+          stable &&
+          (reverse === -1 || (reverse >= 0 && marks[Math.floor(reverse / 3)] === stamp))
+        )
+          continue;
         const a = weldOf[index[start + edge]];
         const b = weldOf[index[start + ((edge + 1) % 3)]];
-        const reverse = this.adjacent[start + edge];
         if (
           reverse === undefined ||
           reverse === -2 ||
-          this.splitWelds[a] ||
-          this.incidentEdits.has(a)
+          (!stable && (this.splitWelds[a] || this.incidentEdits.has(a)))
         ) {
           const incidents = this.splittableFaces(a, b);
           if (incidents.length === 2) enqueue(incidents[0] === face ? incidents[1] : incidents[0]);
@@ -741,7 +823,8 @@ export class SculptMesh {
         }
       }
     }
-    return faces;
+    faces.length = accepted;
+    return { faces, refine };
   }
 
   private setFace(id: number, vertices: Face) {
@@ -866,12 +949,9 @@ export class SculptMesh {
   private *refine(
     settings: SculptDab,
     brushes: { footprint: Footprint; faces: Set<number> }[],
+    targetSquared: number,
   ): Generator<void, Split[], void> {
     const splits: Split[] = [];
-    const target = Math.max(
-      settings.minEdge * 2,
-      settings.radius * MathUtils.lerp(0.95, 0.22, settings.detail),
-    );
     const minEdgeSquared = (settings.minEdge ?? 0) ** 2;
     const queue =
       brushes.length === 1
@@ -879,7 +959,7 @@ export class SculptMesh {
         : [...new Set(brushes.flatMap(({ faces }) => [...faces]))];
     const edited = new Set<number>();
     const points = [new Vector3(), new Vector3(), new Vector3()];
-    const targetSquared = target ** 2;
+
     for (let i = 0; i < queue.length; i++) {
       if (i && (i & batchMask) === 0) yield;
       const id = queue[i];
@@ -962,34 +1042,56 @@ export class SculptMesh {
     }
   }
 
-  private neighborsOf(weld: number, footprint: Footprint) {
+  private worldFaceCross(start: number) {
+    const index = this.geometry.index!.array;
+    const [a, b, c] = this.facePoints;
+    this.worldAt(index[start], a);
+    this.worldAt(index[start + 1], b).sub(a);
+    this.worldAt(index[start + 2], c).sub(a);
+    return b.cross(c);
+  }
+
+  /** Walk the fan once, keeping the first front-facing encounter order.
+   * As in splittableFaces, reject collapsed, same-direction or third faces. */
+  private neighborsOf(weld: number, footprint: Footprint, surface?: Vector3) {
     const neighbors = new Set<number>();
-    for (const id of this.incidence(weld)) {
-      const face = this.face(id);
-      const a = this.worldAt(face[0]);
-      const b = this.worldAt(face[1]).sub(a);
-      const c = this.worldAt(face[2]).sub(a);
-      if (!(b.cross(c).dot(footprint.normal) * this.orientation > 0)) continue;
-      for (const vertex of face) {
-        const neighbor = this.weldOf[vertex];
-        if (neighbor !== weld && this.splittableFaces(weld, neighbor).length)
-          neighbors.add(neighbor);
+    const directions = new Map<number, number>();
+    const index = this.geometry.index!.array;
+    let last = -1;
+    for (const id of this.incidentFaces(weld)) {
+      if (id === last) continue;
+      last = id;
+      const start = id * 3;
+      const normal = this.worldFaceCross(start);
+      surface?.add(normal);
+      const area = normal.lengthSq();
+      const valid = Number.isFinite(area) && area > 0;
+      const facing = normal.dot(footprint.normal) * this.orientation > 0;
+      for (let corner = 0; corner < 3; corner++) {
+        const neighbor = this.weldOf[index[start + corner]];
+        if (neighbor === weld) continue;
+        const direction = this.weldOf[index[start + ((corner + 1) % 3)]] === weld ? 1 : 2;
+        const seen = directions.get(neighbor) ?? 0;
+        if (!valid || (seen & direction) !== 0) {
+          directions.set(neighbor, 3);
+          neighbors.delete(neighbor);
+        } else {
+          directions.set(neighbor, seen | direction);
+          if (facing) neighbors.add(neighbor);
+        }
       }
     }
+    surface?.multiplyScalar(this.orientation).normalize();
     return neighbors;
   }
 
   private surfaceNormal(weld: number) {
     const normal = new Vector3();
-    const seen = new Set<number>();
-    for (const id of this.incidence(weld)) {
-      if (seen.has(id)) continue;
-      seen.add(id);
-      const face = this.face(id);
-      const a = this.worldAt(face[0]);
-      const b = this.worldAt(face[1]).sub(a);
-      const c = this.worldAt(face[2]).sub(a);
-      normal.add(b.cross(c));
+    let last = -1;
+    for (const id of this.incidentFaces(weld)) {
+      if (id === last) continue;
+      last = id;
+      normal.add(this.worldFaceCross(id * 3));
     }
     return normal.multiplyScalar(this.orientation).normalize();
   }
@@ -1004,11 +1106,11 @@ export class SculptMesh {
   ) {
     const { hit, normal } = footprint;
     const sign = settings.inverted ? -1 : 1;
-    const height = new Vector3().subVectors(point, hit.point).dot(normal);
+    const height = this.faceEdges[0].subVectors(point, hit.point).dot(normal);
     const depth = settings.radius * strength;
     switch (settings.brush) {
       case 'draw':
-        return normal.clone().multiplyScalar(sign * depth * 0.2);
+        return this.faceEdges[1].copy(normal).multiplyScalar(sign * depth * 0.2);
       case 'inflate':
         return this.surfaceNormal(weld).multiplyScalar(sign * depth * 0.2);
       case 'grab':
@@ -1035,12 +1137,12 @@ export class SculptMesh {
           .addScaledVector(normal, direction * depth * 0.22);
       }
       case 'smooth': {
-        const neighbors = this.neighborsOf(weld, footprint);
+        const surface = new Vector3();
+        const neighbors = this.neighborsOf(weld, footprint, surface);
         if (neighbors.size < 2) return new Vector3();
         const center = new Vector3();
         for (const neighbor of neighbors) center.add(this.worldAt(this.representative[neighbor]));
         center.divideScalar(neighbors.size).sub(point);
-        const surface = this.surfaceNormal(weld);
         return surface.multiplyScalar(center.dot(surface) * strength * 0.65);
       }
       case 'mask':
@@ -1050,33 +1152,66 @@ export class SculptMesh {
 
   private renderVertices(weld: number) {
     if (this.vertexCount === this.weldCount) return [this.representative[weld]];
+    const edited = this.incidentEdits.get(weld);
+    if (edited) {
+      const vertices = new Set<number>();
+      for (const face of edited)
+        for (const vertex of this.face(face))
+          if (this.weldOf[vertex] === weld) vertices.add(vertex);
+      return vertices;
+    }
+    const start = this.cornerStart[weld],
+      end = this.cornerStart[weld + 1];
+    const index = this.geometry.index!.array;
+    // Most fans have only a few corners. Bound linear searches for
+    // high-valence vertices, such as the poles of a sphere.
+    if (end - start <= 24) {
+      const vertices: number[] = [];
+      for (let i = start; i < end; i++) {
+        const vertex = index[this.incidentCorners[i]];
+        if (!vertices.includes(vertex)) vertices.push(vertex);
+      }
+      return vertices;
+    }
     const vertices = new Set<number>();
-    for (const id of this.incidence(weld))
-      for (const vertex of this.face(id)) if (this.weldOf[vertex] === weld) vertices.add(vertex);
+    for (let i = start; i < end; i++) vertices.add(index[this.incidentCorners[i]]);
     return vertices;
   }
 
-  private localFaceCross(id: number, cross = new Vector3()) {
+  private localFaceCross(id: number, cross: Vector3, values?: Float32Array) {
     const index = this.geometry.index!.array;
     const start = id * 3;
-    const position = this.attribute('position');
-    const a = this.facePoints[0].fromBufferAttribute(position, index[start]);
-    cross
-      .fromBufferAttribute(position, index[start + 1])
-      .sub(a)
-      .cross(this.facePoints[1].fromBufferAttribute(position, index[start + 2]).sub(a));
+    if (values) {
+      const a = index[start] * 3,
+        b = index[start + 1] * 3,
+        c = index[start + 2] * 3;
+      const bx = values[b] - values[a],
+        by = values[b + 1] - values[a + 1],
+        bz = values[b + 2] - values[a + 2];
+      const cx = values[c] - values[a],
+        cy = values[c + 1] - values[a + 1],
+        cz = values[c + 2] - values[a + 2];
+      cross.set(by * cz - bz * cy, bz * cx - bx * cz, bx * cy - by * cx);
+    } else {
+      const position = this.attribute('position');
+      const a = this.facePoints[0].fromBufferAttribute(position, index[start]);
+      cross
+        .fromBufferAttribute(position, index[start + 1])
+        .sub(a)
+        .cross(this.facePoints[1].fromBufferAttribute(position, index[start + 2]).sub(a));
+    }
     return Number.isFinite(cross.lengthSq()) ? cross : cross.set(0, 0, 0);
   }
 
-  private *applyMoves(moves: Map<number, Vector3>): Generator<void, void, void> {
+  private *applyMoves(moves: SculptMove[]): Generator<void, void, void> {
     const position = this.attribute('position');
     const bounds = this.geometry.boundingBox;
     const sphere = this.geometry.boundingSphere;
     let first = this.vertexCount;
     let last = -1;
-    const batch = moves.size > 4096;
+    const batch = moves.length > 4096;
     let count = 0;
-    for (const [weld, local] of moves) {
+    for (const { weld, local } of moves) {
       if (count && (count & batchMask) === 0) yield;
       count++;
       for (const vertex of this.renderVertices(weld)) {
@@ -1093,10 +1228,62 @@ export class SculptMesh {
     position.needsUpdate = true;
   }
 
+  // Without an index or subdivisions each render vertex belongs to just
+  // one face. Rotate its three authored normals by the same face rotation.
+  private *deformUnindexed(
+    moves: SculptMove[],
+    faces: number[],
+    output: BufferAttribute,
+    batch: boolean,
+  ): Generator<void, void, void> {
+    const values = packedVectors(this.geometry, 'position');
+    const before = new Float64Array(faces.length * 3);
+    const current = new Vector3(),
+      previous = new Vector3(),
+      normal = new Vector3();
+    const rotate = new Quaternion();
+
+    let first = this.faceCount,
+      last = -1;
+    for (let i = 0; i < faces.length; i++) {
+      if (i && (i & batchMask) === 0) yield;
+      const face = faces[i];
+      if (batch) {
+        first = Math.min(first, face);
+        last = Math.max(last, face);
+      }
+      // Add to zero just as in the indexed sum, including signed zeros.
+      previous
+        .set(0, 0, 0)
+        .add(this.localFaceCross(face, current, values))
+        .normalize()
+        .toArray(before, i * 3);
+    }
+    yield* this.applyMoves(moves);
+    for (let i = 0; i < faces.length; i++) {
+      if (i && (i & batchMask) === 0) yield;
+      const face = faces[i];
+      previous.fromArray(before, i * 3);
+      current
+        .set(0, 0, 0)
+        .add(this.localFaceCross(face, normal, values))
+        .normalize();
+      if (!previous.lengthSq() || !current.lengthSq()) continue;
+      rotate.setFromUnitVectors(previous, current);
+      for (let vertex = face * 3; vertex < face * 3 + 3; vertex++) {
+        normal.fromBufferAttribute(output, vertex).applyQuaternion(rotate).normalize();
+        output.setXYZ(vertex, normal.x, normal.y, normal.z);
+      }
+      if (!batch) output.addUpdateRange(face * 9, 9);
+    }
+    if (batch) output.addUpdateRange(first * 9, (last - first + 1) * 9);
+    output.needsUpdate = true;
+  }
+
   /** Accumulate area-weighted render normals in flat buffers for widely affected surfaces. */
   private *deformDense(
-    moves: Map<number, Vector3>,
-    changedFaces: Set<number>,
+    moves: SculptMove[],
+    changedFaces: number[],
     output: BufferAttribute,
   ): Generator<void, void, void> {
     const index = this.geometry.index!.array;
@@ -1116,6 +1303,7 @@ export class SculptMesh {
     }
     const size = (last - first + 1) * 3;
     const faceCross = new Vector3();
+    const values = packedVectors(this.geometry, 'position');
     const accumulate = function* (this: SculptMesh): Generator<void, Float64Array, void> {
       const sums = new Float64Array(size);
       for (let face = 0; face < this.faceCount; face++) {
@@ -1125,7 +1313,7 @@ export class SculptMesh {
         const b = index[corner + 1];
         const c = index[corner + 2];
         if (!(affected[a] || affected[b] || affected[c])) continue;
-        this.localFaceCross(face, faceCross);
+        this.localFaceCross(face, faceCross, values);
         // Repeated corners form a zero-area face and contribute nothing.
         for (let offset = 0; offset < 3; offset++) {
           const vertex = index[corner + offset];
@@ -1160,56 +1348,89 @@ export class SculptMesh {
     output.needsUpdate = true;
   }
 
-  private *deform(moves: Map<number, Vector3>): Generator<void, void, void> {
+  private *deform(moves: SculptMove[]): Generator<void, void, void> {
     const outputNormals = this.geometry.getAttribute('normal') as BufferAttribute | undefined;
-    const changedFaces = new Set<number>();
+    const changedFaces: number[] = [];
+    const { marks, stamp } = this.visit(this.faceCount);
     let count = 0;
-    for (const weld of moves.keys()) {
+    const mark = (face: number) => {
+      if (marks[face] === stamp) return;
+      marks[face] = stamp;
+      changedFaces.push(face);
+    };
+    for (const { weld } of moves) {
       if (count && (count & batchMask) === 0) yield;
       count++;
-      for (const face of this.incidence(weld)) changedFaces.add(face);
+      const edited = this.incidentEdits.get(weld);
+      if (edited) for (const face of edited) mark(face);
+      else
+        for (let i = this.cornerStart[weld]; i < this.cornerStart[weld + 1]; i++)
+          mark(Math.floor(this.incidentCorners[i] / 3));
     }
-    if (outputNormals && changedFaces.size > Math.max(4096, this.faceCount / 8)) {
-      yield* this.deformDense(moves, changedFaces, outputNormals);
+    const independent = !this.source.index && this.faceCount === this.initialFaces;
+    const wide = changedFaces.length > Math.max(4096, this.faceCount / 8);
+    if (outputNormals && (independent || wide)) {
+      if (independent) yield* this.deformUnindexed(moves, changedFaces, outputNormals, wide);
+      else yield* this.deformDense(moves, changedFaces, outputNormals);
       yield* this.trackEditedFaces(changedFaces);
       return;
     }
-    const normals = new Map<number, Vector3>();
-    const renderFaces = new Map<number, Set<number>>();
-    const faceBefore = new Map<number, Vector3>();
+    const index = this.geometry.index!.array;
+    const vertices: number[] = [];
+    const normals: Vector3[] = [];
+    const cross = new Vector3();
+    const values = packedVectors(this.geometry, 'position');
+    const sum = (vertex: number, normal: Vector3) => {
+      const weld = this.weldOf[vertex];
+      let last = -1;
+      normal.set(0, 0, 0);
+      const add = (face: number) => {
+        // Repeated corners are adjacent in the original list. Edited lists
+        // already contain each face once. Only sum this side of a seam.
+        if (face === last) return;
+        last = face;
+        const start = face * 3;
+        if (
+          this.vertexCount !== this.weldCount &&
+          index[start] !== vertex &&
+          index[start + 1] !== vertex &&
+          index[start + 2] !== vertex
+        )
+          return;
+        normal.add(this.localFaceCross(face, cross, values));
+      };
+      const edited = this.incidentEdits.get(weld);
+      if (edited) for (const face of edited) add(face);
+      else
+        for (let i = this.cornerStart[weld]; i < this.cornerStart[weld + 1]; i++)
+          add(Math.floor(this.incidentCorners[i] / 3));
+      return normal.normalize();
+    };
     if (outputNormals) {
+      const { marks, stamp } = this.visit(this.vertexCount);
       for (const face of changedFaces) {
         if ((count++ & batchMask) === 0) yield;
-        for (const vertex of this.face(face)) {
-          if (renderFaces.has(vertex)) continue;
-          const fan = new Set<number>();
-          for (const incident of this.incidence(this.weldOf[vertex])) {
-            if (!this.face(incident).includes(vertex)) continue;
-            fan.add(incident);
-            if (!faceBefore.has(incident)) faceBefore.set(incident, this.localFaceCross(incident));
-          }
-          renderFaces.set(vertex, fan);
-          const normal = new Vector3();
-          for (const incident of fan) normal.add(faceBefore.get(incident)!);
-          normals.set(vertex, normal.normalize());
+        for (let corner = face * 3; corner < face * 3 + 3; corner++) {
+          const vertex = index[corner];
+          if (marks[vertex] === stamp) continue;
+          marks[vertex] = stamp;
+          vertices.push(vertex);
+          normals.push(sum(vertex, new Vector3()));
         }
       }
     }
     yield* this.applyMoves(moves);
     if (outputNormals) {
-      const after = new Map<number, Vector3>();
       const rotate = new Quaternion();
       const normal = new Vector3();
-      for (const [vertex, fan] of renderFaces) {
+      const current = new Vector3();
+      for (let i = 0; i < vertices.length; i++) {
         if ((count++ & batchMask) === 0) yield;
-        const current = new Vector3();
-        for (const face of fan) {
-          if (!after.has(face)) after.set(face, this.localFaceCross(face));
-          current.add(after.get(face)!);
-        }
-        const previous = normals.get(vertex)!;
+        const vertex = vertices[i];
+        const previous = normals[i];
+        sum(vertex, current);
         if (!previous.lengthSq() || !current.lengthSq()) continue;
-        rotate.setFromUnitVectors(previous, current.normalize());
+        rotate.setFromUnitVectors(previous, current);
         normal.fromBufferAttribute(outputNormals, vertex).applyQuaternion(rotate).normalize();
         outputNormals.setXYZ(vertex, normal.x, normal.y, normal.z);
         outputNormals.addUpdateRange(vertex * 3, 3);
@@ -1219,7 +1440,7 @@ export class SculptMesh {
     yield* this.trackEditedFaces(changedFaces);
   }
 
-  private *trackEditedFaces(faces: Set<number>) {
+  private *trackEditedFaces(faces: number[]) {
     let count = 0;
     for (const face of faces) {
       if (count && (count & batchMask) === 0) yield;
@@ -1245,55 +1466,24 @@ export class SculptMesh {
     let samples = this.grabSamples;
     let splits: Split[] = [];
     let count = 0;
-    if (!samples) {
-      const hits: SculptHit[] = [settings];
-      if (settings.mirror) hits.push(settings.mirror);
-      const brushes = [];
-      for (const hit of hits) {
-        const footprint = new Footprint(hit, settings.radius, settings.aspect ?? 1);
-        const faces = yield* this.patch(footprint);
-        brushes.push({ footprint, faces, mirrored: hit === settings.mirror });
-      }
-      splits = yield* this.refine(settings, brushes);
-      samples = new Map();
-      const visited = new Uint8Array(this.weldCount);
-      const index = this.geometry.index!.array;
-      const point = new Vector3();
-      for (const { footprint, faces, mirrored } of brushes) {
-        const pass = mirrored ? 2 : 1;
-        for (const face of faces) {
-          if (count && (count & batchMask) === 0) yield;
-          count++;
-          for (let i = face * 3; i < face * 3 + 3; i++) {
-            const vertex = index[i];
-            const weld = this.weldOf[vertex];
-            if (visited[weld] === pass) continue;
-            visited[weld] = pass;
-            const weight = this.weight(footprint, this.worldAt(vertex, point), settings);
-            if (weight > (samples.get(weld)?.weight ?? 0))
-              samples.set(weld, { footprint, weight, mirrored });
-          }
-        }
-      }
-    }
-    const moves = new Map<number, Vector3>();
-    const masks = new Map<number, number>();
-    for (const [weld, { footprint, weight, mirrored }] of samples) {
-      if (count && (count & batchMask) === 0) yield;
-      count++;
+    const moves: SculptMove[] = [];
+    // Keep weld and weight pairs together without an object per sample.
+    const masks: number[] = [];
+    const before = new Vector3();
+    const sample = (weld: number, footprint: Footprint, weight: number, mirrored: boolean) => {
       const protection = this.maskAt(weld);
       const strength = Math.min(1, settings.strength) * weight;
       if (settings.brush === 'mask') {
         let next = protection + (settings.inverted ? -strength : strength);
         if (settings.softenMask) {
           const neighbors = this.neighborsOf(weld, footprint);
-          if (!neighbors.size) continue;
+          if (!neighbors.size) return;
           let mean = 0;
           for (const neighbor of neighbors) mean += this.maskAt(neighbor);
           next = MathUtils.lerp(protection, mean / neighbors.size, strength);
         }
         next = Math.fround(MathUtils.clamp(next, 0, 1));
-        if (next !== protection) masks.set(weld, next);
+        if (next !== protection) masks.push(weld, next);
       } else if (protection < 1) {
         const vertex = this.representative[weld];
         const point = this.worldAt(vertex);
@@ -1305,16 +1495,78 @@ export class SculptMesh {
           strength * (1 - protection),
           mirrored,
         );
-        if (!(displacement.lengthSq() > 1e-24)) continue;
+        if (!(displacement.lengthSq() > 1e-24)) return;
         const local = point.add(displacement).applyMatrix4(this.inverse);
-        const before = new Vector3().fromBufferAttribute(this.attribute('position'), vertex);
-        if (![local.x, local.y, local.z].every(Number.isFinite)) continue;
-        if (this.attribute('position').array instanceof Float32Array)
+        const position = this.attribute('position');
+        before.fromBufferAttribute(position, vertex);
+        if (!Number.isFinite(local.x) || !Number.isFinite(local.y) || !Number.isFinite(local.z))
+          return;
+        if (position.array instanceof Float32Array)
           local.set(Math.fround(local.x), Math.fround(local.y), Math.fround(local.z));
-        if (!local.equals(before)) moves.set(weld, local);
+        if (!local.equals(before)) moves.push({ weld, local });
+      }
+    };
+    if (!samples) {
+      const hits: SculptHit[] = [settings];
+      if (settings.mirror) hits.push(settings.mirror);
+      const target = Math.max(
+        settings.minEdge * 2,
+        settings.radius * MathUtils.lerp(0.95, 0.22, settings.detail),
+      );
+      const patches = [];
+      const targetSquared = target ** 2;
+      for (const hit of hits) {
+        const footprint = new Footprint(hit, settings.radius, settings.aspect ?? 1);
+        const patch = yield* this.patch(footprint, targetSquared);
+        patches.push({ footprint, ...patch, mirrored: hit === settings.mirror });
+      }
+      let brushes: { footprint: Footprint; faces: Iterable<number>; mirrored: boolean }[] = patches;
+      if (patches.some((p) => p.refine)) {
+        const mutable = patches.map((p) => ({ ...p, faces: new Set(p.faces) }));
+        splits = yield* this.refine(settings, mutable, targetSquared);
+        brushes = mutable;
+      }
+      // Grab reuses its footprint on subsequent moves. Symmetry resolves
+      // overlaps before applying the brush. Otherwise evaluate each weld now.
+      if (settings.mirror || settings.brush === 'grab') samples = [];
+      // Each pass visits a weld once. Only a mirrored overlap can replace
+      // an earlier sample, and only when its weight is strictly greater.
+      const direct = settings.mirror ? new Map<number, number>() : undefined;
+      const index = this.geometry.index!.array;
+      const point = new Vector3();
+      for (const { footprint, faces, mirrored } of brushes) {
+        const { marks, stamp } = this.visit(this.weldCount);
+        for (const face of faces) {
+          if (count && (count & batchMask) === 0) yield;
+          count++;
+          for (let i = face * 3; i < face * 3 + 3; i++) {
+            const vertex = index[i];
+            const weld = this.weldOf[vertex];
+            if (marks[weld] === stamp) continue;
+            marks[weld] = stamp;
+            const weight = this.weight(footprint, this.worldAt(vertex, point), settings);
+            if (!(weight > 0)) continue;
+            if (!samples) {
+              sample(weld, footprint, weight, mirrored);
+              continue;
+            }
+            const previous = mirrored ? direct?.get(weld) : undefined;
+            if (previous === undefined) {
+              if (!mirrored) direct?.set(weld, samples.length);
+              samples.push({ weld, footprint, weight, mirrored });
+            } else if (weight > samples[previous].weight)
+              samples[previous] = { weld, footprint, weight, mirrored };
+          }
+        }
       }
     }
-    if (!moves.size && !masks.size) {
+    if (samples)
+      for (const { weld, footprint, weight, mirrored } of samples) {
+        if (count && (count & batchMask) === 0) yield;
+        count++;
+        sample(weld, footprint, weight, mirrored);
+      }
+    if (!moves.length && !masks.length) {
       if (splits.length) this.rollback(splits, groupCount);
       return false;
     }
@@ -1330,13 +1582,15 @@ export class SculptMesh {
           this.trackEditedFace(child);
         }
     }
-    if (moves.size) yield* this.deform(moves);
-    if (masks.size) {
+    if (moves.length) yield* this.deform(moves);
+    if (masks.length) {
       const mask = this.attribute(maskName);
-      const batch = masks.size > 4096;
+      const batch = masks.length > 2 * 4096;
       let first = this.vertexCount;
       let last = -1;
-      for (const [weld, value] of masks) {
+      for (let i = 0; i < masks.length; i += 2) {
+        const weld = masks[i],
+          value = masks[i + 1];
         if (count && (count & batchMask) === 0) yield;
         count++;
         for (const vertex of this.renderVertices(weld)) {
@@ -1350,7 +1604,7 @@ export class SculptMesh {
       if (batch) mask.addUpdateRange(first, last - first + 1);
       mask.needsUpdate = true;
     }
-    this.changed ||= moves.size > 0 || this.vertexCount !== this.initialVertices;
+    this.changed ||= moves.length > 0 || this.vertexCount !== this.initialVertices;
     return true;
   }
 
@@ -1359,24 +1613,25 @@ export class SculptMesh {
     if (
       !(sourceTree instanceof MeshBVH) ||
       this.faceCount !== this.initialFaces ||
-      !this.editedFaces.size
+      !this.editedFaceCount
     )
       return;
     const data = MeshBVH.serialize(sourceTree, { cloneBuffers: false });
     const roots = data.roots.map((root) => root.slice(0));
     const tree = MeshBVH.deserialize({ ...data, roots }, geometry, { setIndex: false });
-    if (this.editedFaces.size * 4 > this.faceCount) tree.refit();
+    if (this.editedFaceCount * 4 > this.faceCount) refitSpatialIndex(tree);
     else {
       const dirtyBounds = new Box3();
       const sourcePosition = this.source.getAttribute('position');
       const point = new Vector3();
-      for (const face of this.editedFaces) {
-        for (let offset = 0; offset < 3; offset++) {
-          const corner = face * 3 + offset;
-          const vertex = this.source.index?.getX(corner) ?? corner;
-          dirtyBounds.expandByPoint(point.fromBufferAttribute(sourcePosition, vertex));
+      for (const bucket of this.editedFaceBuckets.values())
+        for (const face of bucket.faces) {
+          for (let offset = 0; offset < 3; offset++) {
+            const corner = face * 3 + offset;
+            const vertex = this.source.index?.getX(corner) ?? corner;
+            dirtyBounds.expandByPoint(point.fromBufferAttribute(sourcePosition, vertex));
+          }
         }
-      }
       const nodes = new Set<number>();
       sourceTree.shapecast({
         intersectsBounds: (bounds, _leaf, _score, _depth, node) => {
@@ -1433,22 +1688,24 @@ export class SculptMesh {
       );
     }
     geometry.groups = this.geometry.groups.map((group) => ({ ...group }));
-    geometry.computeBoundingBox();
+    const positions = packedVectors(geometry, 'position');
+    if (positions) geometry.boundingBox = positionBounds(positions);
+    else geometry.computeBoundingBox();
     if (geometry.boundingBox && this.geometry.boundingSphere) {
       const bounds = this.geometry.boundingSphere;
       geometry.boundingSphere = new Sphere(bounds.center.clone(), bounds.radius);
     }
     this.refitPicking(geometry);
-    if (this.faceStart.length) {
+    if (this.cornerStart.length) {
       const weldOf =
         this.weldOf.length === this.vertexCount
           ? this.weldOf
           : this.weldOf.slice(0, this.vertexCount);
-      let { faceStart, incidentFaces, splitWelds } = this;
+      let { cornerStart, incidentCorners, splitWelds } = this;
       if (this.incidentEdits.size) {
         // Fold this stroke's splits into the compact tables, so a long session carries no
         // per-vertex sets from one stroke to the next.
-        ({ faceStart, incidentFaces } = buildFaceIncidence(
+        ({ cornerStart, incidentCorners } = buildCornerIncidence(
           weldOf,
           this.weldCount,
           this.geometry.index!.array.subarray(0, this.faceCount * 3),
@@ -1463,8 +1720,8 @@ export class SculptMesh {
           this.representative.length === this.weldCount
             ? this.representative
             : this.representative.slice(0, this.weldCount),
-        faceStart,
-        incidentFaces,
+        cornerStart,
+        incidentCorners,
         adjacent: this.adjacent,
         splitWelds,
       });

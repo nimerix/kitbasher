@@ -1,5 +1,5 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { ReactNode, Ref } from 'react';
+import type { ReactNode, Ref, RefObject } from 'react';
 import { Lightbulb, Plus, RotateCcw, Save, Sun, Trash2, Video, X } from 'lucide-react';
 import {
   addLight,
@@ -55,7 +55,7 @@ function OpenLightingPanel({ projection }: { projection: ViewProjection }) {
   const pickedInList = useRef(false);
   const active = lighting.lights.find((l) => l.id === activeId);
   const preset = matchingPreset(lighting);
-  const full = lighting.lights.length >= lightingLimits.lights;
+
   const close = () => useEditor.getState().setLightingPanel(false);
 
   useEffect(() => {
@@ -84,13 +84,6 @@ function OpenLightingPanel({ projection }: { projection: ViewProjection }) {
     if (!pickedInList.current) editor.current?.scrollIntoView({ block: 'nearest' });
     pickedInList.current = false;
   }, [activeId]);
-
-  const add = (kind: LightKind) => {
-    const added = addLight(current(), kind);
-    if (!added) return;
-    apply(added.lighting);
-    useEditor.getState().setActiveLight(added.id);
-  };
 
   return (
     <aside
@@ -131,130 +124,15 @@ function OpenLightingPanel({ projection }: { projection: ViewProjection }) {
         </IconButton>
       </header>
       <div className="lighting-body">
-        <section className="lighting-section" aria-label="Presets">
-          <RadioGroup
-            label="Lighting preset"
-            className="lighting-presets"
-            value={preset}
-            options={lightingPresetIds.map((id) => ({
-              id,
-              label: lightingPresets[id].label,
-              title: lightingPresets[id].description,
-            }))}
-            onChange={(id) => apply(presetLighting(id))}
-          />
-          <p className="lighting-help">
-            {preset ? lightingPresets[preset].description : 'Custom lighting'}
-          </p>
-        </section>
-        <section className="lighting-section" aria-label="Scene light">
-          <LightingRange
-            label="Brightness"
-            value={lighting.exposure}
-            limit={lightingLimits.exposure}
-            unit="×"
-            onChange={(exposure, checkpoint) => patchLighting({ exposure }, checkpoint)}
-          />
-          <LightingRange
-            label="Ambient"
-            value={lighting.ambient}
-            limit={lightingLimits.ambient}
-            onChange={(ambient, checkpoint) => patchLighting({ ambient }, checkpoint)}
-          />
-          <LightingRange
-            label="Sky fill"
-            value={lighting.hemisphere}
-            limit={lightingLimits.hemisphere}
-            onChange={(hemisphere, checkpoint) => patchLighting({ hemisphere }, checkpoint)}
-          />
-          <div className="lighting-colors">
-            <LightingField label="Sky">
-              <ColorControl
-                label="Sky color"
-                value={lighting.sky}
-                onChange={(sky, checkpoint) => patchLighting({ sky }, checkpoint)}
-              />
-            </LightingField>
-            <LightingField label="Ground">
-              <ColorControl
-                label="Ground color"
-                value={lighting.ground}
-                onChange={(ground, checkpoint) => patchLighting({ ground }, checkpoint)}
-              />
-            </LightingField>
-          </div>
-          <LightingField label="Shadows">
-            <Switch
-              label="Shadows"
-              checked={lighting.shadows}
-              onChange={(shadows) => patchLighting({ shadows })}
-            />
-          </LightingField>
-        </section>
-        <section className="lighting-section" aria-labelledby="lighting-lights">
-          <div className="lighting-section-heading">
-            <h3 id="lighting-lights">Lights</h3>
-            <span>
-              {lighting.lights.length} / {lightingLimits.lights}
-            </span>
-          </div>
-          {lighting.lights.length ? (
-            <ul className="light-list">
-              {lighting.lights.map((light) => (
-                <li
-                  key={light.id}
-                  className={`light-row ${light.id === active?.id ? 'active' : ''} ${light.enabled ? '' : 'off'}`}
-                >
-                  <Switch
-                    label={`Enable ${light.name || 'light'}`}
-                    checked={light.enabled}
-                    onChange={(enabled) => patchLight(light.id, { enabled })}
-                  />
-                  <button
-                    className="light-select"
-                    aria-pressed={light.id === active?.id}
-                    onClick={() => {
-                      pickedInList.current = true;
-                      useEditor.getState().setActiveLight(light.id);
-                    }}
-                  >
-                    {light.kind === 'point' ? <Lightbulb size={13} /> : <Sun size={13} />}
-                    <span className="light-name">
-                      {light.name || 'Untitled'}
-                      <span className="sr-only">
-                        {light.kind === 'point' ? ', point light' : ', directional light'}
-                        {light.camera ? ', follows the camera' : ''}
-                      </span>
-                    </span>
-                    {light.camera ? (
-                      <Video size={12} className="light-camera" aria-hidden="true" />
-                    ) : null}
-                    <span
-                      className="light-color"
-                      aria-hidden="true"
-                      style={{ background: light.color }}
-                    />
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="lighting-help">No lights. Ambient and sky fill still light the scene.</p>
-          )}
-          <div className="light-add">
-            <button className="button secondary" disabled={full} onClick={() => add('directional')}>
-              <Plus size={12} />
-              Add directional
-            </button>
-            <button className="button secondary" disabled={full} onClick={() => add('point')}>
-              <Plus size={12} />
-              Add point
-            </button>
-          </div>
-          {full ? (
-            <p className="lighting-help">A scene can have up to {lightingLimits.lights} lights.</p>
-          ) : null}
-        </section>
+        <Presets preset={preset} />
+        <SceneControls
+          ambient={lighting.ambient}
+          sky={lighting.sky}
+          ground={lighting.ground}
+          hemisphere={lighting.hemisphere}
+          shadows={lighting.shadows}
+        />
+        <LightList lights={lighting.lights} activeId={activeId} pickedInList={pickedInList} />
         {active ? (
           <LightEditor
             key={active.id}
@@ -264,48 +142,246 @@ function OpenLightingPanel({ projection }: { projection: ViewProjection }) {
             projection={projection}
           />
         ) : null}
-        <footer className="lighting-footer">
-          <div>
-            <button
-              className="button secondary"
-              disabled={!own}
-              onClick={() => useEditor.getState().setLighting(null)}
-            >
-              <RotateCcw size={12} />
-              Reset to default
-            </button>
-            <button
-              className="button secondary"
-              disabled={same(lighting, defaultLighting)}
-              onClick={() => {
-                useEditor.getState().setDefaultLighting(lighting);
-                useEditor.getState().notify('New scenes will use this lighting');
-              }}
-            >
-              <Save size={12} />
-              Use as default
-            </button>
-          </div>
-          {matchingPreset(defaultLighting) !== 'studio' ? (
-            <button
-              className="lighting-link"
-              onClick={() => {
-                useEditor.getState().setDefaultLighting(null);
-                useEditor.getState().notify('Default lighting restored to Studio');
-              }}
-            >
-              Restore built-in default
-            </button>
-          ) : null}
-          <p className="lighting-note">
-            Saved with the scene for the editor only, never exported. With the Select tool, drag a
-            light's handle in the viewport to move it.
-          </p>
-        </footer>
+        <LightingDefaults
+          own={own}
+          usingDefault={same(lighting, defaultLighting)}
+          defaultLighting={defaultLighting}
+        />
       </div>
     </aside>
   );
 }
+
+const Presets = memo(function Presets({ preset }: { preset: ReturnType<typeof matchingPreset> }) {
+  return (
+    <section className="lighting-section" aria-label="Presets">
+      <RadioGroup
+        label="Lighting preset"
+        className="lighting-presets"
+        value={preset}
+        options={lightingPresetIds.map((id) => ({
+          id,
+          label: lightingPresets[id].label,
+          title: lightingPresets[id].description,
+        }))}
+        onChange={(id) => apply(presetLighting(id))}
+      />
+      <p className="lighting-help">
+        {preset ? lightingPresets[preset].description : 'Custom lighting'}
+      </p>
+    </section>
+  );
+});
+
+// A brightness drag updates this range independently of the other scene controls.
+function Exposure() {
+  const exposure = useEditor((s) => sceneLighting(s).exposure);
+  return (
+    <LightingRange
+      label="Brightness"
+      value={exposure}
+      limit={lightingLimits.exposure}
+      unit="×"
+      onChange={(exposure, checkpoint) => patchLighting({ exposure }, checkpoint)}
+    />
+  );
+}
+
+const SceneControls = memo(function SceneControls(
+  lighting: Pick<SceneLighting, 'ambient' | 'hemisphere' | 'sky' | 'ground' | 'shadows'>,
+) {
+  return (
+    <section className="lighting-section" aria-label="Scene light">
+      <Exposure />
+      <LightingRange
+        label="Ambient"
+        value={lighting.ambient}
+        limit={lightingLimits.ambient}
+        onChange={(ambient, checkpoint) => patchLighting({ ambient }, checkpoint)}
+      />
+      <LightingRange
+        label="Sky fill"
+        value={lighting.hemisphere}
+        limit={lightingLimits.hemisphere}
+        onChange={(hemisphere, checkpoint) => patchLighting({ hemisphere }, checkpoint)}
+      />
+      <div className="lighting-colors">
+        <LightingField label="Sky">
+          <ColorControl
+            label="Sky color"
+            value={lighting.sky}
+            onChange={(sky, checkpoint) => patchLighting({ sky }, checkpoint)}
+          />
+        </LightingField>
+        <LightingField label="Ground">
+          <ColorControl
+            label="Ground color"
+            value={lighting.ground}
+            onChange={(ground, checkpoint) => patchLighting({ ground }, checkpoint)}
+          />
+        </LightingField>
+      </div>
+      <LightingField label="Shadows">
+        <Switch
+          label="Shadows"
+          checked={lighting.shadows}
+          onChange={(shadows) => patchLighting({ shadows })}
+        />
+      </LightingField>
+    </section>
+  );
+});
+
+// A light's direction and brightness do not affect its row in the list.
+const LightRow = memo(function LightRow({
+  active,
+  pickedInList,
+  ...light
+}: Pick<SceneLight, 'id' | 'name' | 'color' | 'kind' | 'enabled' | 'camera'> & {
+  active: boolean;
+  pickedInList: RefObject<boolean>;
+}) {
+  return (
+    <li className={`light-row ${active ? 'active' : ''} ${light.enabled ? '' : 'off'}`}>
+      <Switch
+        label={`Enable ${light.name || 'light'}`}
+        checked={light.enabled}
+        onChange={(enabled) => patchLight(light.id, { enabled })}
+      />
+      <button
+        className="light-select"
+        aria-pressed={active}
+        onClick={() => {
+          pickedInList.current = true;
+          useEditor.getState().setActiveLight(light.id);
+        }}
+      >
+        {light.kind === 'point' ? <Lightbulb size={13} /> : <Sun size={13} />}
+        <span className="light-name">
+          {light.name || 'Untitled'}
+          <span className="sr-only">
+            {light.kind === 'point' ? ', point light' : ', directional light'}
+            {light.camera ? ', follows the camera' : ''}
+          </span>
+        </span>
+        {light.camera ? <Video size={12} className="light-camera" aria-hidden="true" /> : null}
+        <span className="light-color" aria-hidden="true" style={{ background: light.color }} />
+      </button>
+    </li>
+  );
+});
+
+const LightList = memo(function LightList({
+  lights,
+  activeId,
+  pickedInList,
+}: {
+  lights: SceneLight[];
+  activeId: string | null;
+  pickedInList: RefObject<boolean>;
+}) {
+  const full = lights.length >= lightingLimits.lights;
+  const add = (kind: LightKind) => {
+    const added = addLight(current(), kind);
+    if (!added) return;
+    apply(added.lighting);
+    useEditor.getState().setActiveLight(added.id);
+  };
+  return (
+    <section className="lighting-section" aria-labelledby="lighting-lights">
+      <div className="lighting-section-heading">
+        <h3 id="lighting-lights">Lights</h3>
+        <span>
+          {lights.length} / {lightingLimits.lights}
+        </span>
+      </div>
+      {lights.length ? (
+        <ul className="light-list">
+          {lights.map((light) => (
+            <LightRow
+              key={light.id}
+              id={light.id}
+              name={light.name}
+              color={light.color}
+              kind={light.kind}
+              enabled={light.enabled}
+              camera={light.camera}
+              active={light.id === activeId}
+              pickedInList={pickedInList}
+            />
+          ))}
+        </ul>
+      ) : (
+        <p className="lighting-help">No lights. Ambient and sky fill still light the scene.</p>
+      )}
+      <div className="light-add">
+        <button className="button secondary" disabled={full} onClick={() => add('directional')}>
+          <Plus size={12} />
+          Add directional
+        </button>
+        <button className="button secondary" disabled={full} onClick={() => add('point')}>
+          <Plus size={12} />
+          Add point
+        </button>
+      </div>
+      {full ? (
+        <p className="lighting-help">A scene can have up to {lightingLimits.lights} lights.</p>
+      ) : null}
+    </section>
+  );
+});
+
+const LightingDefaults = memo(function LightingDefaults({
+  own,
+  usingDefault,
+  defaultLighting,
+}: {
+  own: boolean;
+  usingDefault: boolean;
+  defaultLighting: SceneLighting;
+}) {
+  return (
+    <footer className="lighting-footer">
+      <div>
+        <button
+          className="button secondary"
+          disabled={!own}
+          onClick={() => useEditor.getState().setLighting(null)}
+        >
+          <RotateCcw size={12} />
+          Reset to default
+        </button>
+        <button
+          className="button secondary"
+          disabled={usingDefault}
+          onClick={() => {
+            // This button stays enabled throughout a drag. Read the latest value.
+            useEditor.getState().setDefaultLighting(current());
+            useEditor.getState().notify('New scenes will use this lighting');
+          }}
+        >
+          <Save size={12} />
+          Use as default
+        </button>
+      </div>
+      {matchingPreset(defaultLighting) !== 'studio' ? (
+        <button
+          className="lighting-link"
+          onClick={() => {
+            useEditor.getState().setDefaultLighting(null);
+            useEditor.getState().notify('Default lighting restored to Studio');
+          }}
+        >
+          Restore built-in default
+        </button>
+      ) : null}
+      <p className="lighting-note">
+        Saved with the scene for the editor only, never exported. With the Select tool, drag a
+        light's handle in the viewport to move it.
+      </p>
+    </footer>
+  );
+});
 
 const LightEditor = memo(function LightEditor({
   ref,
@@ -327,7 +403,9 @@ const LightEditor = memo(function LightEditor({
     if (!latest) return;
     patchLight(
       light.id,
-      { position: positionFromAngles(azimuth, elevation, Math.hypot(...latest.position)) },
+      {
+        position: positionFromAngles(azimuth, elevation, Math.hypot(...latest.position)),
+      },
       checkpoint,
     );
   };

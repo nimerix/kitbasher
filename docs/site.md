@@ -26,6 +26,22 @@ each guide to a different file. A cache rule that ignores the `guide` parameter
 on the public URL can mix up articles. Keep the [routing configuration](../wrangler.jsonc)
 with the deployment, including the existing Drive service.
 
+The build writes [Cloudflare header rules](https://developers.cloudflare.com/workers/static-assets/headers/)
+to `dist/_headers` for the exact content-hashed filenames in the bundle. Browsers
+can reuse these files for a year. Keep the explicit list so HTML, missing files and
+unversioned downloads still revalidate. The live host uses a private cache for the
+same versioned assets and keeps shared meshes out of the browser cache.
+
+The home page waits for 80 ms of pointer hover or keyboard focus on the launch
+link before suggesting the workbench scripts and stylesheet for prefetch. The
+browser can ignore the hints. Data Saver skips them. The home page never
+executes the editor or fetches model data to prepare the link.
+
+On the workbench, the built HTML lists the editor module before the app
+entry. This lets the browser prepare the initial scene while the larger
+entry finishes downloading. Both scripts defer until the document is ready.
+The entry imports the same editor URL, so there is only one store.
+
 ## Check the build
 
 Run these commands from the repository root. The Worker check uses local assets.

@@ -2,10 +2,13 @@ import {
   type EdgeCurve,
   type GuideKind,
   closestOnCurve,
+  curveProjector,
   curveTangent,
   drawnCurve,
+  tangentSampler,
 } from './refine-curve';
 import { type Shape, type ShapeKind, fitAuto, fitShape, shapeDistance } from './refine-fit';
+import { selectInPlace } from './refine-select';
 import { type RefineMesh, type RefineTopology, vertexNormal, weldedCorner } from './refine-mesh';
 import type { PointLock } from './refine-sketch';
 import type { Vec3 } from './types';
@@ -249,8 +252,17 @@ export function localEdge(mesh: RefineMesh, topology: RefineTopology, points: Gu
 
 /** Median of a non-empty list. */
 function median(values: ArrayLike<number>) {
-  const sorted = Float64Array.from(values).sort();
+  const sorted = new Float64Array(values);
   const middle = sorted.length >> 1;
+  if (sorted.length >= 64 && !sorted.includes(NaN)) {
+    const hi = selectInPlace(sorted, middle);
+    if (sorted.length % 2) return hi;
+    // Selection puts the other middle value in the lower partition.
+    let lo = sorted[0];
+    for (let i = 1; i < middle; i++) lo = Math.max(lo, sorted[i]);
+    return (lo + hi) / 2;
+  }
+  sorted.sort();
   return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
 }
 
@@ -379,7 +391,11 @@ function gather(
   const { position } = mesh;
   const { neighbourStart, neighbours } = topology;
   const walker = new CurveWalker(drawn);
+  // A direct table is cheaper on modest meshes. Keep the sparse lookup
+  // for a small edit on a large scan.
+  const direct = mesh.weldedCount <= 1_000_000 ? new Uint32Array(mesh.weldedCount) : null;
   const slots = new VertexMap();
+  const slot = (v: number) => (direct ? direct[v] - 1 : slots.get(v));
   const welded: number[] = [],
     station: number[] = [],
     distance: number[] = [],
@@ -398,7 +414,7 @@ function gather(
   const at = new Float64Array(3);
   // Measures a vertex once, from the curve segment of the vertex it was reached from.
   const measure = (v: number, hint: number) => {
-    const known = slots.get(v);
+    const known = slot(v);
     if (known !== unset) return known;
     const x = position[v * 3],
       y = position[v * 3 + 1],
@@ -428,7 +444,8 @@ function gather(
       permitted.push(Math.hypot(x - at[0], y - at[1], z - at[2]) <= limit.width);
     }
     const k = welded.length;
-    slots.set(v, k);
+    if (direct) direct[v] = k + 1;
+    else slots.set(v, k);
     welded.push(v);
     station.push(s);
     distance.push(d);
@@ -472,14 +489,9 @@ function gather(
     seedEdges.push(ownEdge(v));
     for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
       const k = measure(neighbours[j], segment[queue[q]]);
+      if ((limit && !permitted[k]) || seed[k]) continue;
       const reach = ownEdge(neighbours[j]);
-      if (
-        (limit && !permitted[k]) ||
-        seed[k] ||
-        distance[k] >= reach + 3 * noise ||
-        lateral(k) >= reach
-      )
-        continue;
+      if (distance[k] >= reach + 3 * noise || lateral(k) >= reach) continue;
       seed[k] = true;
       queue.push(k);
     }
@@ -499,17 +511,21 @@ function gather(
     parent[k] = unset;
     heap.push(distance[k], k);
   }
+  const popped: number[] = [];
   while (heap.size) {
     const k = heap.pop();
-    if (heap.top > gOf(k)) continue;
+    const base = gOf(k);
+    if (heap.top > base) continue;
+    popped.push(k);
     const v = welded[k];
     for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
       const w = measure(neighbours[j], segment[k]);
       if (limit && !permitted[w]) continue;
       if (!seed[w] && (distance[w] > width || !open[w])) continue;
-      const d = gOf(k) + length3(position, v, welded[w]);
-      if (d > width) continue;
       const known = gOf(w);
+      if (known < base) continue;
+      const d = base + length3(position, v, welded[w]);
+      if (d > width) continue;
       if (d < known || (d === known && parent[w] !== unset && v < welded[parent[w]])) {
         g[w] = d;
         parent[w] = k;
@@ -518,16 +534,17 @@ function gather(
     }
   }
   const members: number[] = [];
-  for (let k = 0; k < welded.length; k++) if (gOf(k) <= width) members.push(k);
-  members.sort((a, b) => welded[a] - welded[b]);
+  for (let k = 0; k < welded.length; k++) if (gOf(k) <= width) members.push(welded[k]);
+  const vertices = new Uint32Array(members).sort();
   const count = members.length;
   const slotIndex = new Int32Array(welded.length).fill(unset);
-  members.forEach((k, i) => (slotIndex[k] = i));
+  for (let i = 0; i < count; i++) slotIndex[slot(vertices[i])] = i;
   const band = {
     /** Median edge length at the seeds, and the width the band was gathered to. */
     edge,
     width,
-    vertices: new Uint32Array(count),
+    vertices,
+    order: new Uint32Array(count),
     station: new Float64Array(count),
     distance: new Float64Array(count),
     closest: new Float64Array(count * 3),
@@ -539,8 +556,7 @@ function gather(
     open: new Uint8Array(count),
   };
   for (let i = 0; i < count; i++) {
-    const k = members[i];
-    band.vertices[i] = welded[k];
+    const k = slot(vertices[i]);
     band.station[i] = station[k];
     band.distance[i] = distance[k];
     band.g[i] = g[k];
@@ -548,6 +564,21 @@ function gather(
     band.open[i] = +open[k];
     for (let a = 0; a < 3; a++) band.closest[i * 3 + a] = closest[k * 3 + a];
   }
+  // Heap removal already gives shortest-distance order. Keep each
+  // member once (a tie may have replaced its parent) and recycle the
+  // lookup table as a visited set. Equal-distance dependencies, possible
+  // on collapsed edges, need the original ascending vertex tie-break.
+  let written = 0,
+    ties = false;
+  for (const k of popped) {
+    const i = slotIndex[k];
+    if (i === unset) continue;
+    slotIndex[k] = unset;
+    band.order[written++] = i;
+    const parent = band.parent[i];
+    if (parent !== unset && band.g[parent] === band.g[i]) ties = true;
+  }
+  if (ties) band.order.sort((a, b) => band.g[a] - band.g[b] || a - b);
   return band;
 }
 
@@ -626,9 +657,10 @@ function frameOf(
     centreAcross: new Float64Array(slices * 3),
   };
   const t = new Float64Array(3);
+  const tangent = tangentSampler(drawn);
   // The frame at a station from the slice normals either side of it: normal and normal x tangent.
   const frameAt = (k0: number, w: number, station: number, m: number[], b: number[]) => {
-    curveTangent(drawn, station, t);
+    tangent(station, t);
     const k1 = Math.min(slices - 1, k0 + 1);
     for (let a = 0; a < 3; a++)
       m[a] = sliceNormal[k0 * 3 + a] * (1 - w) + sliceNormal[k1 * 3 + a] * w;
@@ -685,7 +717,8 @@ function frameOf(
 function signedOffsets(band: Band, frame: Frame) {
   const { g, parent } = band;
   const count = g.length;
-  const order = Array.from({ length: count }, (_, i) => i).sort((a, b) => g[a] - g[b] || a - b);
+  const { order } = band;
+  let negative = 0;
   const side = new Int8Array(count);
   const u = new Float64Array(count);
   for (const i of order) {
@@ -695,8 +728,17 @@ function signedOffsets(band: Band, frame: Frame) {
     const own = across > 0 ? 1 : -1;
     side[i] = parent[i] === unset || parent[parent[i]] === unset ? own : side[parent[i]];
     u[i] = side[i] * g[i];
+    if (u[i] < 0) negative++;
   }
-  return u;
+  // The distances are already sorted. Reverse the negative side and
+  // append the positive side to order by signed offset in linear time.
+  const byOffset = new Uint32Array(count);
+  let positive = negative;
+  for (const i of order) {
+    if (u[i] < 0) byOffset[--negative] = i;
+    else byOffset[positive++] = i;
+  }
+  return { u, byOffset };
 }
 
 /** A flank's fitted surface, read at band vertices and at points of a slice's cross-section. */
@@ -782,15 +824,13 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
   const line = new Float64Array(slices * 4);
   const sliceDistance = (k: number, i: number) =>
     (cross[i] - line[k * 4]) * line[k * 4 + 2] + (height[i] - line[k * 4 + 1]) * line[k * 4 + 3];
-  const mix = (i: number, of: (k: number) => number) => {
-    const a = of(slice[i]),
-      b = of(upper(i));
+  const mix = (i: number, a: number, b: number) => {
     if (Number.isNaN(a)) return b;
     if (Number.isNaN(b)) return a;
     return a * (1 - blend[i]) + b * blend[i];
   };
   const distance = (i: number) => {
-    const d = mix(i, (k) => sliceDistance(k, i));
+    const d = mix(i, sliceDistance(slice[i], i), sliceDistance(upper(i), i));
     return Number.isNaN(d) ? Infinity : d;
   };
   let active = members;
@@ -799,10 +839,9 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
   for (let round = 0; round < 4; round++) {
     stats.fill(0);
     for (const i of active)
-      for (const [k, w] of [
-        [slice[i], 1 - blend[i]],
-        [upper(i), blend[i]],
-      ]) {
+      for (let side = 0; side < 2; side++) {
+        const k = side ? upper(i) : slice[i],
+          w = side ? blend[i] : 1 - blend[i];
         if (w <= 0) continue;
         const c = cross[i],
           h = height[i];
@@ -845,14 +884,20 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
     if (round < 3) active = members.filter((i) => Math.abs(distance(i)) <= 3 * noise);
   }
   // A slice without a line reads the nearest slice that has one.
-  const nearest = (k: number) => {
-    for (let r = 0; r < slices; r++)
-      for (const j of [k - r, k + r])
-        if (j >= 0 && j < slices && !Number.isNaN(line[j * 4])) return j;
-    return k;
-  };
+  // Prefer the earlier slice on ties. Resolve each gap once in two sweeps.
+  const nearest = new Int32Array(slices);
+  let previous = -1;
+  for (let k = 0; k < slices; k++) {
+    if (!Number.isNaN(line[k * 4])) previous = k;
+    nearest[k] = previous;
+  }
+  let next = slices;
+  for (let k = slices - 1; k >= 0; k--) {
+    if (nearest[k] === k) next = k;
+    else if (next < slices && (nearest[k] < 0 || next - k < k - nearest[k])) nearest[k] = next;
+  }
   const local = (p: ArrayLike<number>, k: number) => {
-    const j = nearest(k);
+    const j = nearest[k];
     let c = 0,
       h = 0;
     for (let a = 0; a < 3; a++) {
@@ -869,10 +914,14 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
     normal: Float64Array,
     o: number,
   ) => {
-    const v = [0, 1, 2].map((a) => nx * across[o + a] + ny * normal[o + a]);
-    const length = Math.hypot(v[0], v[1], v[2]) || 1;
-    return v.map((x) => x / length);
+    const x = nx * across[o] + ny * normal[o],
+      y = nx * across[o + 1] + ny * normal[o + 1],
+      z = nx * across[o + 2] + ny * normal[o + 2];
+    const length = Math.hypot(x, y, z) || 1;
+    return [x / length, y / length, z / length];
   };
+  // These normals depend on the slice, independent of the query point.
+  const normals = new Array<number[]>(slices);
   return {
     kind: 'profile',
     distanceAt: (p, k) => {
@@ -880,20 +929,20 @@ function profileSurface(members: number[], frame: Frame, noise: number): Surface
       return (c - line[j * 4]) * line[j * 4 + 2] + (h - line[j * 4 + 1]) * line[j * 4 + 3];
     },
     normalAt: (_, k) => {
-      const j = nearest(k);
-      return inPlane(
+      const j = nearest[k];
+      return (normals[k] ??= inPlane(
         line[j * 4 + 2],
         line[j * 4 + 3],
         frame.centreAcross,
         frame.centreNormal,
         k * 3,
-      );
+      ));
     },
     distance,
     normal: (i) =>
       inPlane(
-        mix(i, (k) => line[k * 4 + 2]),
-        mix(i, (k) => line[k * 4 + 3]),
+        mix(i, line[slice[i] * 4 + 2], line[upper(i) * 4 + 2]),
+        mix(i, line[slice[i] * 4 + 3], line[upper(i) * 4 + 3]),
         frame.across,
         frame.normal,
         i * 3,
@@ -957,57 +1006,53 @@ function flankFit(
  * soft, the side's flank and beyond. The split minimises the weight of vertices whose fit disagrees
  * with their run, plus `switchCost` per change. Without a flank run the side has no flank there.
  */
-function runs(entries: number[], weights: number[], offset: Float64Array, fits: Uint8Array) {
-  const n = entries.length;
-  // The best cost of each run ending at the current vertex, and the run each one came from.
-  const back = new Uint8Array(n * 3);
+function runs(
+  entries: Uint32Array,
+  n: number,
+  slice: Int32Array,
+  k: number,
+  blend: Float64Array,
+  offset: Float64Array,
+  fits: Uint8Array,
+) {
+  // A path can only go Soft -> Flank -> Beyond, skipping states.
+  // Keep the two boundaries of the cheapest path in each state instead of
+  // storing and walking a back-pointer for every vertex in every slice.
   let inSoft = 0,
     inFlank = 0,
     inBeyond = 0;
+  let flankStart = 0,
+    beyondStart = 0,
+    beyondEnd = 0;
   for (let j = 0; j < n; j++) {
-    const w = weights[j],
-      fit = fits[entries[j]] === 1;
+    const i = entries[j];
+    const w = slice[i] === k ? 1 - blend[i] : blend[i],
+      fit = fits[i] === 1;
     const change = j === 0 ? 0 : switchCost;
-    // Ties go to the earlier run.
-    let toFlank = inSoft + change,
-      fromFlank = 0;
-    if (inFlank < toFlank) {
-      toFlank = inFlank;
-      fromFlank = 1;
+    const leaveSoft = inSoft + change,
+      leaveFlank = inFlank + change;
+    // Ties go to the earlier state.
+    if (leaveSoft <= inBeyond && leaveSoft <= leaveFlank) {
+      beyondStart = beyondEnd = j;
+      inBeyond = leaveSoft;
+    } else if (leaveFlank <= inBeyond) {
+      beyondStart = flankStart;
+      beyondEnd = j;
+      inBeyond = leaveFlank;
     }
-    let toBeyond = inSoft + change,
-      fromBeyond = 0;
-    if (inFlank + change < toBeyond) {
-      toBeyond = inFlank + change;
-      fromBeyond = 1;
+    if (leaveSoft <= inFlank) {
+      flankStart = j;
+      inFlank = leaveSoft;
     }
-    if (inBeyond < toBeyond) {
-      toBeyond = inBeyond;
-      fromBeyond = 2;
-    }
-    back[j * 3 + 1] = fromFlank;
-    back[j * 3 + 2] = fromBeyond;
     inSoft += fit ? w : 0;
-    inFlank = toFlank + (fit ? 0 : farCost * w);
-    inBeyond = toBeyond + (fit ? w : 0);
-  }
-  const cost = [inSoft, inFlank, inBeyond];
-  const state = new Uint8Array(n);
-  let s = 0;
-  for (let r = 1; r < 3; r++) if (cost[r] < cost[s]) s = r;
-  for (let j = n - 1; j >= 0; j--) {
-    state[j] = s;
-    s = back[j * 3 + s];
+    inFlank += fit ? 0 : farCost * w;
+    inBeyond += fit ? w : 0;
   }
   const at = (j: number) => Math.abs(offset[entries[j]]);
-  const boundary = (s: number) => {
-    let j = 0;
-    while (j < n && state[j] < s) j++;
-    if (j === n) return Infinity;
-    return j === 0 ? 0 : (at(j - 1) + at(j)) / 2;
-  };
-  const start = boundary(1),
-    end = boundary(2);
+  const boundary = (j: number) => (j === 0 ? 0 : (at(j - 1) + at(j)) / 2);
+  const soft = inSoft <= inFlank && inSoft <= inBeyond;
+  const start = soft ? Infinity : boundary(inFlank <= inBeyond ? flankStart : beyondStart);
+  const end = soft || inFlank <= inBeyond ? Infinity : boundary(beyondEnd);
   const flank = start < end;
   return {
     start: flank ? start : 0,
@@ -1060,7 +1105,8 @@ function flankFlatness(
 function standsOff(pair: FlankFit[], fitting: Uint8Array[]) {
   const toward = [0, 1].map((s) => {
     const distances: number[] = [];
-    fitting[1 - s].forEach((f, i) => f && distances.push(pair[s].distance(i)));
+    const other = fitting[1 - s];
+    for (let i = 0; i < other.length; i++) if (other[i]) distances.push(pair[s].distance(i));
     return distances.length ? Math.sign(median(distances)) : 0;
   });
   return (s: number, i: number) => toward[s] * pair[s].distance(i) < -3 * pair[s].local;
@@ -1111,7 +1157,7 @@ const dot3 = (p: ArrayLike<number>, q: ArrayLike<number>) =>
 
 /** A flank fit as a surface in world space; `locate` gives a point's two slices and the weight of the second. */
 function bandFlank(fit: FlankFit, locate: (p: number[]) => [number, number, number]): BandFlank {
-  const p = [0, 0, 0];
+  const p = [NaN, NaN, NaN];
   const n = [0, 0, 0];
   // Signed distance and unit normal at p, left in `n`.
   const read = (x: number, y: number, z: number) => {
@@ -1142,7 +1188,8 @@ function bandFlank(fit: FlankFit, locate: (p: number[]) => [number, number, numb
       out[2] = z - d * n[2];
     },
     normal: (x, y, z, out) => {
-      read(x, y, z);
+      // Signed distances request the normal immediately after projection.
+      if (!Object.is(p[0], x) || !Object.is(p[1], y) || !Object.is(p[2], z)) read(x, y, z);
       out[0] = n[0];
       out[1] = n[1];
       out[2] = n[2];
@@ -1200,23 +1247,23 @@ function classifyOriented(
   const count = vertices.length;
   if (!(band.width > 0) || !(edge > 0) || count < 2 * minimumFlank) return null;
   const frame = frameOf(mesh, topology, band, drawn, total, band.width, edge);
-  const u = signedOffsets(band, frame);
+  const { u, byOffset } = signedOffsets(band, frame);
   const { position } = mesh;
   // A vertex whose normal lies mostly along the guide is on a surface that crosses the guide, such
   // as an end face; it is never on a flank and does not interrupt one.
   const crossing = new Uint8Array(count);
   for (let i = 0; i < count; i++) {
-    const n = frame.vertexNormals.subarray(i * 3, i * 3 + 3);
+    const at = i * 3,
+      x = frame.vertexNormals[at],
+      y = frame.vertexNormals[at + 1],
+      z = frame.vertexNormals[at + 2];
+    const { normal, across } = frame;
     const inPlane = Math.hypot(
-      dot3(n, frame.normal.subarray(i * 3)),
-      dot3(n, frame.across.subarray(i * 3)),
+      x * normal[at] + y * normal[at + 1] + z * normal[at + 2],
+      x * across[at] + y * across[at + 1] + z * across[at + 2],
     );
     crossing[i] = +(inPlane < Math.SQRT1_2);
   }
-  // Band vertices in order of offset, so that each slice's order outward is nearly sorted already.
-  const byOffset = Uint32Array.from({ length: count }, (_, i) => i).sort(
-    (a, b) => u[a] - u[b] || a - b,
-  );
   const { slices, slice, blend, vertexNormals } = frame;
   const reach = reachOf(edge),
     span = spanOf(edge),
@@ -1399,6 +1446,17 @@ function classifyOriented(
     if (blend[i] === 1) return values[upper(i)];
     return pick(values[slice[i]], values[upper(i)]);
   };
+  // Which vertices contribute to each slice is fixed throughout every
+  // refit. Keep them in signed offset order and reuse one work buffer.
+  const outward = Array.from({ length: slices }, () => [] as number[]);
+  for (const i of byOffset) {
+    if (crossing[i]) continue;
+    if (1 - blend[i] > 0) outward[slice[i]].push(i);
+    if (blend[i] > 0) outward[upper(i)].push(i);
+  }
+  let longest = 0;
+  for (const row of outward) longest = Math.max(longest, row.length);
+  const entries = new Uint32Array(longest);
   // Zones outward from the solved edge, per side and slice: soft, then the first sustained run that
   // fits the side's surface, then beyond from the first sustained run that does not. With `fill`, a
   // slice without a flank of its own takes its boundaries from the slices with one either side of it,
@@ -1408,59 +1466,54 @@ function classifyOriented(
     for (let i = 0; i < count; i++)
       o[i] = u[i] - (solved.offset[slice[i]] * (1 - blend[i]) + solved.offset[upper(i)] * blend[i]);
     // Per side: vertices that fit its surface wherever they lie, and those of them on its side.
-    const onSurface = pair.map((fit) => {
-      const flags = new Uint8Array(count);
+    const onSurface = [new Uint8Array(count), new Uint8Array(count)];
+    const fitting = [new Uint8Array(count), new Uint8Array(count)];
+    for (let s = 0; s < 2; s++) {
+      const fit = pair[s],
+        flags = onSurface[s],
+        side = fitting[s];
       for (let i = 0; i < count; i++) {
         if (!(Math.abs(fit.distance(i)) <= 3 * fit.local)) continue;
         const f = fit.normal(i);
         const n = i * 3;
-        if (vertexNormals[n] * f[0] + vertexNormals[n + 1] * f[1] + vertexNormals[n + 2] * f[2] > 0)
+        if (
+          vertexNormals[n] * f[0] + vertexNormals[n + 1] * f[1] + vertexNormals[n + 2] * f[2] >
+          0
+        ) {
           flags[i] = 1;
+          if (s === 0 ? o[i] > 0 : o[i] < 0) side[i] = 1;
+        }
       }
-      return flags;
-    });
-    const fitting = [0, 1].map((s) =>
-      Uint8Array.from(onSurface[s], (f, i) => +(f === 1 && (s === 0 ? o[i] > 0 : o[i] < 0))),
-    );
+    }
     const sides = [0, 1].map((s) => {
       const sign = s === 0 ? 1 : -1;
-      // Each slice's vertices outward from the edge: in order of u they are nearly in order of o,
-      // so an insertion sort finishes them in about linear time.
-      const lists = Array.from({ length: slices }, () => ({
-        entries: [] as number[],
-        weights: [] as number[],
-      }));
-      const push = (k: number, i: number, w: number) => {
-        const { entries, weights } = lists[k];
-        const key = sign * o[i];
-        let j = entries.length;
-        entries.push(i);
-        weights.push(w);
-        while (j > 0) {
-          const before = sign * o[entries[j - 1]];
-          if (before < key || (before === key && entries[j - 1] < i)) break;
-          entries[j] = entries[j - 1];
-          weights[j] = weights[j - 1];
-          j--;
-        }
-        entries[j] = i;
-        weights[j] = w;
-      };
-      for (let q = 0; q < count; q++) {
-        const i = byOffset[sign > 0 ? q : count - 1 - q];
-        if (sign * o[i] <= 0 || crossing[i]) continue;
-        if (1 - blend[i] > 0) push(slice[i], i, 1 - blend[i]);
-        if (blend[i] > 0) push(upper(i), i, blend[i]);
-      }
       const fields = {
         start: new Float64Array(slices),
         end: new Float64Array(slices),
         extent: new Float64Array(slices),
         filled: new Float64Array(slices),
         typical: NaN,
+        canFill: false,
       };
       for (let k = 0; k < slices; k++) {
-        const run = runs(lists[k].entries, lists[k].weights, o, fitting[s]);
+        const row = outward[k];
+        // Offsets change a little as the edge moves. Insertion sort the
+        // nearly ordered slice, breaking ties by vertex as before.
+        let n = 0;
+        for (let q = 0; q < row.length; q++) {
+          const i = row[sign > 0 ? q : row.length - 1 - q];
+          const key = sign * o[i];
+          if (key <= 0) continue;
+          let j = n++;
+          while (j > 0) {
+            const previous = entries[j - 1],
+              before = sign * o[previous];
+            if (before < key || (before === key && previous < i)) break;
+            entries[j--] = previous;
+          }
+          entries[j] = i;
+        }
+        const run = runs(entries, n, slice, k, blend, o, fitting[s]);
         // A flank that starts farther from the edge than reach, or runs less than flankRun edges,
         // is no flank: soft would then reach across most of the band.
         const flank =
@@ -1475,7 +1528,9 @@ function classifyOriented(
       // against the flank's surface (`standing` below).
       const has = Array.from({ length: slices }, (_, k) => fields.end[k] > fields.start[k]);
       if (has.some(Boolean)) fields.typical = median(fields.start.filter((_, k) => has[k]));
-      if (fill && has.filter(Boolean).length >= slices / 2) {
+      const valid = has.filter(Boolean).length;
+      fields.canFill = valid >= slices / 2 && has.lastIndexOf(true) - has.indexOf(true) + 1 > valid;
+      if (fill && fields.canFill) {
         const start = fields.start.slice(),
           end = fields.end.slice();
         for (let k = 0; k < slices; k++) {
@@ -1715,22 +1770,32 @@ function classifyOriented(
     if (oneSurface(members, position, vertices, frame.vertexNormals, noise, limit) <= limit)
       return null;
   }
-  const { zone } = finish(split(fits, solved, true));
+  const zone = sides.some((side) => side.canFill)
+    ? finish(split(fits, solved, true)).zone
+    : foundZone.slice();
 
   const larger: number[] = [];
   for (let k = 0; k < slices; k++)
     if (supported[k]) larger.push(Math.max(sides[0].start[k], sides[1].start[k]));
   const soft = larger.length ? median(larger) : 0;
   const at = new Float64Array(3);
+  // The two flanks are sampled together at each world point.
+  const last = [NaN, NaN, NaN];
+  const location: [number, number, number] = [0, 0, 0];
+  const closest = curveProjector(drawn);
   const locate = (p: number[]): [number, number, number] => {
-    const s = closestOnCurve(drawn, p[0], p[1], p[2], at);
-    if (slices === 1) return [0, 0, 0];
+    if (slices === 1 || (last[0] === p[0] && last[1] === p[1] && last[2] === p[2])) return location;
+    for (let a = 0; a < 3; a++) last[a] = p[a];
+    const s = closest(p[0], p[1], p[2], at);
     const f = Math.min(
       slices - 1,
       Math.max(0, ((s - total / 2) / total) * slices + (slices - 1) / 2),
     );
     const k = Math.min(slices - 2, Math.floor(f));
-    return [k, k + 1, f - k];
+    location[0] = k;
+    location[1] = k + 1;
+    location[2] = f - k;
+    return location;
   };
   const flanks: [BandFlank, BandFlank] = [bandFlank(fits[0], locate), bandFlank(fits[1], locate)];
 
@@ -1761,12 +1826,25 @@ function classifyOriented(
           long++;
       if (long < half) return null;
     }
+    const kept = new Uint32Array(keep.length),
+      station = new Float32Array(keep.length),
+      cross = new Float32Array(keep.length);
+    const zones = new Uint8Array(keep.length),
+      found = new Uint8Array(keep.length);
+    for (let k = 0; k < keep.length; k++) {
+      const i = keep[k];
+      kept[k] = vertices[i];
+      station[k] = band.station[i];
+      cross[k] = u[i];
+      zones[k] = zone[i];
+      found[k] = foundZone[i];
+    }
     return {
-      vertices: Uint32Array.from(keep, (i) => vertices[i]),
-      station: Float32Array.from(keep, (i) => band.station[i]),
-      cross: Float32Array.from(keep, (i) => u[i]),
-      zone: Uint8Array.from(keep, (i) => zone[i]),
-      foundZone: Uint8Array.from(keep, (i) => foundZone[i]),
+      vertices: kept,
+      station,
+      cross,
+      zone: zones,
+      foundZone: found,
       drawn,
       soft,
       fits: [fits[0].kind, fits[1].kind],

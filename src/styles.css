@@ -571,6 +571,17 @@ optgroup {
     border-left: 0;
   }
 }
+@media (scripting: enabled) {
+  #root:empty::before {
+    content: 'Opening your workbench…';
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-content: center;
+    color: var(--muted);
+    font-family: system-ui, sans-serif;
+  }
+}
 .viewport-loading {
   position: absolute;
   inset: 0;

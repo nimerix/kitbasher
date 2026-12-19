@@ -67,6 +67,9 @@ test('cuts an imported STL, edits two keys, reviews the fit and saves undoable p
   await expect
     .poll(async () => Number(await cut(page).getByLabel('Key Y').inputValue()))
     .toBeGreaterThan(0.2);
+  // Hover can prepare valid keys, but changing their depth must invalidate them.
+  await button(page, 'Preview cut').hover();
+  await expect(cut(page).getByText('2 D-shaped keys')).toHaveCount(0);
   await enter(page, 'Key depth', '40');
   await button(page, 'Preview cut').click();
   await expect(cut(page).getByRole('alert')).toContainText('break through');
@@ -81,6 +84,14 @@ test('cuts an imported STL, edits two keys, reviews the fit and saves undoable p
   await expect(cut(page).getByText('Together')).toBeVisible();
   await button(page, 'Back').click();
   await expect(cut(page).getByLabel('Key depth')).toHaveValue('2');
+  await button(page, 'Preview cut').click();
+  await expect(button(page, 'Apply cut')).toBeVisible();
+  // Editing after a successful review must invalidate the previous pieces.
+  await button(page, 'Back').click();
+  await enter(page, 'Key depth', '40');
+  await button(page, 'Preview cut').click();
+  await expect(cut(page).getByRole('alert')).toContainText('break through');
+  await enter(page, 'Key depth', '2');
   await button(page, 'Preview cut').click();
   await button(page, 'Apply cut').click();
   const selected = page.locator('.part-row.selected .part-select');
@@ -127,6 +138,9 @@ test('repositions a missed plane, cancels and applies a plain cut from the conte
 }) => {
   await importModel(page);
   await openCut(page);
+  // Focus can prepare a valid split. An edit before confirmation must
+  // still check the new plane, even if the old face was ready.
+  await button(page, 'Set plane').focus();
   await enter(page, 'Cut offset', '10');
   await button(page, 'Set plane').click();
   await expect(cut(page).getByRole('alert')).toContainText('plane');

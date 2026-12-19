@@ -108,7 +108,7 @@ test('WebGPU distance batches agree with CPU triangles, including degenerate fac
     const { BoxGeometry, SphereGeometry, BufferGeometry, BufferAttribute, Matrix4 } = await import(
       threeUrl
     );
-    const { surfaceDistances } = await import(distanceUrl),
+    const { surfaceDistances, gpuSurfaceDistances } = await import(distanceUrl),
       { bakeProximityInWorker } = await import(jobUrl);
     const degenerate = new BufferGeometry().setAttribute(
       'position',
@@ -130,6 +130,20 @@ test('WebGPU distance batches agree with CPU triangles, including degenerate fac
     const field = await bakeProximityInWorker(sources, 2, { nodes: 30_000, axis: 48 }, undefined, {
       allowSoftware: true,
     });
+    // Exercise partial workgroups and a final, smaller readback batch.
+    const grid = { size: [123, 83, 59], origin: [-12.1, -4.2, -3.3], cell: 0.17, range: 8 };
+    const [nx, ny, nz] = grid.size;
+    const axes = await gpuSurfaceDistances(sources.slice(0, 1), grid, 8, true);
+    const at = [0, 1, nx - 1, nx, nx * ny, nx * ny * 51 - 1, nx * ny * 51, nx * ny * nz - 1];
+    const coordinates = new Float32Array(
+      at.flatMap((i) => [
+        grid.origin[0] + (i % nx) * grid.cell,
+        grid.origin[1] + (Math.floor(i / nx) % ny) * grid.cell,
+        grid.origin[2] + Math.floor(i / (nx * ny)) * grid.cell,
+      ]),
+    );
+    const reference = await gpuSurfaceDistances(sources.slice(0, 1), coordinates, 8, true);
+    const sameGrid = !!axes && !!reference && at.every((i, j) => axes[i] === reference[j]);
     let error = 0,
       worst = 0;
     for (let i = 0; i < cpu.distances.length; i++) {
@@ -142,6 +156,7 @@ test('WebGPU distance batches agree with CPU triangles, including degenerate fac
     return {
       backend: gpu.backend,
       fieldBackend: field.backend,
+      sameGrid,
       error,
       valid: field.field.data.length > 0,
       worst: {
@@ -153,6 +168,7 @@ test('WebGPU distance batches agree with CPU triangles, including degenerate fac
   });
   expect(result.backend).toBe('webgpu');
   expect(result.fieldBackend).toBe('webgpu');
+  expect(result.sameGrid).toBe(true);
   expect(result.error).toBeLessThan(0.0002);
   expect(result.valid).toBe(true);
 });

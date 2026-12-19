@@ -87,7 +87,27 @@ export function useLiveSession() {
   useEffect(() => (liveSession ? joinLiveSession() : undefined), []);
 }
 
-export function useRecovery() {
+// Run once at the workbench entry point. A fast read can supply the very first
+// render. A slow read leaves the normal recovery overlay and revision guard in place.
+export async function restoreLocalScene() {
+  useEditor.getState().setBusy('Restoring your local assembly…');
+  try {
+    const saved = await readRecovery();
+    if (saved && useEditor.getState().revision === 0) {
+      useEditor.getState().setScene(saved.scene, true, saved.driveFile);
+      if (saved.driveSaved) driveAutosave.acceptOpenedScene();
+      useEditor.getState().notify('Recovered your local assembly', 'info');
+    }
+    return true;
+  } catch {
+    useEditor.setState({ recoveryStatus: 'error' });
+    return false;
+  } finally {
+    useEditor.getState().setBusy(null);
+  }
+}
+
+export function useRecovery(opening: Promise<boolean> | null) {
   const scene = useEditor(committedScene),
     revision = useEditor((s) => s.revision),
     driveFile = useEditor((s) => s.driveFile);
@@ -95,20 +115,15 @@ export function useRecovery() {
   const driveSaved = !!driveFile && revision === driveSavedRevision;
   const ready = useRef(false);
   useEffect(() => {
-    // The agent's server holds a shared scene. Leaving ready unset also stops autosaving it.
-    if (liveSession) return;
+    // Shared sessions never touch local autosaves. Don't overwrite unreadable
+    // data on startup either. A subsequent edit can still try saving again.
+    if (!opening) return;
     let active = true;
-    useEditor.getState().setBusy('Restoring your local assembly…');
-    readRecovery()
-      .then((saved) => {
+    opening
+      .then((readable) => {
         if (!active) return;
-        if (saved && useEditor.getState().revision === 0) {
-          useEditor.getState().setScene(saved.scene, true, saved.driveFile);
-          if (saved.driveSaved) driveAutosave.acceptOpenedScene();
-          useEditor.getState().notify('Recovered your local assembly', 'info');
-        }
-        useEditor.getState().setBusy(null);
         ready.current = true;
+        if (!readable) return;
         const state = useEditor.getState();
         return saveRecovery(
           committedScene(state),
@@ -117,14 +132,12 @@ export function useRecovery() {
         );
       })
       .catch(() => {
-        if (active) useEditor.getState().setBusy(null);
-        ready.current = true;
-        useEditor.setState({ recoveryStatus: 'error' });
+        if (active) useEditor.setState({ recoveryStatus: 'error' });
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [opening]);
   useEffect(() => {
     if (!ready.current) return;
     useEditor.setState({ recoveryStatus: 'saving' });

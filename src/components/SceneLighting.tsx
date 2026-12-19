@@ -19,6 +19,7 @@ import { sceneBounds, triangleCount } from '../core/geometry';
 import { sceneLighting, useEditor } from '../core/store';
 import { useXR } from '../core/xr-session';
 import { partMeshes } from '../xr/part-meshes';
+import { GroundDepth } from './copy-depth';
 import {
   denseTriangles,
   fitShadow,
@@ -69,7 +70,13 @@ function readView({ camera, gl }: RootState) {
   }
 }
 
-function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?: ShadowCasters }) {
+const DirectionalSceneLight = memo(function DirectionalSceneLight({
+  light,
+  casters,
+}: {
+  light: SceneLight;
+  casters?: ShadowCasters;
+}) {
   const ref = useRef<DirectionalLight>(null);
   const invalidate = useThree((s) => s.invalidate);
   const [x, y, z] = light.position;
@@ -116,9 +123,9 @@ function DirectionalSceneLight({ light, casters }: { light: SceneLight; casters?
       shadow-bias={shadowBias}
     />
   );
-}
+});
 
-function PointSceneLight({ light }: { light: SceneLight }) {
+const PointSceneLight = memo(function PointSceneLight({ light }: { light: SceneLight }) {
   const ref = useRef<PointLight>(null);
   const invalidate = useThree((s) => s.invalidate);
   useLayoutEffect(() => {
@@ -145,25 +152,31 @@ function PointSceneLight({ light }: { light: SceneLight }) {
       decay={0}
     />
   );
-}
+});
 
-function Lights({ casters }: { casters?: ShadowCasters }) {
-  const lighting = useEditor(sceneLighting);
+function Exposure() {
+  const exposure = useEditor((s) => sceneLighting(s).exposure);
   const gl = useThree((s) => s.gl),
     invalidate = useThree((s) => s.invalidate);
   useLayoutEffect(() => {
-    gl.toneMappingExposure = lighting.exposure;
+    gl.toneMappingExposure = exposure;
     invalidate();
-  }, [gl, lighting.exposure, invalidate]);
+  }, [gl, exposure, invalidate]);
+  return null;
+}
+
+function Lights({ casters }: { casters?: ShadowCasters }) {
+  const lights = useEditor((s) => sceneLighting(s).lights),
+    ambient = useEditor((s) => sceneLighting(s).ambient),
+    sky = useEditor((s) => sceneLighting(s).sky),
+    ground = useEditor((s) => sceneLighting(s).ground),
+    hemisphere = useEditor((s) => sceneLighting(s).hemisphere);
   return (
     <>
-      <ambientLight intensity={lighting.ambient} />
-      <hemisphereLight
-        color={lighting.sky}
-        groundColor={lighting.ground}
-        intensity={lighting.hemisphere}
-      />
-      {lighting.lights.map((light) =>
+      <Exposure />
+      <ambientLight intensity={ambient} />
+      <hemisphereLight color={sky} groundColor={ground} intensity={hemisphere} />
+      {lights.map((light) =>
         !light.enabled ? null : light.kind === 'directional' ? (
           <DirectionalSceneLight
             key={`${light.id}:directional`}
@@ -183,18 +196,13 @@ const groundSize = 256;
 /** The nearest surface seen from below determines opacity, independent of draw order. */
 function groundResources(plane: PlaneGeometry) {
   const target = new WebGLRenderTarget(groundSize, groundSize);
-  const blurred = new WebGLRenderTarget(groundSize, groundSize, { depthBuffer: false });
+  const blurred = new WebGLRenderTarget(groundSize, groundSize, {
+    depthBuffer: false,
+  });
   const camera = new OrthographicCamera();
   camera.layers.set(groundLayer);
   camera.rotation.x = Math.PI / 2;
-  const depth = new ShaderMaterial({
-    vertexShader: `void main() {
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }`,
-    fragmentShader: `void main() {
-      gl_FragColor = vec4(0.0, 0.0, 0.0, 1.0 - gl_FragCoord.z);
-    }`,
-  });
+  const depth = new GroundDepth();
   // Convolve the original nine-tap filters at 2.5 and 1 texel spacing. Each
   // bilinear lookup combines two adjacent weights, in one pass per axis.
   const blur = new ShaderMaterial({

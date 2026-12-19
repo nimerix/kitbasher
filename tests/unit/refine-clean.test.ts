@@ -14,6 +14,7 @@ import {
 } from '../../src/core/refine-clean';
 import { cleanRefineJob } from '../../src/core/refine-job';
 import { type RefineMesh, buildTopology, weldedCorner } from '../../src/core/refine-mesh';
+import { squareCorners } from '../../src/core/refine-square';
 import { autoRule, cleanDepthMax, cleanSizeRange } from '../../src/components/refine-panel';
 import { closedMesh, modelOf } from '../helpers/refine';
 import { heightField, rippledSphere, rivetedPlate, softBox, softStep } from '../helpers/soft-edges';
@@ -408,6 +409,36 @@ describe('refine clean', () => {
     }
   });
 
+  it.each([false, true])(
+    'preserves diagonal choices after fold corrections, duplicated face %s',
+    (duplicate) => {
+      // A rough patch with short, connected runs of flips. Duplicating one
+      // triangle gives a shared edge a third face and changes later choices.
+      const patch = new PlaneGeometry(1, 1, 11, 11);
+      const positions = patch.getAttribute('position');
+      for (let i = 0; i < positions.count; i++)
+        positions.setZ(i, 0.12 * (((i * i * 13 + 7 * i + 3) % 43) / 43 - 0.5));
+      if (duplicate) {
+        const indices = Array.from(patch.index!.array);
+        indices.push(...indices.slice(33, 36));
+        patch.setIndex(indices);
+      }
+      const model = modelOf(patch);
+      const { result, mesh } = cleaned(model, { ...hardSurfaceDefaults, repairFolds: false });
+      expect(result.held).toBe(5);
+      // Recorded from the full traversal in the original slot order.
+      const flipped = duplicate
+        ? [26, 27, 60, 61, 72, 73, 77, 80, 81, 92, 93, 98, 146, 147, 168, 169, 184, 185, 190, 191]
+        : [
+            26, 27, 32, 33, 54, 55, 60, 61, 72, 73, 76, 77, 80, 81, 92, 93, 98, 99, 146, 147, 168,
+            169, 184, 185, 190, 191,
+          ];
+      expect([...result.triangles]).toEqual(flipped);
+      expect(result.topology).toEqual(buildTopology(mesh));
+      expect(model.topology).toEqual(buildTopology(model.mesh));
+    },
+  );
+
   it('changes nothing when every setting is off', () => {
     const model = modelOf(softBox([1, 1, 1], 0.2));
     expect(cleaned(model, off).result.moved).toHaveLength(0);
@@ -533,6 +564,39 @@ describe('refine clean square', () => {
     [2, 0],
     [0, 0],
   ];
+
+  it('keeps an independent working mesh when no corner can be fitted', () => {
+    for (const geometry of [
+      new PlaneGeometry(4, 4, 100, 100),
+      softBox([1, 1, 1], 0.2, { ripple: 0, noise: 0 }),
+    ]) {
+      const { mesh, topology, noise, step } = modelOf(geometry);
+      const progress: number[] = [];
+      const result = squareCorners(
+        mesh,
+        topology,
+        noise,
+        step,
+        {
+          strength: 1,
+          reach: 0.6,
+          free: geometry instanceof PlaneGeometry ? null : new Uint8Array(mesh.weldedCount),
+        },
+        (p) => progress.push(p),
+      );
+      expect(progress.at(-1)).toBe(1);
+      expect(result.moved).toBe(0);
+      expect(result.held).toBe(0);
+      expect(result.edge).toHaveLength(0);
+      expect(result.children.size).toBe(0);
+      expect(result.topology).toBe(topology);
+      for (const field of ['position', 'corners', 'crease'] as const) {
+        expect(result.mesh[field]).toEqual(mesh[field]);
+        expect(result.mesh[field].buffer).not.toBe(mesh[field].buffer);
+      }
+      geometry.dispose();
+    }
+  });
 
   it('rebuilds rounded edges outside and inside as sharp corners', () => {
     const model = modelOf(softStep(0.3, { ripple: 0 }));

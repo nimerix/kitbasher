@@ -2,15 +2,17 @@ import { get } from 'node:http';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { gzipSync } from 'node:zlib';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { BoxGeometry } from 'three';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedDocument } from '../../../mcp/document';
 import { LiveView } from '../../../mcp/live';
 import { Session } from '../../../mcp/session';
 import { createServer } from '../../../mcp/tools';
-import { appendGeometry, readGeometry } from '../../../src/core/scene-file';
+import { appendGeometry, geometryLength, readGeometry } from '../../../src/core/scene-file';
+import { gzipEditLimit, gzipMeshLimit, meshGroupLimit } from '../../../src/core/sync';
 import { releaseComputeWorkers } from '../../../mcp/compute';
 
 interface SharedPart {
@@ -65,6 +67,51 @@ afterEach(async () => {
   stream.close();
   live.stop();
   await client.close();
+});
+
+it('sends isolated edits on the next turn and combines a burst into the newest scene', async () => {
+  const initial = await stream.current();
+  const publish = (name: string) => sharedDocument.replace({ ...sharedDocument.scene, name });
+  const snapshots = vi.spyOn(sharedDocument, 'historyCounts');
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
+  try {
+    publish('One');
+    publish('Two');
+    expect(snapshots).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(snapshots).toHaveBeenCalledTimes(1);
+    publish('Three');
+    vi.advanceTimersByTime(10);
+    publish('Four');
+    vi.advanceTimersByTime(19);
+    expect(snapshots).toHaveBeenCalledTimes(1);
+    vi.advanceTimersByTime(1);
+    expect(snapshots).toHaveBeenCalledTimes(2);
+    vi.advanceTimersByTime(100);
+    publish('Five');
+    vi.advanceTimersByTime(1);
+    expect(snapshots).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(90);
+    expect(snapshots).toHaveBeenCalledTimes(3);
+  } finally {
+    snapshots.mockRestore();
+    vi.useRealTimers();
+  }
+  const newest = await stream.current();
+  expect(newest.version).toBe(initial.version + 5);
+  expect(stream.names()).toEqual([initial.scene.name, 'Two', 'Four', 'Five']);
+});
+
+it('drops a queued update when the host stops and can broadcast after a restart', async () => {
+  await stream.current();
+  sharedDocument.replace({ ...sharedDocument.scene, name: 'On hold' });
+  stream.close();
+  live.stop();
+  const restarted = new URL(await live.start());
+  stream = listen(`${restarted.origin}${restarted.pathname}live/events`);
+  expect((await stream.current()).scene.name).toBe('On hold');
+  sharedDocument.replace({ ...sharedDocument.scene, name: 'Resumed' });
+  expect((await stream.current()).scene.name).toBe('Resumed');
 });
 
 it('processes a local mesh preview without changing the shared scene', async () => {
@@ -143,6 +190,7 @@ function listen(url: string) {
       if (newest && test(newest)) return Promise.resolve(newest);
       return new Promise<Message>((resolve) => waiting.push({ test, resolve }));
     },
+    names: () => messages.map((message) => message.scene.name),
     current: () => stream.until((m) => m.version === sharedDocument.version),
     close: () => request.destroy(),
   };
@@ -179,6 +227,30 @@ const partIn = (scene: Message['scene'], id: string) => scene.parts.find((p) => 
 const pose = async (id: string) => (await call('get_scene', { ids: [id] })).parts[0];
 
 describe('editing from a tab', () => {
+  it('bounds compressed edit bodies before parsing and preserves their history', async () => {
+    const { version, epoch, scene } = await stream.current();
+    const send = (body: Buffer<ArrayBuffer>) =>
+      fetch(base + 'live/edit', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Content-Encoding': 'gzip' },
+        body,
+      });
+    const json = JSON.stringify({
+      client: 'compressed',
+      base: version,
+      epoch,
+      scene: { ...scene, name: 'New assembly' },
+    });
+    expect((await send(Buffer.alloc(gzipEditLimit + 1))).status).toBe(413);
+    expect((await send(gzipSync(json.padEnd(gzipEditLimit + 1)))).status).toBe(400);
+    expect((await send(Buffer.from('invalid'))).status).toBe(400);
+    expect(sharedDocument.version).toBe(version);
+    expect((await send(gzipSync(json))).status).toBe(200);
+    const echoed = await stream.until((m) => m.version === version + 1);
+    expect(echoed.scene.name).toBe('New assembly');
+    expect(echoed.history.compressed).toEqual([1, 0]);
+  });
+
   it('reaches the agent, which is told what the user changed', async () => {
     const message = await stream.current();
     const result = await edit(message, (scene) => (partIn(scene, 'a').position = [5, 0, 0]));
@@ -301,6 +373,89 @@ describe('meshes from a tab', () => {
     expect(imported.triangles).toBe(12);
     expect(imported.size).toEqual([4, 4, 4]);
     expect((await fetch(`${base}live/geometry/tab-mesh-1`)).status).toBe(200);
+  });
+
+  it('accepts complete mesh groups atomically and keeps known meshes on retry', async () => {
+    const { layout, body } = mesh();
+    const pair = [layout, layout];
+    const combined = new Blob([body, body]);
+    const malformed = new Blob([body, new Float32Array(body.size / 4).fill(NaN)]);
+    expect(await upload('aa,bb', pair, malformed)).toBe(400);
+    expect(await upload('aa,bb', pair, combined.slice(0, -1))).toBe(400);
+    expect(await upload('aa,bb', pair, new Blob([combined, 'a']))).toBe(400);
+    expect(await upload('aa,bb', [layout], combined)).toBe(400);
+    expect(await upload('aa,aa', pair, combined)).toBe(400);
+    expect(await upload('aa,bb', pair, new Blob([Buffer.alloc(gzipMeshLimit + 1)]))).toBe(413);
+    expect(sharedDocument.hasMesh('aa')).toBe(false);
+    expect(sharedDocument.hasMesh('bb')).toBe(false);
+    const original = new BoxGeometry(10, 10, 10);
+    sharedDocument.addMesh('aa', original);
+    expect(await upload('aa,bb', pair, combined)).toBe(204);
+    expect(await upload('aa,bb', pair, combined)).toBe(204);
+    expect(sharedDocument.mesh('aa')).toBe(original);
+    expect(sharedDocument.mesh('bb')?.uuid).toBe('bb');
+  });
+
+  it('preserves request order and section padding in a group, with or without gzip', async () => {
+    const box = new BoxGeometry(2, 3, 4);
+    box.setIndex([0, 2, 1]);
+    const parts: BlobPart[] = [];
+    const { layout, end } = appendGeometry(box, parts, 0);
+    const single = new Blob(parts);
+    expect(layout.indices!.length).toBe(6);
+    expect(geometryLength(layout)).toBe(end);
+    expect(end).toBe(layout.indices!.offset + 8);
+    const other = mesh();
+    expect(await upload('first', other.layout, other.body)).toBe(204);
+    expect(await upload('second', layout, single)).toBe(204);
+    const url = base + 'live/geometry/second,first';
+    const expected = Buffer.from(await new Blob([single, other.body]).arrayBuffer());
+    for (const encoding of ['identity', 'gzip', 'br']) {
+      const response = await fetch(url, { headers: { 'Accept-Encoding': encoding } });
+      expect(response.status).toBe(200);
+      expect(response.headers.get('Cache-Control')).toBe('no-store');
+      expect(response.headers.get('Content-Encoding')).toBe(
+        encoding === 'identity' ? null : encoding,
+      );
+      expect(Buffer.from(await response.arrayBuffer()).equals(expected)).toBe(true);
+    }
+  });
+
+  it('bounds group size and refuses partial responses for unknown keys', async () => {
+    const get = (keys: string) => fetch(base + 'live/geometry/' + keys);
+    const { layout, body } = mesh();
+    expect(await upload('tiny', layout, body)).toBe(204);
+    expect((await get('tiny,unknown')).status).toBe(404);
+    for (const list of [
+      'tiny,tiny',
+      'tiny,',
+      Array.from({ length: meshGroupLimit + 1 }, (_, i) => String(i)).join(','),
+    ])
+      expect((await get(list)).status).toBe(400);
+    sharedDocument.addMesh('large', new BoxGeometry(1, 1, 1, 90, 90, 90));
+    expect((await get('tiny,large')).status).toBe(413);
+    const large = await get('large');
+    expect(large.status).toBe(200);
+    expect((await large.arrayBuffer()).byteLength).toBeGreaterThan(gzipMeshLimit);
+  });
+
+  it('accepts equivalent compressed meshes and bounds the expanded data', async () => {
+    const { body, layout } = mesh();
+    const put = (key: string, bytes: BlobPart) =>
+      fetch(base + 'live/geometry/' + key, {
+        method: 'POST',
+        headers: { 'X-Kitbasher-Layout': JSON.stringify(layout), 'Content-Encoding': 'gzip' },
+        body: new Blob([bytes]),
+      });
+    const source = Buffer.from(await body.arrayBuffer());
+    expect((await put('packed', gzipSync(source))).status).toBe(204);
+    const received = await fetch(base + 'live/geometry/packed');
+    expect(Buffer.from(await received.arrayBuffer()).equals(source)).toBe(true);
+    expect((await put('malformed', source)).status).toBe(400);
+    // A valid small mesh prefix and excess bytes must not bypass the expansion limit.
+    const excess = Buffer.concat([source, Buffer.alloc(gzipMeshLimit)]);
+    expect((await put('too-large', gzipSync(excess))).status).toBe(400);
+    expect((await fetch(base + 'live/geometry/too-large')).status).toBe(404);
   });
 
   it('refuses a part whose mesh never arrived, and meshes that are not meshes', async () => {

@@ -655,6 +655,7 @@ describe('warp session', () => {
     expect(session().feather).toBe(3);
     editor().setWarpFeather({ width: 6 });
     await editor().setWarpDensity(2);
+    expect(session().model!.region).not.toBe(model.region);
     expect(session().model!.feather).toMatchObject({ width: 3 });
     useEditor.setState({ warpFeather: { enabled: false, width: null } });
   });
@@ -673,8 +674,8 @@ describe('warp session', () => {
     await editor().setWarpDensity(1);
 
     const { model, output, preview } = session();
-    expect(model!.positions).not.toBe(arrays[0]);
-    expect(model!.normals).not.toBe(arrays[1]);
+    expect(output!.positions.buffer).not.toBe(arrays[0].buffer);
+    expect(output!.normals!.buffer).not.toBe(arrays[1].buffer);
     expect(model!.index).not.toBe(a.geometry.index!.array);
     output!.positions.fill(7);
     output!.normals!.fill(0);
@@ -2432,6 +2433,39 @@ describe('warp handles', () => {
     expect(session().pointRadius).toBe(5);
   });
 
+  it('shares immutable rest coordinates and edits only the private preview buffers', async () => {
+    const a = plate('a', 0, 32);
+    a.geometry.computeBoundingBox();
+    a.geometry.computeBoundingSphere();
+    const box = a.geometry.boundingBox!.clone(),
+      sphere = a.geometry.boundingSphere!.clone();
+    const { position, normal } = a.geometry.attributes;
+    const positions = position.array.slice(),
+      normals = normal.array.slice();
+    setup([a], ['a']);
+    await warpDisc(a, 0, 0, 14);
+    const { model, output, preview } = session();
+    expect(preview!.boundingBox).toEqual(box);
+    expect(preview!.boundingSphere).toEqual(sphere);
+    expect(preview!.boundingBox).not.toBe(a.geometry.boundingBox);
+    expect(preview!.boundingSphere).not.toBe(a.geometry.boundingSphere);
+    expect(model!.positions).toBe(position.array);
+    expect(model!.normals).toBe(normal.array);
+    expect(output!.positions.buffer).not.toBe(position.array.buffer);
+    expect(output!.normals!.buffer).not.toBe(normal.array.buffer);
+    expect(preview!.attributes.position.array).toBe(output!.positions);
+    expect(preview!.attributes.normal.array).toBe(output!.normals);
+    move(addAt(a, 0, 0).id, [0, 0, 2]);
+    finishWarpSettling();
+    expect(output!.positions).not.toEqual(positions);
+    expect(output!.normals).not.toEqual(normals);
+    editor().cancelWarp();
+    expect(a.geometry.boundingBox).toEqual(box);
+    expect(a.geometry.boundingSphere).toEqual(sphere);
+    expect(position.array).toEqual(positions);
+    expect(normal.array).toEqual(normals);
+  });
+
   it('laying the same region at the same density keeps the grid and moves nothing', async () => {
     const a = plate('a', 0, 64);
     setup([a], ['a']);
@@ -2480,6 +2514,8 @@ describe('warp handles', () => {
     const normals = Array.from(session().preview!.getAttribute('normal').array);
 
     await editor().setWarpDensity(4);
+    expect(session().model!.region).toBe(model!.region);
+    expect(session().model!.restWorld).toBe(model!.restWorld);
     expect(session().model).not.toBe(model);
     expect(session().undo).toHaveLength(steps + 1);
     // The steps recorded on the old grid no longer hold it, and the step undoing to it names it.
@@ -2493,6 +2529,7 @@ describe('warp handles', () => {
     await editor().undoWarpEdit();
     expect(session()).toMatchObject({ stage: 'warp', density: defaultWarpDensity });
     expect(session().model).not.toBe(model);
+    expect(session().model!.region).toBe(model!.region);
     expect(session().model!.grid.nodes).toEqual(model!.grid.nodes);
     expect(session().undo).toHaveLength(steps);
     expect(

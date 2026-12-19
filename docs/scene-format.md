@@ -156,8 +156,14 @@ Finding the repeats costs time that writing raw values did not: about 0.7 second
 million triangles on an M4 Max. Meshes never change once they are in a scene, so each is
 packed once and the bytes are kept for every later save, including each Drive autosave. A
 mesh opened from a file keeps that file's bytes, so saving an opened scene packs nothing and
-writes back the same bytes. Packing gives way to the page every 50 ms, so the interface keeps
-drawing while a large mesh is packed.
+writes back the same bytes. For meshes between 256 KiB and 64 MiB, consecutive saves can
+also reuse a live mesh Blob. The browser can collect it at any time. A failed read discards
+these references so a retry builds fresh Blobs from the packed bytes.
+
+During packing, the page gets a turn at the first checkpoint
+after 20 ms. A single codec or normal pass can take longer. On open, the position map
+decodes into the last third of the expanded position buffer. Each ID is read before the
+three coordinates it names can overwrite it.
 
 ### Editor colors and lighting
 
@@ -267,7 +273,14 @@ or one network, where the bytes cost little and packing them would cost time.
 
 Autosave uses version 2's section layout in IndexedDB, in two object stores:
 
-- `geometries` holds one record per mesh: its layout and a `Blob` of its sections.
+- `geometries` holds one record per mesh. The record pairs its layout with the same
+  section bytes in either a `Blob` or, for new meshes up to 16 KiB, an `ArrayBuffer`.
+  Some temporary WebKit profiles reject Blob storage. If IndexedDB reports
+  that error, the editor retries the batch once as inline bytes and keeps
+  writing inline in that tab if it succeeds. The retry and the higher inline
+  limit both stop at 8 MiB. Larger meshes still require Blob storage.
+  The reader accepts both at any size. Builds predating inline records
+  require Blobs, so save a portable scene file before reverting to an older build.
 - `scenes` holds a `current` record with the header's metadata, where each part's
   `geometry` is a key in `geometries`.
 

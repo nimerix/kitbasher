@@ -30,8 +30,24 @@ export default mergeConfig(
         enforce: 'pre',
         transform(code, id) {
           if (!id.endsWith('/src/main.tsx')) return;
+          const workflows = process.env.KITBASHER_WORKFLOWS
+            ? `
+          import { Matrix4, PlaneGeometry } from 'three';
+          import { unzipSync } from 'fflate';
+          import * as meshJob from './core/mesh-job';
+          import { CutJob } from './core/cut-job';
+          import { bakeProximityInWorker } from './core/proximity-job';
+          import { saveRecovery, readRecovery } from './core/recovery';
+          import { GoogleDriveClient } from './core/google-drive';
+          import { sceneFileBlob, readSceneFile } from './core/scene-file';
+          import * as files from './core/files';
+          window.__workflows = { meshJob, CutJob, unzipSync, Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile, GoogleDriveClient,
+            ...files };
+          `
+            : '';
           return (
             code +
+            workflows +
             `
           import { _roots } from '@react-three/fiber';
           import { useEditor, sceneLighting } from './core/store';

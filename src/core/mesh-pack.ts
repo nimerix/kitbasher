@@ -1,6 +1,15 @@
 import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshoptDecoder } from 'meshoptimizer/decoder';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
+import { computedNormals, finiteVectors, flatNormals, setMeshBounds } from './mesh-arrays';
+import {
+  encodeValues,
+  packedPositionReader,
+  matchesFlatNormals,
+  positionTable,
+  type PositionTable,
+} from './packing-kernel';
+import { indicesInRange } from './topology-kernel';
 import { binaryGeometry, maxBufferBytes } from './geometry';
 import type { BinaryGeometry, PackedAttribute, PackedBlock, PackedLayout } from './types';
 
@@ -83,13 +92,22 @@ function search(values: Uint32Array, count: number, limit: number) {
 }
 
 /** The distinct positions and which one each vertex uses, when that at least halves them. */
-function weld(values: Uint32Array, indexed: boolean) {
+async function weld(
+  values: Uint32Array,
+  indexed: boolean,
+  pause: Pause,
+): Promise<PositionTable | undefined> {
   const count = values.length / 3;
   // A mesh with an index has usually shared its vertices already. Its first vertices show
   // whether it has, before a search of all of them is paid for.
   const sample = 2 ** 16;
-  if (indexed && count > sample && !search(values, sample, sample * 0.75)) return undefined;
-  return search(values, count, Math.floor(count / 2));
+  if (indexed && count > sample) {
+    const prefix = await positionTable(values.subarray(0, 3 * sample), pause, 'sample');
+    if (prefix === undefined || (prefix === null && !search(values, sample, sample * 0.75)))
+      return undefined;
+  }
+  const table = await positionTable(values, pause);
+  return table === null ? search(values, count, Math.floor(count / 2)) : table;
 }
 
 /** One value per triangle, when the three corners of every triangle agree. */
@@ -124,112 +142,46 @@ function perMesh(values: Uint32Array) {
   return values.subarray(0, 3);
 }
 
-/**
- * The normals a mesh saved without any is given. These are the ones three.js computes, to the
- * last bit, but its own pass over a dense mesh with an index holds the page for seconds.
- */
-function computedNormals(
-  positions: Float32Array,
-  indices?: ArrayLike<number>,
-  limit = positions.length,
-) {
-  // With a lower `limit`, only the vertices before it are computed, from every triangle on them.
-  const normals = new Float32Array(limit);
-  if (!indices) {
-    // Every triangle stands alone, so each gets its own normal on all three corners.
-    for (let at = 0; at < limit; at += 9) {
-      const ax = positions[at] - positions[at + 3],
-        ay = positions[at + 1] - positions[at + 4],
-        az = positions[at + 2] - positions[at + 5];
-      const cx = positions[at + 6] - positions[at + 3],
-        cy = positions[at + 7] - positions[at + 4],
-        cz = positions[at + 8] - positions[at + 5];
-      const x = Math.fround(cy * az - cz * ay),
-        y = Math.fround(cz * ax - cx * az),
-        z = Math.fround(cx * ay - cy * ax);
-      const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
-      normals[at] = normals[at + 3] = normals[at + 6] = x * scale;
-      normals[at + 1] = normals[at + 4] = normals[at + 7] = y * scale;
-      normals[at + 2] = normals[at + 5] = normals[at + 8] = z * scale;
-    }
-    return normals;
-  }
-  for (let i = 0; i < indices.length; i += 3) {
-    const a = indices[i] * 3,
-      b = indices[i + 1] * 3,
-      c = indices[i + 2] * 3;
-    const hasA = a < limit,
-      hasB = b < limit,
-      hasC = c < limit;
-    if (!hasA && !hasB && !hasC) continue;
-    const ax = positions[a] - positions[b],
-      ay = positions[a + 1] - positions[b + 1],
-      az = positions[a + 2] - positions[b + 2];
-    const cx = positions[c] - positions[b],
-      cy = positions[c + 1] - positions[b + 1],
-      cz = positions[c + 2] - positions[b + 2];
-    const x = cy * az - cz * ay,
-      y = cz * ax - cx * az,
-      z = cx * ay - cy * ax;
-    // Every sum is taken before any is stored, so a triangle naming a vertex twice adds once.
-    const bx = hasB ? normals[b] + x : 0,
-      by = hasB ? normals[b + 1] + y : 0,
-      bz = hasB ? normals[b + 2] + z : 0;
-    const sx = hasC ? normals[c] + x : 0,
-      sy = hasC ? normals[c + 1] + y : 0,
-      sz = hasC ? normals[c + 2] + z : 0;
-    if (hasA) {
-      normals[a] += x;
-      normals[a + 1] += y;
-      normals[a + 2] += z;
-    }
-    if (hasB) {
-      normals[b] = bx;
-      normals[b + 1] = by;
-      normals[b + 2] = bz;
-    }
-    if (hasC) {
-      normals[c] = sx;
-      normals[c + 1] = sy;
-      normals[c + 2] = sz;
-    }
-  }
-  for (let i = 0; i < normals.length; i += 3) {
-    const x = normals[i],
-      y = normals[i + 1],
-      z = normals[i + 2];
-    const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
-    normals[i] = x * scale;
-    normals[i + 1] = y * scale;
-    normals[i + 2] = z * scale;
-  }
-  return normals;
-}
-
 /** Whether a mesh saved without its normals would be lit the same once they are computed. */
 function normalsFollowTriangles({ positions, indices, normals }: BinaryGeometry) {
   const stored = normals!;
-  const matches = (limit: number) => {
-    let computed: Float32Array;
-    try {
-      computed = computedNormals(positions, indices, limit);
-    } catch {
-      // Too large to hold a second set of normals, so the mesh keeps the ones it has.
-      return false;
-    }
-    for (let i = 0; i < limit; i += 3) {
+  const matches = (computed: Float32Array, offset: number) => {
+    for (let i = 0; i < computed.length; i += 3) {
       const x = computed[i],
         y = computed[i + 1],
         z = computed[i + 2];
       // A triangle without area is never drawn, so its normal cannot show.
       if (x === 0 && y === 0 && z === 0) continue;
-      const distance = (stored[i] - x) ** 2 + (stored[i + 1] - y) ** 2 + (stored[i + 2] - z) ** 2;
+      const at = i + offset;
+      const distance =
+        (stored[at] - x) ** 2 + (stored[at + 1] - y) ** 2 + (stored[at + 2] - z) ** 2;
       if (!(distance <= normalDrift ** 2)) return false;
     }
     return true;
   };
-  // Normals made another way differ almost everywhere, so the first triangles usually settle it.
-  return (stored.length <= normalSample || matches(normalSample)) && matches(stored.length);
+  // A scan can have millions of independent faces. Compare a page at a
+  // time and stop at the first mismatch, without allocating a second scan.
+  if (!indices) {
+    const same = matchesFlatNormals(positions, stored, normalDrift);
+    if (same !== null) return same;
+    const scratch = new Float32Array(Math.min(stored.length, normalSample));
+    for (let i = 0; i < stored.length; i += normalSample) {
+      const page = positions.subarray(i, i + normalSample);
+      flatNormals(page, scratch);
+      if (!matches(scratch.subarray(0, page.length), i)) return false;
+    }
+    return true;
+  }
+  try {
+    return (
+      (stored.length <= normalSample ||
+        matches(computedNormals(positions, indices, normalSample), 0)) &&
+      matches(computedNormals(positions, indices), 0)
+    );
+  } catch {
+    // Too large to hold a second set of normals, so the mesh keeps the ones it has.
+    return false;
+  }
 }
 
 /** The blocks of values written as they are in memory, `width` bytes each. */
@@ -247,19 +199,22 @@ function plainBlocks(values: ArrayBufferView, width: number, perBlock: number, d
  * smaller still, but a mesh with nothing repeated would then save and open more slowly than it
  * did before it was packed.
  */
-async function packValues(values: Uint32Array, shared: boolean, data: Uint8Array[], pause: Pause) {
+async function packValues(
+  values: Uint32Array,
+  shared: boolean,
+  data: Uint8Array[],
+  pause: Pause,
+  encode = encodeValues,
+) {
   if (!shared) return plainBlocks(values, 12, valuesPerBlock, data);
   const bytes = new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
   const blocks: PackedBlock[] = [];
   for (let start = 0; start < values.length / 3; start += valuesPerBlock) {
     const count = Math.min(valuesPerBlock, values.length / 3 - start);
-    const block = MeshoptEncoder.encodeVertexBufferLevel(
-      bytes.subarray(start * 12, (start + count) * 12),
-      count,
-      12,
-      vertexCodecLevel,
-      1,
-    );
+    const source = bytes.subarray(start * 12, (start + count) * 12);
+    const block =
+      encode(source) ??
+      MeshoptEncoder.encodeVertexBufferLevel(source, count, 12, vertexCodecLevel, 1);
     data.push(block);
     blocks.push([count, block.length]);
     await pause();
@@ -268,16 +223,15 @@ async function packValues(values: Uint32Array, shared: boolean, data: Uint8Array
 }
 
 /** Which distinct position each vertex uses, compressed: neighbors mostly name neighbors. */
-async function packMap(map: Uint32Array, data: Uint8Array[], pause: Pause) {
+async function packMap(table: PositionTable, data: Uint8Array[], pause: Pause) {
+  const { map } = table;
   const bytes = new Uint8Array(map.buffer, map.byteOffset, map.byteLength);
   const blocks: PackedBlock[] = [];
   for (let start = 0; start < map.length; start += indicesPerBlock) {
     const count = Math.min(indicesPerBlock, map.length - start);
-    const block = MeshoptEncoder.encodeIndexSequence(
-      bytes.subarray(start * 4, (start + count) * 4),
-      count,
-      4,
-    );
+    const block =
+      table.encodeMap?.(start, count) ??
+      MeshoptEncoder.encodeIndexSequence(bytes.subarray(start * 4, (start + count) * 4), count, 4);
     data.push(block);
     blocks.push([count, block.length]);
     await pause();
@@ -305,17 +259,23 @@ async function pack(geometry: BufferGeometry, pause: Pause): Promise<PackedMesh>
   const vertices = mesh.positions.length / 3;
   const faces = !mesh.indices && vertices % 3 === 0;
   const data: Uint8Array[] = [];
-  let welded: ReturnType<typeof weld>;
+  let welded: Awaited<ReturnType<typeof weld>>;
   try {
-    welded = weld(bits(mesh.positions), !!mesh.indices);
+    welded = await weld(bits(mesh.positions), !!mesh.indices, pause);
   } catch {
     // Too large to search for repeats, so every position is written.
   }
   await pause();
   const positions: PackedLayout['positions'] = {
-    blocks: await packValues(welded?.distinct ?? bits(mesh.positions), !!welded, data, pause),
+    blocks: await packValues(
+      welded?.distinct ?? bits(mesh.positions),
+      !!welded,
+      data,
+      pause,
+      welded?.encodePositions,
+    ),
   };
-  if (welded) positions.map = await packMap(welded.map, data, pause);
+  if (welded) positions.map = await packMap(welded, data, pause);
   const layout: PackedMesh['layout'] = { length: 0, vertices, positions };
   if (mesh.normals) {
     const computed = normalsFollowTriangles(mesh);
@@ -426,13 +386,6 @@ export function validatePacked(value: unknown, start: number, end: number) {
   return layout.offset + layout.length;
 }
 
-function assertFinite(values: Float32Array, name: string) {
-  // Zero times a finite value is zero, so a single value that is not leaves the sum as NaN.
-  let sum = 0;
-  for (let i = 0; i < values.length; i++) sum += values[i] * 0;
-  if (sum !== 0) throw new Error(`The mesh has invalid vertex ${name}s.`);
-}
-
 /**
  * Rebuilds the mesh a validated layout describes. `read` returns bytes of that mesh, which are
  * asked for in order and once each. Needs `meshCodecs`.
@@ -458,7 +411,7 @@ export async function unpackMesh(
     codec: 'decodeVertexBuffer' | 'decodeIndexSequence',
   ) => {
     const source = new Uint8Array(await take(blocks));
-    const bytes = new Uint8Array(target.buffer);
+    const bytes = new Uint8Array(target.buffer, target.byteOffset, target.byteLength);
     let done = 0,
       from = 0;
     for (const [count, length] of blocks) {
@@ -478,47 +431,91 @@ export async function unpackMesh(
     return target;
   };
   const total = (blocks: PackedBlock[]) => blocks.reduce((sum, [count]) => sum + count, 0);
-  const values = async (blocks: PackedBlock[], shared: boolean, name: string) => {
+  const values = async (
+    blocks: PackedBlock[],
+    shared: boolean,
+    name: string,
+    target?: Float32Array,
+  ) => {
     // Values written as they are in memory are read straight into place.
     const result = shared
-      ? await decode(blocks, new Float32Array(total(blocks) * 3), 12, 'decodeVertexBuffer')
+      ? await decode(
+          blocks,
+          target ?? new Float32Array(total(blocks) * 3),
+          12,
+          'decodeVertexBuffer',
+        )
       : new Float32Array(await take(blocks));
     // Checked before they are repeated, so each value is checked once.
-    assertFinite(result, name);
+    if (!finiteVectors(result)) throw new Error(`The mesh has invalid vertex ${name}s.`);
     return result;
   };
   const attribute = async (packedAttribute: PackedAttribute, name: string) => {
     const stored = await values(packedAttribute.blocks, packedAttribute.per !== 'vertex', name);
     if (packedAttribute.per === 'vertex') return stored;
-    const repeat = packedAttribute.per === 'face' ? 3 : vertices;
     const result = new Float32Array(vertices * 3);
-    for (let i = 0, to = 0; i < stored.length; i += 3)
-      for (let n = 0; n < repeat; n++) {
-        result[to++] = stored[i];
-        result[to++] = stored[i + 1];
-        result[to++] = stored[i + 2];
+    if (packedAttribute.per === 'face') {
+      for (let i = 0, to = 0; i < stored.length; i += 3, to += 9) {
+        result[to] = result[to + 3] = result[to + 6] = stored[i];
+        result[to + 1] = result[to + 4] = result[to + 7] = stored[i + 1];
+        result[to + 2] = result[to + 5] = result[to + 8] = stored[i + 2];
       }
+    } else {
+      for (let i = 0; i < result.length; i += 3) {
+        result[i] = stored[0];
+        result[i + 1] = stored[1];
+        result[i + 2] = stored[2];
+      }
+    }
     return result;
   };
 
-  const distinct = await values(layout.positions.blocks, !!layout.positions.map, 'position');
+  const reader = layout.positions.map
+    ? packedPositionReader(
+        vertices,
+        total(layout.positions.blocks),
+        !layout.indices && !layout.normals,
+      )
+    : null;
+  const distinct = await values(
+    layout.positions.blocks,
+    !!layout.positions.map,
+    'position',
+    reader?.distinct,
+  );
   let positions = distinct;
+  let bounds = distinct;
+  let flat: Float32Array | undefined;
   if (layout.positions.map) {
+    // Expand each id into three floats in place. The ith write ends at 3i + 2,
+    // before the next unread id at 2 * vertices + i + 1.
+    positions = new Float32Array(vertices * 3);
     const map = await decode(
       layout.positions.map,
-      new Uint32Array(vertices),
+      new Uint32Array(positions.buffer, vertices * 8, vertices),
       4,
       'decodeIndexSequence',
     );
     const limit = distinct.length / 3;
-    positions = new Float32Array(vertices * 3);
-    for (let i = 0; i < vertices; i++) {
-      const from = map[i];
-      if (from >= limit) throw invalid();
-      positions[i * 3] = distinct[from * 3];
-      positions[i * 3 + 1] = distinct[from * 3 + 1];
-      positions[i * 3 + 2] = distinct[from * 3 + 2];
+    let next = 0;
+    if (reader) {
+      const output = reader.expand(map, positions);
+      if (!output) throw invalid();
+      flat = output.normals;
+      next = output.next;
+    } else {
+      for (let i = 0; i < vertices; i++) {
+        const from = map[i];
+        if (from >= limit) throw invalid();
+        if (from === next) next++;
+        positions[i * 3] = distinct[from * 3];
+        positions[i * 3 + 1] = distinct[from * 3 + 1];
+        positions[i * 3 + 2] = distinct[from * 3 + 2];
+      }
     }
+    // Our encoder numbers positions in order of first use. Only use that
+    // smaller array for bounds when we have seen every id in the map.
+    if (next !== limit) bounds = positions;
   }
   const geometry = new BufferGeometry();
   geometry.setAttribute('position', new BufferAttribute(positions, 3));
@@ -529,18 +526,15 @@ export async function unpackMesh(
   if (layout.indices) {
     const buffer = await take(layout.indices.blocks);
     indices = layout.indices.type === 'u16' ? new Uint16Array(buffer) : new Uint32Array(buffer);
-    for (let i = 0; i < indices.length; i++)
-      if (indices[i] >= vertices) throw new Error('The mesh has invalid triangle indices.');
+    if (!indicesInRange(indices, vertices))
+      throw new Error('The mesh has invalid triangle indices.');
     geometry.setIndex(new BufferAttribute(indices, 1));
   }
   geometry.setAttribute(
     'normal',
-    new BufferAttribute(normals ?? computedNormals(positions, indices), 3),
+    new BufferAttribute(normals ?? flat ?? computedNormals(positions, indices), 3),
   );
-  // Repeats do not move the bounds, so the distinct positions are enough to find them.
-  const bounds = new BufferGeometry().setAttribute('position', new BufferAttribute(distinct, 3));
-  bounds.computeBoundingSphere();
-  geometry.boundingSphere = bounds.boundingSphere;
+  setMeshBounds(geometry, bounds);
   // Saving an opened scene writes these bytes again instead of packing the mesh a second time.
   const { offset, ...placeless } = layout;
   packed.set(geometry, Promise.resolve({ layout: placeless, data }));

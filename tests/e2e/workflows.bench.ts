@@ -1,0 +1,1505 @@
+import { expect, test } from '@playwright/test';
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { lightingScene } from './helpers/lighting';
+import type { BinarySceneHeader, Part, SceneDocument, Vec3 } from '../../src/core/types';
+
+function report(samples: Record<string, number[]>) {
+  const percentiles = Object.fromEntries(
+    Object.entries(samples).map(([name, times]) => {
+      const sorted = [...times].sort((a, b) => a - b);
+      return [
+        name,
+        {
+          median: sorted[Math.floor(times.length / 2)],
+          p95: sorted[Math.ceil(times.length * 0.95) - 1],
+        },
+      ];
+    }),
+  );
+  console.log(JSON.stringify({ percentiles, samples }));
+}
+
+test('moves and selects parts through the rendered frame', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl, part }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new BoxGeometry(2, 2, 2);
+    const parts = Array.from({ length: 500 }, (_, i): Part => ({
+      ...editor().scene.parts[0],
+      geometry,
+      id: String(i),
+      name: 'Copy ' + i,
+      position: [(i % 25) * 3, Math.floor(i / 25) * 3, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      locked: false,
+      visible: true,
+    }));
+    editor().setScene({ name: 'Copies', joints: [], parts });
+    editor().setView({ clip: { ...editor().view.clip, enabled: false } });
+    const ids = parts.map((p) => p.id);
+    editor().selectParts(ids);
+    await commit();
+    await commit();
+    const samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    const measure = async (name: string, update: () => void, warmup: boolean) => {
+      const start = performance.now();
+      update();
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      if (!warmup) (samples[name] ??= []).push(performance.now() - start);
+    };
+    for (let i = 0; i <= 21; i++) {
+      const patches = parts.map((p) => ({
+        id: p.id,
+        patch: { position: [p.position[0], p.position[1], i + 1] as Vec3 },
+      }));
+      await measure('move500Frame', () => editor().transformMany(patches, i === 0), i === 0);
+      if (part('499').matrixWorld.elements[14] !== i + 1)
+        throw Error('Frame did not contain the move');
+      await measure('selectOneFrame', () => editor().select(String(i)), i === 0);
+      await measure('select500Frame', () => editor().selectParts(ids), i === 0);
+    }
+    return { samples, selected: document.querySelectorAll('.part-row.selected').length };
+  });
+  expect(result.selected).toBe(500);
+  report(result.samples);
+});
+
+test('saves, restores and exchanges full models in Chrome', async ({ page }) => {
+  test.setTimeout(240_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const api: typeof import('../../src/core/recovery') &
+      typeof import('../../src/core/scene-file') &
+      typeof import('fflate') &
+      typeof import('../../src/core/files') = (window as any).__workflows;
+    const samples: Record<string, number[]> = {};
+    const copies = (count: number, segments: number, shared: boolean): SceneDocument => {
+      const base = new BoxGeometry(10, 10, 10, segments, segments, segments);
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...editor().scene.parts[0],
+        geometry: shared ? base : base.clone(),
+        id: String(i),
+        name: 'Part ' + i,
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+        position: [i * 12, 0, 0],
+      }));
+      return { name: 'Copies', parts, joints: [] };
+    };
+    const sizes: Record<string, number> = {};
+    for (let run = 0; run <= 7; run++) {
+      const measure = async <T>(name: string, action: () => T | Promise<T>) => {
+        const start = performance.now();
+        const value = await action();
+        const time = performance.now() - start;
+        if (run) (samples[name] ??= []).push(time);
+        else if (name.startsWith('glb') || name.startsWith('3mf') || name.startsWith('stl'))
+          samples[name + 'First'] = [time];
+        return value;
+      };
+      const many = copies(200, 3, false);
+      await measure('saveLocal', () => api.saveRecovery(many));
+      await measure('saveLocalAgain', () => api.saveRecovery(many));
+      const recovered = await measure('recoverLocal', () => api.readRecovery());
+      const file = await measure('save200', () => api.sceneFileBlob(many));
+      const reopened = await measure('open200', () => api.readSceneFile(file));
+      if (
+        reopened.parts.length !== 200 ||
+        recovered?.scene.parts[199].geometry.uuid !== many.parts[199].geometry.uuid
+      )
+        throw Error('Scene recovery lost a part');
+      const models = copies(8, 30, true);
+      for (const format of ['glb', '3mf'] as const) {
+        const model = await measure(format + 'Write', async () =>
+          format === 'glb'
+            ? api.exportGlb(models, models.parts)
+            : (await (api.export3mfAsync ?? api.export3mf)(models, models.parts)).slice(),
+        );
+        sizes[format] = model.byteLength;
+        const input = new File([model], 'models.' + format);
+        const parts = await measure(format + 'Read', () =>
+          api.importModels([input], { units: 'auto', up: 'auto', center: false }),
+        );
+        if (parts.length !== 8 || Math.abs(parts[7].position[0] - 84) > 0.001)
+          throw Error('Round trip changed placement for ' + format);
+      }
+      const archive = await measure('stlArchive', () =>
+        (api.exportStlArchiveAsync ?? api.exportStlArchive)(models.parts),
+      );
+      sizes.stlArchive = archive.byteLength;
+      if (!run || run === 7) {
+        const entries = Object.values(api.unzipSync(archive));
+        if (entries.length !== 8) throw Error('Missing print files');
+        for (const [index, entry] of entries.entries()) {
+          const expected = new Uint8Array(api.exportStl([models.parts[index]]));
+          if (entry.length !== expected.length || entry.some((byte, i) => byte !== expected[i]))
+            throw Error('STL bytes changed in the archive');
+        }
+      }
+    }
+    return { samples, sizes };
+  });
+  console.log(JSON.stringify(result.sizes));
+  report(result.samples);
+});
+
+test('bakes proximity previews through worker transfer and readback', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async () => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const {
+      Matrix4,
+      bakeProximityInWorker,
+    }: typeof import('three') & typeof import('../../src/core/proximity-job') = (window as any)
+      .__workflows;
+    const samples: Record<string, number[]> = {};
+    const fields: Record<string, string> = {};
+    for (const segments of [1, 128]) {
+      const geometry = new BoxGeometry(60, 40, 30, segments, segments, segments);
+      const sources = [{ geometry, matrix: new Matrix4() }];
+      for (const gpu of [false, true]) {
+        const name = (segments === 1 ? 'coarse' : 'dense') + (gpu ? 'Gpu' : 'Cpu');
+        for (let run = 0; run <= 7; run++) {
+          const start = performance.now();
+          const { backend, field } = await bakeProximityInWorker(sources, 2, undefined, undefined, {
+            gpu,
+          });
+          (samples[name + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          if (!field || !field.data.length) throw Error('Missing distance field');
+          const digest = await crypto.subtle.digest('SHA-256', field.data.slice());
+          const hash =
+            backend +
+            ':' +
+            Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+          if (run && fields[name] !== hash) throw Error('Distance field changed between runs');
+          fields[name] = hash;
+        }
+      }
+      geometry.dispose();
+    }
+    return { fields, samples };
+  });
+  console.log(JSON.stringify(result.fields));
+  report(result.samples);
+});
+
+test('inspects a pair and a large assembly through the rendered result', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const samples = await scene.evaluate(async ({ editor, commit, gl, root }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const samples: Record<string, number[]> = {};
+    const template = editor().scene.parts[0];
+    const geometry = new BoxGeometry(10, 10, 10);
+    const pixel = new Uint8Array(4);
+    const tick = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    const inspect = async (
+      name: string,
+      update: () => void,
+      pairs: number,
+      distance: number,
+      warmup: boolean,
+    ) => {
+      const start = performance.now();
+      update();
+      while (true) {
+        await tick();
+        const status = document.querySelector('.inspection-status');
+        if (
+          status?.textContent?.includes(`${pairs} ${pairs === 1 ? 'pair' : 'pairs'} checked`) &&
+          status.textContent.includes(`1 within ${distance} mm`) &&
+          status.textContent.includes('200 mm³ pairwise overlap')
+        )
+          break;
+        if (performance.now() - start > 15000)
+          throw Error(status?.textContent ?? 'Missing inspection result');
+      }
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      if (!root.scene.getObjectByName('nearby:0')) throw Error('Missing inspection overlay');
+      (samples[warmup ? name + 'First' : name] ??= []).push(performance.now() - start);
+    };
+    for (const count of [2, 100]) {
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...template,
+        geometry,
+        id: String(i),
+        name: 'Box ' + i,
+        position: [i === 1 ? 8 : i * 20, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        locked: false,
+        visible: true,
+      }));
+      editor().setScene({ name: 'Interference', parts, joints: [] });
+      await commit();
+      const pairs = (count * (count - 1)) / 2;
+      const settings = editor().view.inspection;
+      for (let i = 0; i <= 7; i++) {
+        const distance = (50 + i) / 100;
+        const change = (d: number) =>
+          editor().setView({
+            inspection: { ...settings, enabled: true, scope: 'all', distance: d },
+          });
+        await inspect('inspect' + count, () => change(distance), pairs, distance, i === 0);
+        await inspect('recheck' + count, () => change(distance + 1), pairs, distance + 1, i === 0);
+        editor().setView({ inspection: { ...settings, enabled: false } });
+        await commit();
+      }
+    }
+    return samples;
+  });
+  report(samples);
+});
+
+test('previews and applies painted contact and flush fits', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const samples = await scene.evaluate(async ({ editor, commit, gl, root }) => {
+    const { PlaneGeometry }: typeof import('three') = (window as any).__workflows;
+    const { useEditor } = (window as any).__lightingTest as {
+      useEditor: typeof import('../../src/core/store').useEditor;
+    };
+    const samples: Record<string, number[]> = {};
+    const template = editor().scene.parts[0];
+    const side = 160;
+    const geometry = new PlaneGeometry(40, 40, side, side);
+    const pixel = new Uint8Array(4);
+    const patches = Array.from({ length: 4 }, () => [] as number[]);
+    for (let i = 0; i < side * side; i++)
+      patches[Number(i % side >= side / 2) + 2 * Number(i >= (side * side) / 2)].push(
+        2 * i,
+        2 * i + 1,
+      );
+    const surfacePairs = patches.map((faces, i) => ({
+      id: String(i),
+      source: { partId: 'a', faces },
+      target: { partId: 'b', faces },
+    }));
+    const draw = async () => {
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+    };
+    for (const surfaceMethod of ['contact', 'flush'] as const) {
+      for (let i = 0; i <= 7; i++) {
+        const parts = ['a', 'b'].map((id, index): Part => ({
+          ...template,
+          geometry,
+          id,
+          name: 'Panel ' + id,
+          position: [0, 0, index ? 0 : 2 + i / 10],
+          quaternion: [0, 0, 0, 1],
+          scale: [1, 1, 1],
+          locked: false,
+          visible: true,
+        }));
+        editor().setScene({ name: 'Panels', parts, joints: [] });
+        editor().setView({ clip: { ...editor().view.clip, enabled: false } });
+        await commit();
+        const start = performance.now();
+        useEditor.setState({
+          tool: 'align',
+          operation: {
+            ...editor().operation,
+            mode: 'surface',
+            sourceId: 'a',
+            targetId: 'b',
+            surfaceMethod,
+            surfacePairs,
+            flipNormal: false,
+            offset: 0,
+          },
+        });
+        await draw();
+        const observed = performance.now();
+        if (!document.querySelector('.assembly-inspector')?.textContent?.includes('0.000 mm'))
+          throw Error('Missing fit residual');
+        if (surfaceMethod === 'flush' && !root.scene.getObjectByName('flush-preview:a'))
+          throw Error('Missing flush preview');
+        const apply = performance.now();
+        editor().applyAlignment();
+        const end = performance.now();
+        await draw();
+        if (editor().tool !== 'select' || Math.abs(editor().scene.parts[0].position[2]) > 0.001)
+          throw Error('Fit failed');
+        if (i) {
+          (samples[surfaceMethod + 'Preview'] ??= []).push(observed - start);
+          (samples[surfaceMethod + 'Apply'] ??= []).push(end - apply);
+          (samples[surfaceMethod + 'ApplyFrame'] ??= []).push(performance.now() - apply);
+        }
+      }
+    }
+    return samples;
+  });
+  report(samples);
+});
+
+test('packs and opens dense scans in Chrome', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const {
+      PlaneGeometry,
+      sceneFileBlob,
+      readSceneFile,
+    }: typeof import('three') & typeof import('../../src/core/scene-file') = (window as any)
+      .__workflows;
+    const scan = new PlaneGeometry(100, 100, 512, 512).toNonIndexed();
+    scan.deleteAttribute('uv');
+    const { position } = scan.attributes;
+    const color = position.clone();
+    for (let i = 0; i < position.count; i++) {
+      position.setZ(i, Math.sin(position.getX(i)) * Math.cos(position.getY(i)));
+      color.setXYZ(i, (Math.floor(i / 3) % 31) / 31, 0.5, 0.25);
+    }
+    scan.computeVertexNormals();
+    const samples: Record<string, number[]> = {};
+    const sizes: Record<string, number> = {};
+    for (const kind of ['scan', 'colored']) {
+      if (kind === 'colored') scan.setAttribute('color', color);
+      for (let run = 0; run <= 9; run++) {
+        // Change the mesh identity so every timed save actually packs its attributes.
+        const geometry = new PlaneGeometry().setIndex(null);
+        geometry.deleteAttribute('uv');
+        for (const [key, attr] of Object.entries(scan.attributes)) geometry.setAttribute(key, attr);
+        const part = { ...editor().scene.parts[0], geometry };
+        const model = { name: kind, parts: [part], joints: [] };
+        const start = performance.now();
+        const file = await sceneFileBlob(model);
+        const packed = performance.now();
+        const opened = await readSceneFile(file);
+        const restored = opened.parts[0].geometry;
+        if (!restored.boundingBox) restored.computeBoundingBox();
+        const end = performance.now();
+        const repeat = await sceneFileBlob(model);
+        const saved = performance.now();
+        if (run) {
+          (samples[kind + 'Save'] ??= []).push(packed - start);
+          (samples[kind + 'Open'] ??= []).push(end - packed);
+          (samples[kind + 'Resave'] ??= []).push(saved - end);
+        }
+        if (repeat.size !== file.size) throw Error('Changed file size on repeat save');
+        if (!run || run === 9) {
+          const expected = new Uint8Array(await file.arrayBuffer());
+          const actual = new Uint8Array(await repeat.arrayBuffer());
+          for (let i = 0; i < actual.length; i++)
+            if (expected[i] !== actual[i]) throw Error('Changed scene byte at ' + i);
+        }
+        if (run && file.size !== sizes[kind]) throw Error('Inconsistent file size');
+        sizes[kind] = file.size;
+        for (const [name, attr] of Object.entries(scan.attributes)) {
+          const output = restored.getAttribute(name);
+          if (attr.count !== output.count) throw Error('Missing corners');
+          for (let i = 0; i < attr.array.length; i++) {
+            if (!Object.is(attr.array[i], output.array[i]))
+              throw Error('Changed ' + name + ' at ' + i);
+          }
+        }
+        geometry.dispose();
+        restored.dispose();
+      }
+    }
+    scan.dispose();
+    return { samples, sizes };
+  });
+  console.log(JSON.stringify(result.sizes));
+  report(result.samples);
+});
+
+test('exports dense meshes and repeated parts to GLB and Blender', async ({ page }) => {
+  test.setTimeout(240_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const api: typeof import('../../src/core/files') & typeof import('fflate') = (window as any)
+      .__workflows;
+    const samples: Record<string, number[]> = {};
+    const sizes: Record<string, number> = {};
+    const digests: Record<string, string> = {};
+    for (const kind of ['indexed', 'scan', 'copies']) {
+      const segments = kind === 'copies' ? 5 : 200;
+      const indexed = new BoxGeometry(10, 10, 10, segments, segments, segments);
+      const geometry = kind === 'scan' ? indexed.toNonIndexed() : indexed;
+      if (kind === 'scan') {
+        geometry.deleteAttribute('uv');
+        const position = geometry.attributes.position;
+        for (let i = 0; i < position.count; i++) {
+          position.setZ(
+            i,
+            position.getZ(i) + Math.sin(position.getX(i)) * Math.cos(position.getY(i)),
+          );
+        }
+        geometry.computeVertexNormals();
+      }
+      const parts = Array.from({ length: kind === 'copies' ? 500 : 1 }, (_, i): Part => ({
+        ...editor().scene.parts[0],
+        geometry,
+        id: String(i),
+        name: 'Part ' + i,
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+        position: [i * 12, 0, 0],
+        color: i % 2 === 0 ? '#ed7d35' : '#fafafa',
+      }));
+      const model = { name: kind, parts, joints: [] };
+      for (let run = 0; run <= 7; run++) {
+        const measure = async <T>(key: string, action: () => Promise<T>) => {
+          const start = performance.now();
+          const result = await action();
+          (samples[kind + key + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          return result;
+        };
+        const glb = await measure('Glb', () => api.exportGlb(model, parts));
+        const digest = await crypto.subtle.digest('SHA-256', glb);
+        const hash = Array.from(new Uint8Array(digest), (b) =>
+          b.toString(16).padStart(2, '0'),
+        ).join('');
+        if (run && digests[kind] !== hash) throw Error('Non-repeatable GLB');
+        digests[kind] = hash;
+        sizes[kind + 'Glb'] = glb.byteLength;
+        const file = new File([glb], kind + '.glb');
+        const restored = await measure('Read', () =>
+          api.importModels([file], { units: 'auto', up: 'auto', center: false }),
+        );
+        const last = restored.at(-1)!;
+        if (
+          restored.length !== parts.length ||
+          last.geometry.attributes.position.count !== geometry.attributes.position.count ||
+          Math.abs(last.position[0] - (parts.length - 1) * 12) > 0.001 ||
+          last.color !== parts.at(-1)!.color
+        )
+          throw Error('GLB round trip changed the model');
+        const zip = await measure('Blender', () => api.exportBlenderPackage(model, parts));
+        sizes[kind + 'Blender'] = zip.byteLength;
+        if (!run || run === 7) {
+          const extracted = api.unzipSync(zip);
+          const contents = extracted['assembly.glb'];
+          if (
+            !contents ||
+            !extracted['import_assembly.py'] ||
+            !extracted['README.txt'] ||
+            contents.length !== glb.byteLength
+          )
+            throw Error('Missing Blender data');
+          const bytes = new Uint8Array(glb);
+          for (let i = 0; i < contents.length; i++)
+            if (contents[i] !== bytes[i]) throw Error('Blender archive changed GLB contents');
+        }
+        new Set(restored.map((p) => p.geometry)).forEach((g) => g.dispose());
+      }
+      geometry.dispose();
+      if (geometry !== indexed) indexed.dispose();
+    }
+    return { digests, sizes, samples };
+  });
+  console.log(JSON.stringify({ digests: result.digests, sizes: result.sizes }));
+  report(result.samples);
+});
+
+test('changes the cut plane and previews keyed pieces in the solid worker', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async () => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const { CutJob, Matrix4 }: typeof import('../../src/core/cut-job') & typeof import('three') = (
+      window as any
+    ).__workflows;
+    const samples: Record<string, number[]> = {};
+    const digests: Record<string, string> = {};
+    const geometry = new SphereGeometry(22, 256, 128).toNonIndexed();
+    const plane = (offset: number) =>
+      new Matrix4().makeRotationY(0.33).setPosition(0, 0, offset).toArray();
+    for (let run = 0; run <= 7; run++) {
+      const record = (key: string, since: number) => {
+        (samples[key + (run ? '' : 'First')] ??= []).push(performance.now() - since);
+      };
+      const start = performance.now();
+      let job = new CutJob(geometry, plane(2.1));
+      try {
+        const layout = await job.run(() => {});
+        record('setPlane', start);
+        if (!('face' in layout) || layout.face.length !== 1) throw Error('Invalid face');
+        const setting = performance.now();
+        // Older builds discard both the worker and the input on Back.
+        const reusable = job as typeof job & {
+          setPlane?: (matrix: ReturnType<typeof plane>) => void;
+        };
+        if (reusable.setPlane) reusable.setPlane(plane(3.5));
+        else {
+          job.dispose();
+          job = new CutJob(geometry, plane(3.5));
+        }
+        const changed = await job.run(() => {});
+        record('changePlane', setting);
+        if (!('face' in changed) || JSON.stringify(layout.face) === JSON.stringify(changed.face))
+          throw Error('Stale face');
+        // Exercise both a single adjustment and several sockets across a wide face.
+        const placements: [string, [number, number][]][] = [
+          [
+            'twoKeys',
+            [
+              [-6, 0],
+              [6, 0],
+            ],
+          ],
+          [
+            'moveKey',
+            [
+              [-6, 0],
+              [6, 3],
+            ],
+          ],
+          [
+            'eightKeys',
+            [
+              [-10, -7],
+              [-3, 0],
+              [4, 0],
+              [11, 0],
+              [-10, 5],
+              [-3, 6],
+              [4, 7],
+              [10, 7],
+            ],
+          ],
+        ];
+        for (const [name, centers] of placements) {
+          const since = performance.now();
+          const result = await job.run(() => {}, {
+            diameter: 4,
+            depth: 3,
+            clearance: 0.2,
+            profile: 'D',
+            reverse: false,
+            centers,
+          });
+          record(name, since);
+          if (!('pieces' in result)) throw Error('Missing pieces');
+          const hashes: string[] = [];
+          for (const piece of result.pieces) {
+            for (const attribute of [
+              piece.index!,
+              piece.attributes.position,
+              piece.attributes.normal,
+            ]) {
+              const buffer = attribute.array;
+              const digest = await crypto.subtle.digest(
+                'SHA-256',
+                new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength).slice(),
+              );
+              hashes.push(
+                Array.from(new Uint8Array(digest), (x) => x.toString(16).padStart(2, '0')).join(''),
+              );
+            }
+            piece.dispose();
+          }
+          const hash = await crypto.subtle.digest(
+            'SHA-256',
+            new TextEncoder().encode(hashes.join('')),
+          );
+          const signature = Array.from(new Uint8Array(hash), (x) =>
+            x.toString(16).padStart(2, '0'),
+          ).join('');
+          if (run && digests[name] !== signature) throw Error('Cut result varied across runs');
+          digests[name] = signature;
+        }
+        job.dispose();
+        // Include a same-task click and a simulated 250 ms of plane adjustment.
+        // Keep total elapsed time separate from time after the button press.
+        for (const delay of [0, 250]) {
+          const begin = performance.now();
+          job = new CutJob(geometry, plane(0));
+          job.prepare?.();
+          if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+          const since = performance.now();
+          if (job.setPlane) job.setPlane(plane(2.1));
+          else {
+            job.dispose();
+            job = new CutJob(geometry, plane(2.1));
+          }
+          const confirmed = await job.run(() => {});
+          record(delay ? 'adjustedClick' : 'immediateClick', since);
+          record(delay ? 'adjustedTotal' : 'immediateTotal', begin);
+          if (
+            !('face' in confirmed) ||
+            JSON.stringify(layout.face) !== JSON.stringify(confirmed.face)
+          )
+            throw Error('Prepared cut used an old plane');
+          if (!delay) job.dispose();
+        }
+      } finally {
+        job.dispose();
+      }
+    }
+    geometry.dispose();
+    return { samples, digests };
+  });
+  console.log(JSON.stringify({ digests: result.digests }));
+  report(result.samples);
+});
+
+test('reconstructs a scan and adjusts the strength of the same pass', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl }) => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new SphereGeometry(12, 192, 96);
+    const point = geometry.attributes.position;
+    for (let j = 0; j < point.count; j++) {
+      const x = point.getX(j),
+        y = point.getY(j),
+        z = point.getZ(j);
+      const r = 1 + 0.006 * Math.sin(x * 3) * Math.cos(y * 4) * Math.sin(z * 3);
+      point.setXYZ(j, x * r, y * r, z * r);
+    }
+    geometry.computeVertexNormals();
+    const part: Part = {
+      ...editor().scene.parts[0],
+      geometry,
+      id: 'scan',
+      name: 'Scan',
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      locked: false,
+      visible: true,
+    };
+    const first: Record<string, number> = {},
+      samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    let digest = '';
+    for (let run = 0; run <= 7; run++) {
+      editor().setScene({ name: 'Scan', parts: [part], joints: [] });
+      editor().select('scan');
+      await commit();
+      const record = (key: string, start: number) => {
+        const time = performance.now() - start;
+        if (run) (samples[key] ??= []).push(time);
+        else first[key] = time;
+      };
+      const finish = async (key: string, start: number) => {
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        record(key, start);
+      };
+      const ready = async (start: number) => {
+        while (editor().refine?.stage !== 'ready') {
+          if (!editor().refine || performance.now() - start > 15000)
+            throw Error('Refine failed to prepare the scan');
+          await commit();
+        }
+      };
+      const begin = performance.now();
+      if (!editor().startRefine()) throw Error('Unable to enter Refine');
+      await ready(begin);
+      editor().setRefineMode('clean');
+      await finish('enterRefine', begin);
+      const start = editor().refine!.model!.mesh.position;
+      let full = 0;
+      for (const strength of [1, 0.5]) {
+        editor().setRefineClean({
+          reconstruction: {
+            strength,
+            outside: 0,
+            feather: 0.5,
+            bridge: true,
+            detail: 1,
+            heal: false,
+            subdivide: false,
+          },
+        });
+        const before = performance.now();
+        await editor().cleanRefine(strength === 1 ? 'add' : 'update');
+        await finish(strength === 1 ? 'reconstruct' : 'adjustFit', before);
+        const { model, undo } = editor().refine!;
+        if (undo.length !== 1) throw Error('Expected a single editable pass');
+        const positions = model!.mesh.position;
+        let movement = 0;
+        for (let j = 0; j < positions.length; j++) movement += Math.abs(start[j] - positions[j]);
+        if (strength === 1) full = movement;
+        else {
+          if (!(movement > 0 && movement < full)) throw Error('No change in fit strength');
+          const hash = await crypto.subtle.digest('SHA-256', positions.slice().buffer);
+          const current = Array.from(new Uint8Array(hash), (v) =>
+            v.toString(16).padStart(2, '0'),
+          ).join('');
+          if (digest && current !== digest) throw Error('The adjusted geometry changed');
+          digest = current;
+        }
+      }
+      const before = performance.now();
+      if (!editor().applyRefine()) throw Error('Unable to apply the fit');
+      await finish('applyFit', before);
+      // Apply displays the result and prepares a new editable session. Don't
+      // let the next fixture cancel preparation before it completes.
+      await ready(before);
+      if (editor().refine!.source !== editor().scene.parts[0].geometry)
+        throw Error('Refine prepared a different scan');
+      record('applyReady', before);
+    }
+    return { samples, first, digest };
+  });
+  console.log(JSON.stringify({ first: result.first, digest: result.digest }));
+  report(result.samples);
+});
+test('orbits and points at repeated parts in the workbench', async ({ page }) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ root, editor, commit, draw, gl, part }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const controls = root.controls as unknown as import('three-stdlib').OrbitControls;
+    const samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    const canvas = root.gl.domElement;
+    const rect = canvas.getBoundingClientRect();
+    const measure = (label: string, n: number, step: (i: number) => void) => {
+      const batch = () => {
+        const start = performance.now();
+        for (let i = 0; i < n; i++) step(i);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        return (performance.now() - start) / n;
+      };
+      batch();
+      batch();
+      samples[label] = Array.from({ length: 15 }, batch);
+    };
+    const geometry = new BoxGeometry(2, 2, 2);
+    const copies = editor().scene.parts[0];
+    const stats: { triangles: number; calls: number }[] = [];
+    for (const count of [500, 2000]) {
+      const width = Math.ceil(Math.sqrt(count));
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...copies,
+        id: String(i),
+        geometry,
+        name: 'Copy ' + i,
+        position: [((i % width) - width / 2) * 3, 0, (Math.floor(i / width) - width / 2) * 3],
+        scale: [1, 1, 1],
+        quaternion: [0, 0, 0, 1],
+        locked: false,
+        visible: true,
+      }));
+      editor().setScene({ name: 'Copies', joints: [], parts });
+      editor().selectParts([]);
+      await commit();
+      await commit();
+      controls.target.set(0, 0, 0);
+      root.camera.position.set(0.3, 1, 1).multiplyScalar(5.5 * width);
+      root.camera.lookAt(controls.target);
+      controls.update();
+      controls.enabled = false;
+      await commit();
+      const offset = root.camera.position.clone().sub(controls.target);
+      const up = offset.clone().set(0, 1, 0);
+      const frames = 24;
+      measure('orbit' + count, frames, (i) => {
+        root.camera.position
+          .copy(offset)
+          .applyAxisAngle(up, (i * 2 * Math.PI) / frames)
+          .add(controls.target);
+        root.camera.lookAt(controls.target);
+        draw();
+      });
+      const center = String(Math.floor(width / 2) * width + Math.floor(width / 2));
+      const middle = part(center);
+      const pointer = middle.getWorldPosition(up).project(root.camera);
+      root.raycaster.setFromCamera(root.pointer.clone().set(pointer.x, pointer.y), root.camera);
+      const hit = root.raycaster.intersectObjects(
+        parts.map((p) => part(p.id)),
+        false,
+      )[0];
+      if (hit?.object !== middle) throw Error('Unable to pick the middle copy');
+      const { info } = root.gl;
+      const auto = info.autoReset;
+      info.autoReset = false;
+      info.reset();
+      draw();
+      info.autoReset = auto;
+      const { triangles, calls } = info.render;
+      if (triangles < count * 12) throw Error('Missing triangles');
+      stats.push({ triangles, calls });
+      // Change one pose after every draw so the ground and direct shadows
+      // must follow it. Isolate rendering from the editor and parts-list work.
+      const pose = middle.parent!.position;
+      const y = pose.y;
+      measure('caster' + count, frames, (i) => {
+        pose.y = i % 2 ? y : y + 3;
+        draw();
+      });
+      if (middle.matrixWorld.elements[13] !== y) throw Error('Lost the original pose');
+      const moves = 100;
+      measure('pointer' + count, moves, (i) => {
+        canvas.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerId: 1,
+            clientX: rect.left + (rect.width * (i + 1)) / moves,
+            clientY: rect.top + rect.height / 2,
+          }),
+        );
+      });
+    }
+    return { samples, stats, error: gl.getError() };
+  });
+  expect(result.error).toBe(0);
+  report(result.samples);
+  console.log('Frame statistics', result.stats);
+});
+
+test('opens, duplicates, deletes and restores an assembly through the rendered frame', async ({
+  page,
+}) => {
+  test.setTimeout(240_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl, part }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const base = editor().scene.parts[0];
+    const samples: Record<string, number[]> = {};
+    const pixel = new Uint8Array(4);
+    const count = 500;
+    for (let trial = 0; trial <= 7; trial++) {
+      const step = async (name: string, update: () => void, expected: number) => {
+        const start = performance.now();
+        update();
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        if (trial) (samples[name] ??= []).push(performance.now() - start);
+        const parts = editor().scene.parts;
+        if (
+          parts.length !== expected ||
+          !part(parts.at(-1)!.id) ||
+          document.querySelectorAll('.part-row[data-part-id]').length !== expected
+        )
+          throw Error('The assembly did not reach the viewport and parts list');
+      };
+      const geometry = new BoxGeometry(2, 2, 2);
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        ...base,
+        id: trial + '-' + i,
+        geometry,
+        name: 'Bolt',
+        position: [3 * (i % 25), 0, 3 * Math.floor(i / 25)],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        visible: true,
+        locked: false,
+      }));
+      editor().setScene({ name: 'Empty', parts: [], joints: [] });
+      await commit();
+      await step(
+        'open500Frame',
+        () => editor().setScene({ name: 'Fasteners', parts, joints: [] }),
+        count,
+      );
+      editor().selectAll();
+      await commit();
+      await step('duplicate500Frame', editor().duplicateSelected, 2 * count);
+      const last = editor().scene.parts.at(-1)!;
+      if (last.name !== 'Bolt copy 500' || editor().selected.length !== count)
+        throw Error('Lost a copy');
+      await step('delete500Frame', editor().deleteSelected, count);
+      if (part(last.id)) throw Error('Deleted mesh is still present');
+      await step('undoDelete500Frame', editor().undo, 2 * count);
+      if (!part(last.id)) throw Error('Lost the restored copy');
+      await step('redoDelete500Frame', editor().redo, count);
+    }
+    return { samples, error: gl.getError() };
+  });
+  expect(result.error).toBe(0);
+  report(result.samples);
+});
+
+test('reduces and remeshes original geometry through the mesh worker', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async () => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const api: typeof import('../../src/core/mesh-job') & {
+      prepareMeshWorker?: (geometry: import('three').BufferGeometry) => void;
+    } = (window as any).__workflows.meshJob;
+    const samples: Record<string, number[]> = {};
+    const digests: Record<string, string> = {};
+    const reduce = { mode: 'decimate' as const, ratio: 0.25, error: 0.001, lockBorder: true };
+    const remesh = { mode: 'remesh' as const, resolution: 128 };
+    for (const n of [48, 128]) {
+      const indexed = new BoxGeometry(10, 10, 10, n, n, n);
+      const input = indexed.toNonIndexed();
+      indexed.dispose();
+      try {
+        for (let run = 0; run <= 7; run++) {
+          const record = (label: string, start: number) => {
+            (samples[label + n + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          };
+          const request = async (
+            label: string,
+            options: typeof reduce | typeof remesh,
+            think = 0,
+          ) => {
+            const opened = performance.now();
+            if (think) {
+              api.prepareMeshWorker?.(input);
+              await new Promise((done) => setTimeout(done, think));
+            }
+            const start = performance.now();
+            const { geometry, error } = await api.processMeshInWorker(input, options);
+            record(label, start);
+            if (think) record(label + 'Total', opened);
+            const hashes: string[] = [];
+            for (const attr of [
+              geometry.index,
+              geometry.attributes.position,
+              geometry.attributes.normal,
+            ]) {
+              if (!attr) continue;
+              const array = attr.array;
+              const digest = await crypto.subtle.digest(
+                'SHA-256',
+                new Uint8Array(array.buffer, array.byteOffset, array.byteLength).slice(),
+              );
+              hashes.push(
+                Array.from(new Uint8Array(digest), (byte) =>
+                  byte.toString(16).padStart(2, '0'),
+                ).join(''),
+              );
+            }
+            if (!geometry.boundingBox) geometry.computeBoundingBox();
+            if (
+              !geometry.boundingBox ||
+              !geometry.boundingSphere ||
+              !geometry.attributes.position.count ||
+              !input.attributes.position.array.byteLength
+            )
+              throw Error('Incomplete mesh');
+            const key = JSON.stringify([n, options]);
+            const value = [
+              error,
+              ...hashes,
+              JSON.stringify([geometry.boundingBox, geometry.boundingSphere]),
+            ].join(':');
+            if (digests[key] && digests[key] !== value) throw Error('Mesh result changed');
+            digests[key] = value;
+            geometry.dispose();
+          };
+          api.releaseIdleMeshWorker();
+          await request('immediate', reduce);
+          await request('newRatio', { ...reduce, ratio: 0.45 });
+          await request('remeshAfterReduce', remesh);
+          api.releaseIdleMeshWorker();
+          await request('reduce', reduce, 200);
+          api.releaseIdleMeshWorker();
+          await request('remesh', remesh, 200);
+        }
+      } finally {
+        api.releaseIdleMeshWorker();
+        input.dispose();
+      }
+    }
+    return { samples, digests };
+  });
+  expect(Object.keys(result.digests)).toHaveLength(6);
+  console.log(JSON.stringify({ digests: result.digests }));
+  report(result.samples);
+});
+
+test('lays out and resizes a Warp grid on a painted scan', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, gl, root, part: mesh }) => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const { useEditor } = (window as any).__lightingTest as {
+      useEditor: typeof import('../../src/core/store').useEditor;
+    };
+    const indexed = new SphereGeometry(15, 640, 401);
+    indexed.deleteAttribute('uv');
+    const geometry = indexed.toNonIndexed();
+    indexed.dispose();
+    const part: Part = {
+      ...editor().scene.parts[0],
+      id: 'scan',
+      name: 'Scan',
+      geometry,
+      position: [0, 0, 0],
+      scale: [1, 1, 1],
+      quaternion: [0, 0, 0, 1],
+      visible: true,
+      locked: false,
+    };
+    const faces = Array.from({ length: 76_800 }, (_, i) => i + 217_600);
+    const samples: Record<string, number[]> = {};
+    const digests: Record<string, string> = {};
+    const pixel = new Uint8Array(4);
+    const original = geometry.attributes.position.array;
+    editor().setScene({ name: 'Scan', joints: [], parts: [part] });
+    editor().select('scan');
+    await commit();
+    const deadline = performance.now() + 10_000;
+    while (!geometry.boundsTree) {
+      if (performance.now() > deadline) throw Error('Scan index is not ready');
+      await commit();
+    }
+    const hash = async (values: Uint32Array | Float32Array) => {
+      const digest = await crypto.subtle.digest('SHA-256', values.slice().buffer);
+      return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+    };
+    const { raycaster } = root;
+    raycaster.ray.origin.set(0.12, 0.27, 50);
+    raycaster.ray.direction.set(0, 0, -1);
+    const target = mesh('scan');
+    const originalHit = raycaster.intersectObject(target, false)[0];
+    if (originalHit?.faceIndex == null) throw Error('Expected a hit on the original scan');
+    for (let run = 0; run <= 7; run++) {
+      const add = (label: string, elapsed: number) =>
+        (samples[label + (run ? '' : 'First')] ??= []).push(elapsed);
+      editor().select('scan');
+      editor().setTool('warp');
+      useEditor.setState({
+        warp: { ...editor().warp!, region: 'painted', faces, density: 3, densityChosen: true },
+      });
+      await commit();
+      for (const [key, density] of [
+        ['lay', 3],
+        ['resize', 4],
+      ] as const) {
+        const start = performance.now();
+        if (key === 'lay') await editor().layWarpGrid();
+        else await editor().setWarpDensity(density);
+        const ready = performance.now();
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        add(key + 'Frame', performance.now() - start);
+        add(key + 'Worker', ready - start);
+        const pick = performance.now();
+        const hit = raycaster.intersectObject(target, false)[0];
+        add(key + 'Pick', performance.now() - pick);
+        if (
+          hit?.faceIndex !== originalHit.faceIndex ||
+          !hit.point.equals(originalHit.point) ||
+          target.geometry !== editor().warp!.preview
+        )
+          throw Error('Picking the resting grid changed the surface hit');
+        const { model, output, stage, laid } = editor().warp!;
+        if (
+          !model ||
+          !output ||
+          stage !== 'warp' ||
+          laid?.density !== density ||
+          model.region.faces.length !== faces.length ||
+          !original.byteLength ||
+          original.buffer === output.positions.buffer ||
+          model.positions.buffer === output.positions.buffer
+        )
+          throw Error('Warp source or output invalid');
+        const signature = (
+          await Promise.all(
+            [
+              model.grid.nodes,
+              model.grid.triangles,
+              model.binding.weight,
+              output.positions,
+              output.normals!,
+            ].map(hash),
+          )
+        ).join(':');
+        if (digests[key] && digests[key] !== signature) throw Error('Warp grid changed');
+        digests[key] = signature;
+      }
+      editor().setWarpPointSettings({ radius: 0 }, 'end');
+      const point = originalHit.point.toArray() as Vec3;
+      editor().addWarpPoint({ partId: 'scan', point, normal: [0, 0, 1] }, originalHit.faceIndex);
+      const id = editor().warp!.points[0].id;
+      const release = performance.now();
+      editor().moveWarpPoints([{ id, target: [point[0], point[1], point[2] + 1] }], 'end');
+      add('release', performance.now() - release);
+      do {
+        await commit();
+        if (performance.now() - release > 15000) throw Error('Warp did not settle');
+      } while (editor().warp?.settling);
+      const pick = performance.now();
+      const movedHit = raycaster.intersectObject(target, false)[0];
+      add('movedPick', performance.now() - pick);
+      if (!movedHit || movedHit.point.z <= point[2] + 0.5)
+        throw Error('Ray hit the original scan after the edit');
+      const apply = performance.now();
+      if (!editor().applyWarp()) throw Error('Failed to apply the surface');
+      add('apply', performance.now() - apply);
+      await commit();
+      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      add('applyFrame', performance.now() - apply);
+      const applied = editor().scene.parts[0].geometry;
+      const appliedHit = raycaster.intersectObject(mesh('scan'), false)[0];
+      if (applied === geometry || !applied.boundsTree || !appliedHit?.point.equals(movedHit.point))
+        throw Error('Applied mesh mismatch');
+      const updated = (
+        await Promise.all(
+          ['position', 'normal'].map((key) => hash(applied.attributes[key].array as Float32Array)),
+        )
+      ).join(':');
+      if (digests.applied && digests.applied !== updated)
+        throw Error('Warp edits changed between trials');
+      digests.applied = updated;
+      editor().cancelWarp();
+      editor().setTool('select');
+      editor().undo();
+      await commit();
+      if (editor().scene.parts[0].geometry !== geometry || mesh('scan') !== target)
+        throw Error('Warp undo failed');
+    }
+    return { samples, digests };
+  });
+  console.log(JSON.stringify({ digests: result.digests }));
+  report(result.samples);
+});
+
+test('compares settings in the mesh dialog through the next ready frame', async ({ page }) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  await scene.evaluate(async ({ editor, commit }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new BoxGeometry(10, 10, 10, 128, 128, 128);
+    const source = { ...editor().scene.parts[0], id: 'box', geometry, locked: false };
+    editor().setScene({ name: 'Comparison', parts: [source], joints: [] });
+    editor().select(source.id);
+    await commit();
+  });
+  const samples: Record<string, number[]> = {};
+  for (let run = 0; run <= 7; run++) {
+    await scene.evaluate(({ editor }) => editor().setModal('mesh'));
+    const dialog = page.getByRole('dialog');
+    const prepare = async (label: string) => {
+      const result = await dialog
+        .getByRole('button', { name: 'Prepare mesh' })
+        .evaluate(async (button) => {
+          if (!(button instanceof HTMLButtonElement)) throw Error('Expected a prepare button');
+          const root = button.closest('[role=dialog]')!;
+          const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+          await frame();
+          const start = performance.now();
+          button.click();
+          do {
+            await frame();
+            const error = root.querySelector('[role=alert]');
+            if (error) throw Error(error.textContent ?? 'Preparation failed');
+            const ready = root.querySelector('[role=status].export-note');
+            if (ready) return { ms: performance.now() - start, text: ready.textContent };
+          } while (performance.now() - start < 10000);
+          throw Error('No prepared result');
+        });
+      (samples[label + (run ? '' : 'First')] ??= []).push(result.ms);
+      expect(result.text).toMatch(/^Ready:/);
+      return result.text;
+    };
+    const first = await prepare('dialogReduceFrame');
+    const ratio = dialog.getByLabel('Triangles to keep (%)');
+    await ratio.fill('45');
+    expect(await prepare('dialogChangeFrame')).not.toBe(first);
+    await ratio.fill('25');
+    expect(await prepare('dialogReturnFrame')).toBe(first);
+    await dialog.getByRole('radio', { name: 'Voxel remesh' }).click();
+    const remeshed = await prepare('dialogRemeshFrame');
+    await dialog.getByRole('radio', { name: 'Decimate' }).click();
+    expect(await prepare('dialogBackToReduceFrame')).toBe(first);
+    await dialog.getByRole('radio', { name: 'Voxel remesh' }).click();
+    expect(await prepare('dialogBackToRemeshFrame')).toBe(remeshed);
+    await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(dialog).toBeHidden();
+  }
+  report(samples);
+});
+
+test('loads a visible scan through picking and Auto display preparation', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(
+    async ({ editor, commit, draw, root, part, gl, useDisplayPerformance }) => {
+      const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+      const api: typeof import('../../src/core/files') = (window as any).__workflows;
+      const n = 256;
+      const fixture: Part = {
+        ...editor().scene.parts[0],
+        geometry: new BoxGeometry(60, 40, 30, n, n, n),
+        position: [0, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+      };
+      const input = new File([api.exportStl([fixture])], 'scan.stl');
+      fixture.geometry.dispose();
+      const samples: Record<string, number[]> = {};
+      const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
+      const pixel = new Uint8Array(4);
+      const flush = (mesh: ReturnType<typeof part>) => {
+        let drawn = false;
+        const previous = mesh.onAfterRender;
+        mesh.onAfterRender = function (...args) {
+          if (args[2] === root.camera) drawn = true;
+          previous.apply(this, args);
+        };
+        try {
+          draw();
+          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        } finally {
+          mesh.onAfterRender = previous;
+        }
+        if (!drawn) throw Error('Missing scan in the rendered frame');
+      };
+      const signature: string[] = [];
+      const digests = new Set<string>();
+      useDisplayPerformance.setState({ detail: 'auto' });
+      for (let run = 0; run <= 7; run++) {
+        editor().setScene({ name: 'Import', parts: [], joints: [] });
+        await commit();
+        const start = performance.now();
+        const record = (name: string) => {
+          (samples[name + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+        };
+        const [added] = await api.importModels([input], { units: 'mm', up: 'auto', center: false });
+        const source = added.geometry;
+        if (source.attributes.position.count !== n * n * 36) throw Error('STL input changed');
+        record('scanDecode');
+        editor().addParts([added]);
+        let first = false,
+          picked = false,
+          moving = false;
+        while (!picked || !moving) {
+          await frame();
+          if (performance.now() - start > 30000)
+            throw Error('Loading stalled ' + [first, picked, moving]);
+          if (!useDisplayPerformance.getState().moving)
+            useDisplayPerformance.setState({ moving: true });
+          const mesh = part(added.id);
+          if (!mesh) continue;
+          if (!first) {
+            flush(mesh);
+            record('scanVisible');
+            first = true;
+          }
+          if (!picked && source.boundsTree) {
+            flush(mesh);
+            const ray = root.raycaster;
+            ray.ray.origin.set(0.13, 0.46, 110).applyMatrix4(mesh.matrixWorld);
+            ray.ray.direction.set(0, 0, -1).transformDirection(mesh.matrixWorld);
+            const hit = ray.intersectObject(mesh, false)[0];
+            if (!hit || hit.faceIndex == null) throw Error('Picking failed');
+            record('scanPick');
+            picked = true;
+            signature.push(JSON.stringify([hit.faceIndex, ...hit.point.toArray()]));
+          }
+          if (!moving && mesh.geometry !== source) {
+            flush(mesh);
+            if (
+              !mesh.geometry.index?.count ||
+              mesh.geometry.index.count >= source.attributes.position.count
+            )
+              throw Error('Missing proxy');
+            record('scanMotion');
+            moving = true;
+          }
+        }
+        record('scanBoth');
+        const proxy = part(added.id).geometry;
+        const hashes = [];
+        for (const attribute of [proxy.index, proxy.attributes.position, proxy.attributes.normal]) {
+          if (!attribute) throw Error('Incomplete motion mesh');
+          const array = attribute.array;
+          const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength).slice();
+          const digest = await crypto.subtle.digest('SHA-256', bytes);
+          hashes.push(
+            Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join(''),
+          );
+        }
+        digests.add(hashes.join(':'));
+      }
+      if (new Set(signature).size !== 1) throw Error('Different hits across imports');
+      if (digests.size !== 1) throw Error('Different motion meshes across imports');
+      return { samples, signature: signature[0], motion: [...digests][0], error: gl.getError() };
+    },
+  );
+  expect(result.error).toBe(0);
+  console.log(JSON.stringify({ scanHit: result.signature, motion: result.motion }));
+  report(result.samples);
+});
+
+test('opens and reconciles a saved scene with a simulated Drive response', async ({ page }) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor }) => {
+    const { SphereGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const {
+      GoogleDriveClient,
+      sceneFileBlob,
+    }: typeof import('../../src/core/google-drive') & typeof import('../../src/core/scene-file') = (
+      window as any
+    ).__workflows;
+    const geometry = new SphereGeometry(50, 1024, 256);
+    const document = {
+      name: 'Test',
+      parts: [{ ...editor().scene.parts[0], id: 'fixture', geometry }],
+      joints: [],
+    };
+    const data = await sceneFileBlob(document);
+    if (data.size < 8 * 1024 * 1024) throw Error('Missing dense fixture');
+    const last = new Uint8Array(await data.slice(-1).arrayBuffer());
+    last[0] ^= 1;
+    const different = new Blob([data.slice(0, -1), last]);
+    const file = { id: 'test', name: 'Test.kitbash', version: '2' };
+    const binding = { id: file.id, version: '1', pendingWriteId: 'retry' };
+    const samples: Record<string, number[]> = {};
+    const client = new GoogleDriveClient(() => 'fixture');
+    const original = window.fetch;
+    let body = data;
+    const requests: string[] = [];
+    try {
+      // Only measure the client and its Blob reads. No requests leave the page.
+      window.fetch = async (url, options) => {
+        if (options?.method && options.method !== 'GET') throw Error('Unexpected write');
+        if (String(url).endsWith('?alt=media')) {
+          requests.push('read');
+          return new Response(body);
+        }
+        requests.push('metadata');
+        return Response.json(file);
+      };
+      for (let run = 0; run <= 7; run++) {
+        for (const label of ['openDrive', 'retryDrive', 'conflictDrive']) {
+          body = label === 'conflictDrive' ? different : data;
+          requests.length = 0;
+          const signal = new AbortController().signal;
+          const start = performance.now();
+          if (label === 'openDrive') {
+            const { scene } = await client.open(file.id, signal);
+            const opened = scene.parts[0].geometry;
+            if (opened.index?.count !== geometry.index?.count) throw Error('Incomplete file');
+            opened.dispose();
+          } else {
+            let conflict = false;
+            try {
+              const result = await client.save(document, binding, signal, () => {});
+              if (result.version !== file.version) throw Error('Stale revision');
+            } catch (error) {
+              if ((error as { kind?: string }).kind !== 'conflict') throw error;
+              conflict = true;
+            }
+            if (conflict !== (body === different)) throw Error('Incorrect content comparison');
+          }
+          (samples[label + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+          if (requests.join() !== 'metadata,read,metadata') throw Error('Missing revision check');
+        }
+      }
+    } finally {
+      window.fetch = original;
+      geometry.dispose();
+    }
+    const digest = await crypto.subtle.digest('SHA-256', await data.arrayBuffer());
+    return { samples, bytes: data.size, digest: Array.from(new Uint8Array(digest)).join('.') };
+  });
+  console.log(JSON.stringify({ driveBytes: result.bytes, driveDigest: result.digest }));
+  report(result.samples);
+});
+
+test('opens a saved assembly, selects all, duplicates and downloads a copy', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const count = 500;
+  const fixture = await scene.evaluateHandle(async ({ editor, commit, gl, part }, count) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const { sceneFileBlob }: typeof import('../../src/core/scene-file') = (window as any)
+      .__workflows;
+    const parts = Array.from({ length: count }, (_, i): Part => ({
+      id: 'p' + i,
+      name: 'Piece ' + i,
+      source: 'Box',
+      geometry: new BoxGeometry(2 + i / count, 2, 2, 3, 3, 3),
+      color: '#d98b52',
+      position: [(i % 25) * 4 - 48, 1, Math.floor(i / 25) * 4 - 38],
+      quaternion: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+      visible: true,
+      locked: false,
+    }));
+    const blob = await sceneFileBlob({ name: 'Plate', parts, joints: [] });
+    const file = new File([blob], 'Plate.kitbash');
+    const pixel = new Uint8Array(4);
+    return {
+      async open() {
+        const input = document.querySelector<HTMLInputElement>('input[accept=".kitbash"]')!;
+        const transfer = new DataTransfer();
+        transfer.items.add(file);
+        input.files = transfer.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+        // Confirm on the first frame with the dialog. Automation retries
+        // would add a variable delay between decoding and opening the scene.
+        const start = performance.now();
+        for (;;) {
+          await new Promise(requestAnimationFrame);
+          const button = document.querySelector<HTMLButtonElement>('[role=dialog] .button.primary');
+          if (button?.textContent?.trim() === 'Open scene' && !button.disabled) {
+            button.click();
+            return;
+          }
+          if (performance.now() - start > 10_000) throw Error('Missing Open scene confirmation');
+        }
+      },
+      async frame(expected: number, selected?: number) {
+        await commit();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const state = editor();
+        if (
+          state.scene.parts.length !== expected ||
+          !part(state.scene.parts[expected - 1].id) ||
+          document.querySelectorAll('.part-row[data-part-id]').length !== expected ||
+          (selected !== undefined &&
+            (state.selected.length !== selected ||
+              document.querySelectorAll('.part-row.selected').length !== selected)) ||
+          gl.getError() !== gl.NO_ERROR
+        )
+          throw Error('The edited plate did not reach the viewport and parts list');
+      },
+    };
+  }, count);
+  const save = page.locator('button[aria-label="Save scene"]');
+  const samples: Record<string, number[]> = {};
+  const digests = new Set<string>();
+  for (let run = 0; run <= 7; run++) {
+    const start = performance.now();
+    await fixture.evaluate((f) => f.open());
+    await fixture.evaluate((f, count) => f.frame(count), count);
+    await page.keyboard.press('ControlOrMeta+a');
+    await fixture.evaluate((f, count) => f.frame(count, count), count);
+    await page.keyboard.press('ControlOrMeta+d');
+    await fixture.evaluate((f, count) => f.frame(2 * count, count), count);
+    const saving = page.waitForEvent('download', { timeout: 10_000 });
+    await save.evaluate((button: HTMLButtonElement) => button.click());
+    const download = await saving;
+    const file = await download.path();
+    (samples[run ? 'assemblyEdit' : 'assemblyEditFirst'] ??= []).push(performance.now() - start);
+
+    const data = await readFile(file);
+    await download.delete();
+    const startOfBody = 24 + Number(data.readBigUInt64LE(16));
+    const header: BinarySceneHeader = JSON.parse(data.toString('utf8', 24, startOfBody));
+    expect(header.version).toBe(3);
+    expect(header.bodyLength).toBe(data.length - startOfBody);
+    expect(header.geometries).toHaveLength(count);
+    expect(new Set(header.parts.map((p) => p.id)).size).toBe(2 * count);
+    expect(header.parts.map((p) => p.geometry)).toEqual(
+      Array.from({ length: 2 * count }, (_, i) => i % count),
+    );
+    // Only the duplicate IDs are generated afresh on each run.
+    for (let i = count; i < header.parts.length; i++) header.parts[i].id = 'copy-' + i;
+    digests.add(
+      createHash('sha256')
+        .update(JSON.stringify(header))
+        .update(data.subarray(startOfBody))
+        .digest('hex'),
+    );
+  }
+  expect(digests.size).toBe(1);
+  console.log(JSON.stringify({ assemblyDigest: [...digests][0] }));
+  report(samples);
+});

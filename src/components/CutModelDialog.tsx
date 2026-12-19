@@ -15,6 +15,7 @@ import {
 } from '../core/cut';
 import { CutJob, type CutPieces } from '../core/cut-job';
 import { triangleCount } from '../core/geometry';
+import { geometryKey } from '../core/geometry-transfer';
 import { cutSource, useEditor } from '../core/store';
 import type { Part } from '../core/types';
 import { CutFaceEditor } from './CutFaceEditor';
@@ -264,7 +265,7 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
   const [progress, setProgress] = useState('');
   const stage = useRef<HTMLDivElement>(null);
   const job = useRef<CutJob | null>(null);
-  const owned = useRef<CutPieces | null>(null);
+  const owned = useRef<{ pieces: CutPieces; source: string } | null>(null);
   const frame = useMemo(() => cutFrame(part, plane), [part, plane]);
   const linked = useEditor((state) => hasAssemblyLinks(state.scene, part));
   const stale = useEditor((state) => state.sceneEpoch !== epoch || cutSource(state) !== part);
@@ -278,17 +279,19 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
   );
   const step = pieces ? 2 : face ? 1 : 0;
   const release = () => {
-    owned.current?.forEach((g) => g.dispose());
+    owned.current?.pieces.forEach((g) => g.dispose());
     owned.current = null;
   };
-  useEffect(
-    () => () => {
-      job.current?.dispose();
+  useEffect(() => {
+    const current = (job.current ??= new CutJob(part.geometry, frame.localToCut.toArray()));
+    const timer = setTimeout(() => current.prepare(), 0);
+    return () => {
+      clearTimeout(timer);
+      current.dispose();
       job.current = null;
       release();
-    },
-    [],
-  );
+    };
+  }, [part.geometry]);
   const updatePlane = (next: CutPlane) => {
     if (busy) return;
     const limit = cutFrame(part, next).size.z / 2;
@@ -296,6 +299,7 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     setError('');
   };
   const updateKeys = (patch: Partial<CutOptions>) => {
+    release();
     setKeys((prev) => ({ ...prev, ...patch }));
     setError('');
   };
@@ -303,14 +307,19 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     stage.current?.focus({ preventScroll: true });
     setError('');
     if (pieces) {
-      release();
+      // Back can lead straight to Review without an edit. Retain one small
+      // preview until the first change to keys, section or plane.
+      if (triangleCount(pieces[0]) + triangleCount(pieces[1]) > 500_000) release();
       setPieces(null);
     } else {
-      job.current?.dispose();
-      job.current = null;
       setLayout(null);
       updateKeys({ section: undefined });
     }
+  };
+  const prepareNext = () => {
+    if (busy || stale || misplaced >= 0) return;
+    if (!step) job.current?.preparePlane(frame.localToCut.toArray());
+    else if (step === 1 && !owned.current) job.current?.preparePreview(keys);
   };
   const advance = async () => {
     if (busy || stale) return;
@@ -326,13 +335,17 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
     // the modal so Escape and Tab still work throughout a cut or a retry.
     stage.current?.focus({ preventScroll: true });
     setError('');
+    const source = geometryKey(part.geometry);
+    if (face && owned.current?.source === source) {
+      setPieces(owned.current.pieces);
+      setView('both');
+      return;
+    }
+    release();
     setProgress('Preparing cut…');
-    // A rejected plane can be repositioned before retrying. Only the key
-    // editor can reuse an existing cut.
-    if (!face) job.current?.dispose();
-    const current =
-      face && job.current ? job.current : new CutJob(part.geometry, frame.localToCut.toArray());
-    job.current = current;
+    const matrix = frame.localToCut.toArray();
+    const current = (job.current ??= new CutJob(part.geometry, matrix));
+    current.setPlane(matrix);
     try {
       const result = await current.run(setProgress, face ? keys : undefined);
       if (job.current !== current) {
@@ -351,7 +364,7 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
           updateKeys({ diameter, depth });
         }
       } else {
-        owned.current = result.pieces;
+        owned.current = { pieces: result.pieces, source };
         setPieces(result.pieces);
         setView('both');
       }
@@ -509,6 +522,8 @@ function CutDialog({ part, epoch }: { part: Part; epoch: number }) {
         )}
         <button
           className="button primary"
+          onPointerEnter={prepareNext}
+          onFocus={prepareNext}
           onClick={advance}
           disabled={busy || stale || misplaced >= 0}
         >

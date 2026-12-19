@@ -16,6 +16,7 @@
     "test:e2e": "playwright test",
     "test:e2e:acceleration": "playwright test --config tests/acceleration.config.ts",
     "test:e2e:drive": "playwright test --config tests/drive.config.ts",
+    "test:e2e:workflows": "playwright test --config tests/workflows.config.ts",
     "test:e2e:lighting": "playwright test --config tests/lighting.config.ts",
     "format": "prettier --write src mcp tests worker scripts *.ts *.json wrangler.jsonc index.html workbench/index.html docs/index.html public/*.html docs/*.md README.md",
     "format:check": "prettier --check src mcp tests worker scripts *.ts *.json wrangler.jsonc index.html workbench/index.html docs/index.html public/*.html docs/*.md README.md",

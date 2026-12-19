@@ -5,13 +5,15 @@ import { RectangleGoggles } from 'lucide-react';
 import { useEditor } from '../core/store';
 import { detectXR, enterXR, exitXR, useXR } from '../core/xr-session';
 import type { XRMode } from '../core/xr';
-import { XRRuntime } from '../xr/runtime';
+import type { XRRuntime } from '../xr/runtime';
 import { useDismiss } from './ui';
 
 // A session is handed to the renderer once, however often the effect that does it runs.
-const bound = new WeakMap<XRSession, Promise<void>>();
+const bound = new WeakMap<XRSession, Promise<typeof XRRuntime>>();
 
 async function bind(gl: WebGLRenderer, session: XRSession) {
+  // Load the controller and panel code before handing the first frame to the headset.
+  const { XRRuntime } = await import('../xr/runtime');
   // Measured from the floor where the headset knows it, and from where the head started otherwise.
   let space: XRReferenceSpaceType = 'local-floor';
   try {
@@ -19,8 +21,10 @@ async function bind(gl: WebGLRenderer, session: XRSession) {
   } catch {
     space = 'local';
   }
+  if (useXR.getState().session !== session) return XRRuntime;
   gl.xr.setReferenceSpaceType(space);
   await gl.xr.setSession(session);
+  return XRRuntime;
 }
 
 type Adopted = Parameters<XRRuntime['adopt']>;
@@ -42,8 +46,8 @@ export function HeadsetView() {
     let ready = bound.get(session);
     if (!ready) bound.set(session, (ready = bind(gl, session)));
     ready
-      .then(() => {
-        if (!live) return;
+      .then((XRRuntime) => {
+        if (!live || useXR.getState().session !== session) return;
         // Before the first headset frame, so nothing is ever drawn at the wrong scale.
         const created = new XRRuntime(gl, scene, session);
         created.adopt(get().camera as Adopted[0], get().controls as Adopted[1]);
@@ -51,6 +55,7 @@ export function HeadsetView() {
         useXR.setState({ runtime: created });
       })
       .catch((error: Error) => {
+        if (!live || useXR.getState().session !== session) return;
         useEditor
           .getState()
           .notify(`The headset session could not start. ${error.message}`, 'error');
@@ -97,6 +102,10 @@ export function HeadsetButton() {
   useEffect(() => {
     void detectXR();
   }, []);
+  useEffect(() => {
+    // Warm the module only on compatible devices. bind handles a failed load.
+    if (support.vr || support.ar) void import('../xr/runtime').catch(() => {});
+  }, [support.vr, support.ar]);
   const offered = modes.filter((m) => support[m.id]);
   const joining = offered.length ? null : sharing;
   if (!offered.length && !joining) return null;

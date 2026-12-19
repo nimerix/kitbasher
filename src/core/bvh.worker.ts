@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { BufferAttribute, BufferGeometry } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { buildSpatialIndex } from './spatial-index';
 import type { BvhRequest } from './bvh';
 
 self.onmessage = ({ data: { positions, index, options } }: MessageEvent<BvhRequest>) => {
@@ -19,7 +20,7 @@ self.onmessage = ({ data: { positions, index, options } }: MessageEvent<BvhReque
         }
       },
     };
-    const serialized = MeshBVH.serialize(new MeshBVH(geometry, bvhOptions), {
+    const serialized = MeshBVH.serialize(buildSpatialIndex(geometry, bvhOptions), {
       cloneBuffers: false,
     });
     const bvh = { ...serialized, index: null };

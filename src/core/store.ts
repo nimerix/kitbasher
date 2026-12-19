@@ -19,6 +19,8 @@ import {
   Vector3,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { meshBox, setMeshBounds } from './mesh-arrays';
+import { refitSpatialIndex } from './spatial-index';
 import {
   binaryGeometry,
   partMatrix,
@@ -32,14 +34,16 @@ import { hasAssemblyLinks } from './cut';
 import { markInteraction } from './display-performance';
 import {
   anchorError,
-  connectedPartIds,
+  connectedParts,
   constrainPart,
   isJointConnected,
-  movesWithAncestor,
+  movingDescendants,
+  prepareJointMoves,
+  sameTransform,
   transformAssembly,
   validateJoint,
 } from './constraints';
-import { solveAlignment } from './alignment';
+import { editorAlignment } from './alignment';
 import { paintSnapMask, replaceEditedPart, replaceGuides } from './snap-guides';
 import { alignmentPartDisplay, partDisplay } from './alignment-visibility';
 import { fitAnchors } from './anchor-fit';
@@ -60,6 +64,7 @@ import {
 import {
   completedSurfacePairs,
   contiguousRemainder,
+  paintFaces,
   facesUnderBrush,
   maxPaintTriangles,
 } from './surfaces';
@@ -108,6 +113,7 @@ import {
   trimRefineMesh,
   writeRefinedGeometry,
 } from './refine-mesh';
+import { prepareRefineWorker } from './refine-worker-pool';
 import type { RefineModel } from './refine-model';
 import {
   type GuideConstraint,
@@ -196,7 +202,7 @@ import {
 } from './warp-handles';
 import { buildWarpModelJob } from './warp-job';
 import { planarPointDetail } from './warp-point-surface';
-import { isPaintedFace, type WarpModel, type WarpModelInput } from './warp-model';
+import { isPaintedFace, type WarpModel } from './warp-model';
 import {
   areaSamples,
   lineSamples,
@@ -1131,18 +1137,23 @@ function abortWarpBuild() {
 /** Reuse the source's indirect triangle order, with private bounds for the deformed mesh. */
 export function refitWarpTree(source: BufferGeometry, geometry: BufferGeometry) {
   if (geometry.boundsTree) {
-    geometry.boundsTree.refit();
+    if (geometry.boundsTree instanceof MeshBVH) refitSpatialIndex(geometry.boundsTree);
+    else geometry.boundsTree.refit();
   } else if (source.boundsTree) {
     const data = MeshBVH.serialize(source.boundsTree as MeshBVH, { cloneBuffers: false });
     const roots = data.roots.map((root) => root.slice(0));
     const tree = MeshBVH.deserialize({ ...data, roots }, geometry, { setIndex: false });
-    tree.refit();
+    refitSpatialIndex(tree);
     geometry.boundsTree = tree;
   }
 }
 
 function warpPreview(source: BufferGeometry, output: WarpOutput) {
   const preview = new BufferGeometry();
+  // The preview starts at rest. A moved vertex expands a private copy
+  // of these bounds on the first edit.
+  preview.boundingBox = source.boundingBox?.clone() ?? null;
+  preview.boundingSphere = source.boundingSphere?.clone() ?? null;
   preview.setAttribute('position', new BufferAttribute(output.positions, 3));
   if (output.normals) preview.setAttribute('normal', new BufferAttribute(output.normals, 3));
   preview.setIndex(source.index);
@@ -1154,25 +1165,6 @@ function warpPreview(source: BufferGeometry, output: WarpOutput) {
 /** Frees a warp preview's own buffers. Its index and color are the source's. */
 function disposeWarpPreview(preview: BufferGeometry | null) {
   if (preview) releaseGeometries([preview], useEditor.getState());
-}
-
-/** Copies, because the build job transfers its input arrays to a worker. */
-function warpModelInput(
-  part: Part,
-  faces: number[] | null,
-  density: number,
-  feather = 0,
-): WarpModelInput {
-  const mesh = binaryGeometry(part.geometry);
-  return {
-    positions: mesh.positions.slice(),
-    index: mesh.indices ? new Uint32Array(mesh.indices) : null,
-    normals: mesh.normals?.slice() ?? null,
-    matrix: partMatrix(part).elements,
-    faces,
-    density,
-    feather,
-  };
 }
 
 /** The binding and rest world position of a point on one of the region's triangles. */
@@ -1638,8 +1630,7 @@ function deformWarpPreview(warp: WarpSession, gesture: 'drag' | 'end') {
   if (normal) uploadRanges(normal, ranges.normals);
   // The source's box grown by the moved vertices holds the surface without a pass over the rest.
   // The sphere encloses the box rather than fitting the points.
-  if (!source.boundingBox) source.computeBoundingBox();
-  const box = (preview!.boundingBox ??= new Box3()).copy(source.boundingBox!);
+  const box = (preview!.boundingBox ??= new Box3()).copy(meshBox(source));
   const moved = output!.moved;
   if (moved[0] <= moved[3])
     box.expandByPoint(movedCorner.fromArray(moved)).expandByPoint(movedCorner.fromArray(moved, 3));
@@ -1852,8 +1843,7 @@ function restWarpPreview({ model, output, preview, source }: WarpSession) {
     attribute.clearUpdateRanges();
     attribute.needsUpdate = true;
   }
-  if (!source.boundingBox) source.computeBoundingBox();
-  (preview!.boundingBox ??= new Box3()).copy(source.boundingBox!);
+  (preview!.boundingBox ??= new Box3()).copy(meshBox(source));
   preview!.boundingSphere = preview!.boundingBox.getBoundingSphere(
     preview!.boundingSphere ?? new Sphere(),
   );
@@ -2075,8 +2065,7 @@ function appliedWarpGeometry(source: BufferGeometry, output: WarpOutput) {
   const color = source.getAttribute('color');
   if (color) geometry.setAttribute('color', color);
   refitWarpTree(source, geometry);
-  geometry.computeBoundingBox();
-  geometry.computeBoundingSphere();
+  setMeshBounds(geometry, output.positions);
   return geometry;
 }
 
@@ -2173,16 +2162,31 @@ function newGeometry(base: SceneDocument, scene: SceneDocument) {
   return scene.parts.some((part) => !known.has(part.geometry));
 }
 
+function removeParts(scene: SceneDocument, ids: ReadonlySet<string>) {
+  return {
+    ...scene,
+    parts: scene.parts.filter((part) => !ids.has(part.id)),
+    joints: scene.joints.filter((joint) => !ids.has(joint.parentId) && !ids.has(joint.childId)),
+    constraints: scene.constraints?.filter((c) => !ids.has(c.sourceId) && !ids.has(c.targetId)),
+  };
+}
+
+function survivingIds(parts: Part[], ids: string[]) {
+  if (ids.length <= 1) return ids.filter((id) => parts.some((p) => p.id === id));
+  const known = new Set(parts.map((p) => p.id));
+  return ids.filter((id) => known.has(id));
+}
+
 /** Picks on a removed part can never be completed, so restart the active tool. */
-const withoutRemovedParts = (state: EditorState, ids: string[]) => {
+const withoutRemovedParts = (state: EditorState, ids: ReadonlySet<string>) => {
   const op = state.operation;
   const stale = [
     op.sourceId,
     op.targetId,
     ...op.surfacePairs.flatMap((pair) => [pair.source?.partId, pair.target?.partId]),
-  ].some((id) => id && ids.includes(id));
+  ].some((id) => id && ids.has(id));
   return {
-    measurement: state.measurement.filter((point) => !ids.includes(point.partId)),
+    measurement: state.measurement.filter((point) => !ids.has(point.partId)),
     ...(stale ? { operation: blankOperation(op.mode), painting: false, paintHistory: [] } : {}),
   };
 };
@@ -2192,11 +2196,14 @@ const alsoIsolated = (state: EditorState, parts: Part[]) =>
   state.isolated ? { isolated: [...state.isolated, ...parts.map((part) => part.id)] } : {};
 
 /** The same for parts that undo or redo brings back. */
-const restoredIsolated = (state: EditorState, scene: SceneDocument) =>
-  alsoIsolated(
+function restoredIsolated(state: EditorState, scene: SceneDocument) {
+  if (!state.isolated) return {};
+  const current = new Set(state.scene.parts.map((p) => p.id));
+  return alsoIsolated(
     state,
-    scene.parts.filter((part) => !state.scene.parts.some((p) => p.id === part.id)),
+    scene.parts.filter((part) => !current.has(part.id)),
   );
+}
 
 let sculptRevision = 0;
 const nextSculptRevision = () => ++sculptRevision;
@@ -2220,7 +2227,7 @@ function restoreHistoryScene(
     past: undo ? state.past.slice(0, -1) : [...state.past, archiveScene(state.scene)],
     future: undo ? [archiveScene(state.scene), ...state.future] : state.future.slice(1),
     revision: state.revision + 1,
-    selected: state.selected.filter((id) => scene.parts.some((part) => part.id === id)),
+    selected: survivingIds(scene.parts, state.selected),
     ...restoredIsolated(state, scene),
     snapDraft: null,
     snapStroke: null,
@@ -2375,9 +2382,12 @@ export const useEditor = create<EditorState>((set, get) => ({
       if (!id) return { selected: [] };
       const ids = whole ? withGroups(state.scene, [id]) : [id];
       if (!additive) return { selected: ids };
-      if (ids.every((i) => state.selected.includes(i)))
-        return { selected: state.selected.filter((i) => !ids.includes(i)) };
-      return { selected: [...state.selected, ...ids.filter((i) => !state.selected.includes(i))] };
+      const current = new Set(state.selected);
+      if (ids.every((i) => current.has(i))) {
+        const remove = new Set(ids);
+        return { selected: state.selected.filter((i) => !remove.has(i)) };
+      }
+      return { selected: [...state.selected, ...ids.filter((i) => !current.has(i))] };
     });
   },
   selectParts: (ids) => {
@@ -2456,19 +2466,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       clipboard,
       ...(cut
         ? {
-            ...changed(
-              { ...state, clipboard },
-              {
-                ...state.scene,
-                parts: state.scene.parts.filter((part) => !ids.has(part.id)),
-                joints: state.scene.joints.filter(
-                  (joint) => !ids.has(joint.parentId) && !ids.has(joint.childId),
-                ),
-                constraints: state.scene.constraints?.filter(
-                  (c) => !ids.has(c.sourceId) && !ids.has(c.targetId),
-                ),
-              },
-            ),
+            ...changed({ ...state, clipboard }, removeParts(state.scene, ids)),
             selected: state.selected.filter((id) => !ids.has(id)),
             operation: blankOperation(),
             paintHistory: [],
@@ -2972,16 +2970,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     if (!faces.length) return false;
     const previous = previousPatch?.faces ?? [];
-    const touched = new Set(faces),
-      result = erasing
-        ? contiguousRemainder(
-            part.geometry,
-            previous.filter((face) => !touched.has(face)),
-            previousPatch?.seed?.face,
-          )
-        : [...new Set([...previous, ...faces])].sort((a, b) => a - b);
+    const painted = paintFaces(previous, faces, erasing);
+    const result = erasing
+      ? contiguousRemainder(part.geometry, painted, previousPatch?.seed?.face)
+      : painted;
     const same =
-      previous.length === result.length && previous.every((face, i) => face === result[i]);
+      result === previous ||
+      (previous.length === result.length && previous.every((face, i) => face === result[i]));
     set({
       ...(begin
         ? { painting: true, paintHistory: [...state.paintHistory.slice(-29), op.surfacePairs] }
@@ -3117,16 +3112,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     if (!faces.length) return false;
     const previous = warp.faces;
-    const touched = new Set(faces),
-      result = erasing
-        ? contiguousRemainder(
-            part.geometry,
-            previous.filter((face) => !touched.has(face)),
-            warp.seed?.face,
-          )
-        : [...new Set([...previous, ...faces])].sort((a, b) => a - b);
+    const painted = paintFaces(previous, faces, erasing);
+    const result = erasing ? contiguousRemainder(part.geometry, painted, warp.seed?.face) : painted;
     const same =
-      previous.length === result.length && previous.every((face, i) => face === result[i]);
+      result === previous ||
+      (previous.length === result.length && previous.every((face, i) => face === result[i]));
     set({
       ...(begin
         ? {
@@ -5324,7 +5314,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       return;
     }
     try {
-      const { parts, rms, constrained, anchored, addedConstraints, clip } = solveAlignment(
+      const { parts, rms, constrained, anchored, addedConstraints, clip } = editorAlignment(
         state.scene,
         op,
         state.view.clip,
@@ -5663,15 +5653,18 @@ export const useEditor = create<EditorState>((set, get) => ({
   ) =>
     set((state) => {
       const ids = new Set(patches.map((p) => p.id));
-      const driven = patches.filter(({ id }) => {
-        if (movesWithAncestor(state.scene.joints, id, ids)) return false;
-        const part = state.scene.parts.find((p) => p.id === id);
-        return !!part && !part.locked;
+      const carried = ids.size > 1 ? movingDescendants(state.scene.joints, ids) : undefined;
+      const indexes =
+        patches.length > 1 ? new Map(state.scene.parts.map((part, i) => [part.id, i])) : undefined;
+      const driven = patches.flatMap(({ id, patch }) => {
+        if (carried?.has(id)) return [];
+        const index = indexes
+          ? (indexes.get(id) ?? -1)
+          : state.scene.parts.findIndex((p) => p.id === id);
+        const part = state.scene.parts[index];
+        return !part || part.locked ? [] : [{ id, patch, index, part }];
       });
-      const target = driven.map(({ id, patch }) => ({
-        ...state.scene.parts.find((p) => p.id === id)!,
-        ...patch,
-      }));
+      const target = driven.map(({ part, patch }) => ({ ...part, ...patch }));
       const moving =
         patches.length === 1 &&
         driven.length === 1 &&
@@ -5682,18 +5675,46 @@ export const useEditor = create<EditorState>((set, get) => ({
       const move = moving ? snapMove(state, target[0], snapDrag) : undefined;
       if (move) target[0] = move.pose;
       const scene = move?.scene ?? state.scene;
+      // Reuse the scene indexes across the intermediate poses tried by No clip.
+      const ordinary =
+        !move &&
+        target.every(
+          (p, i) =>
+            p.id === driven[i].id && !p.locked && !p.pins?.length && !driven[i].part.pins?.length,
+        );
+      const independent =
+        ordinary &&
+        !scene.joints.some(
+          (j) => isJointConnected(j) && (ids.has(j.parentId) || ids.has(j.childId)),
+        );
+      // Pin corrections also check other assemblies, so keep the full scene for them.
+      const jointMoves =
+        ordinary &&
+        !independent &&
+        driven.length > 1 &&
+        indexes &&
+        !scene.parts.some((p) => p.pins?.length)
+          ? prepareJointMoves(scene.parts, scene.joints, indexes, moveConnected)
+          : undefined;
       const place = (poses: Part[]) => {
+        if (jointMoves) return solvePlaneConstraints(scene, jointMoves(poses));
         let parts = scene.parts;
-        driven.forEach(({ id }, i) => {
-          parts = transformAssembly(parts, scene.joints, id, poses[i], { moveConnected });
+        driven.forEach(({ id, index }, i) => {
+          if (!independent) {
+            parts = transformAssembly(parts, scene.joints, id, poses[i], { moveConnected });
+          } else if (!sameTransform(parts[index], poses[i])) {
+            if (parts === scene.parts) parts = parts.slice();
+            parts[index] = poses[i];
+          }
         });
         return solvePlaneConstraints(scene, parts);
       };
       let releaseBaseline: Part[] | undefined;
       if (settle && baseline) {
         const original = new Map(baseline.map((part) => [part.id, part]));
-        const related = new Set(
-          driven.flatMap(({ id }) => [...connectedPartIds(scene.joints, id)]),
+        const related = connectedParts(
+          scene.joints,
+          driven.map(({ id }) => id),
         );
         releaseBaseline = state.scene.parts.map((part) => {
           const start = original.get(part.id);
@@ -5736,9 +5757,8 @@ export const useEditor = create<EditorState>((set, get) => ({
       const firstPreview = preview && sceneChanged && state.scene === state.freeTransform?.baseline;
       let notice: string | null = null;
       if (moveConnected && ids.size > 1 && (firstMove || firstPreview)) {
-        const requested = driven.find(({ id, patch }) => {
+        const requested = driven.find(({ part, patch }) => {
           if (!patch.position || patch.quaternion || patch.scale) return false;
-          const part = state.scene.parts.find((p) => p.id === id)!;
           return patch.position.some((value, i) => Math.abs(value - part.position[i]) > 1e-9);
         });
         if (requested) {
@@ -5759,14 +5779,15 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (afterReleasedSculpt(() => get().patchParts(ids, patch, checkpoint))) return;
     set((state) => {
       const keys = Object.keys(patch) as (keyof Part)[];
+      const targets = new Set(ids);
       const differs = (part: Part) =>
-        ids.includes(part.id) && keys.some((key) => part[key] !== patch[key]);
+        targets.has(part.id) && keys.some((key) => part[key] !== patch[key]);
       if (!state.scene.parts.some(differs)) return {};
       return changed(
         state,
         {
           ...state.scene,
-          parts: state.scene.parts.map((p) => (ids.includes(p.id) ? { ...p, ...patch } : p)),
+          parts: state.scene.parts.map((p) => (targets.has(p.id) ? { ...p, ...patch } : p)),
         },
         checkpoint,
       );
@@ -5831,21 +5852,11 @@ export const useEditor = create<EditorState>((set, get) => ({
     })),
   deleteSelected: () =>
     set((state) => {
-      const ids = state.selected.filter(
-        (id) => !state.scene.parts.find((p) => p.id === id)?.locked,
-      );
-      if (!ids.length) return {};
+      const ids = new Set(state.selected);
+      for (const part of state.scene.parts) if (part.locked) ids.delete(part.id);
+      if (!ids.size) return {};
       return {
-        ...changed(state, {
-          ...state.scene,
-          parts: state.scene.parts.filter((p) => !ids.includes(p.id)),
-          joints: state.scene.joints.filter(
-            (j) => !ids.includes(j.parentId) && !ids.includes(j.childId),
-          ),
-          constraints: state.scene.constraints?.filter(
-            (c) => !ids.includes(c.sourceId) && !ids.includes(c.targetId),
-          ),
-        }),
+        ...changed(state, removeParts(state.scene, ids)),
         ...withoutRemovedParts(state, ids),
         selected: [],
       };
@@ -5932,28 +5943,24 @@ export const useEditor = create<EditorState>((set, get) => ({
             ]
           : state.scene.parts.map((p) => (p.id === id ? processed : p)),
       }),
-      ...withoutRemovedParts(state, [id]),
+      ...withoutRemovedParts(state, new Set([id])),
       selected: [processed.id],
       ...alsoIsolated(state, [processed]),
     });
     return true;
   },
   replaceWithMerged: (part, ids) =>
-    set((state) => ({
-      ...changed(state, {
-        ...state.scene,
-        parts: [...state.scene.parts.filter((p) => !ids.includes(p.id)), part],
-        joints: state.scene.joints.filter(
-          (j) => !ids.includes(j.parentId) && !ids.includes(j.childId),
-        ),
-        constraints: state.scene.constraints?.filter(
-          (c) => !ids.includes(c.sourceId) && !ids.includes(c.targetId),
-        ),
-      }),
-      ...withoutRemovedParts(state, ids),
-      selected: [part.id],
-      ...alsoIsolated(state, [part]),
-    })),
+    set((state) => {
+      const removed = new Set(ids);
+      const scene = removeParts(state.scene, removed);
+      scene.parts.push(part);
+      return {
+        ...changed(state, scene),
+        ...withoutRemovedParts(state, removed),
+        selected: [part.id],
+        ...alsoIsolated(state, [part]),
+      };
+    }),
   setScene: (scene, recovered = false, driveFile = null) =>
     set((state) => ({
       scene,
@@ -6007,7 +6014,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         revision: state.revision + 1,
         ...(removed.length
           ? {
-              ...withoutRemovedParts(state, removed),
+              ...withoutRemovedParts(state, new Set(removed)),
               warpBrush: keptWarpBrush({ ...state, scene }, state.warpBrush),
             }
           : {}),
@@ -6278,7 +6285,7 @@ function releaseGeometries(
 // Parts can leave the scene by many routes, such as delete, undo, or another editor.
 useEditor.subscribe((state, previous) => {
   if (!state.isolated || state.scene.parts === previous.scene.parts) return;
-  const isolated = state.isolated.filter((id) => state.scene.parts.some((part) => part.id === id));
+  const isolated = survivingIds(state.scene.parts, state.isolated);
   if (isolated.length !== state.isolated.length)
     useEditor.setState({ isolated: isolated.length ? isolated : null });
 });
@@ -6325,8 +6332,7 @@ const samePainted = (a: WarpLaid['painted'], b: WarpLaid['painted']) =>
   same(a.seed ?? null, b.seed ?? null) &&
   same(a.featherEdge, b.featherEdge);
 
-const sameLaid = (a: WarpLaid, b: WarpLaid) =>
-  a.density === b.density &&
+const sameWarpRegion = (a: WarpLaid, b: WarpLaid) =>
   a.feather === b.feather &&
   (a.faces === b.faces ||
     (!!a.faces &&
@@ -6468,7 +6474,13 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
   };
   // The same region at the same density keeps its grid, so nothing moves. A region painted or set
   // differently since is a step of its own, which undo paints again without a rebuild.
-  if (!restore && warp.model && warp.laid && sameLaid(warp.laid, laid)) {
+  if (
+    !restore &&
+    warp.model &&
+    warp.laid &&
+    warp.laid.density === density &&
+    sameWarpRegion(warp.laid, laid)
+  ) {
     if (warp.settling) scheduleWarpSettle();
     const repainted = !samePainted(warp.laid.painted, laid.painted);
     useEditor.setState({
@@ -6508,12 +6520,38 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
     painting: false,
     warp: { ...warp, stage: 'building', feather, density },
   });
-  let model: WarpModel;
+  let model: WarpModel, editable: Pick<WarpOutput, 'positions' | 'normals'> | undefined;
   try {
-    model = await buildWarpModelJob(
-      warpModelInput(part, faces, density, feather),
-      controller.signal,
-    );
+    const matrix = partMatrix(part).elements;
+    // A feather band can lose its anchors when simplified at another
+    // density. Only an unfeathered region is independent of the grid.
+    if (
+      !feather &&
+      warp.model &&
+      warp.laid &&
+      sameWarpRegion(warp.laid, laid) &&
+      matrix.every((value, i) => Object.is(value, warp.model!.matrix[i]))
+    ) {
+      model = await buildWarpModelJob({ previous: warp.model, density }, controller.signal);
+    } else {
+      const source = binaryGeometry(part.geometry);
+      // The worker returns the private copies we transferred. Use them for the
+      // preview and read rest coordinates directly from the immutable scene.
+      const built = await buildWarpModelJob(
+        {
+          positions: source.positions.slice(),
+          index: source.indices ? new Uint32Array(source.indices) : null,
+          normals: source.normals?.slice() ?? null,
+          matrix,
+          faces,
+          density,
+          feather,
+        },
+        controller.signal,
+      );
+      model = { ...built, positions: source.positions, normals: source.normals ?? null };
+      editable = built;
+    }
   } catch (error) {
     // A newer build or a cancelled session has already taken over.
     if (warpBuild !== build) return;
@@ -6533,7 +6571,7 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
 
   if (restore) {
     forgetWarpSettle();
-    const output = createWarpOutput(model);
+    const output = createWarpOutput(model, editable);
     disposeWarpPreview(current.preview);
     const same = warpFingerprint(model) === restore.fingerprint;
     const rest = { ...snapshotOf(model.grid, createWarpState(model.restNodes)), settled: false };
@@ -6663,7 +6701,7 @@ async function layWarp(from: WarpSettled, kind: 'region' | 'density' | WarpGridS
     });
   // The idle steps would otherwise go on holding the session on the old grid.
   forgetWarpSettle();
-  const output = createWarpOutput(model);
+  const output = createWarpOutput(model, editable);
   disposeWarpPreview(current.preview);
   let next: WarpSession = {
     ...current,
@@ -6872,7 +6910,7 @@ const importRefineCode = () =>
     job,
     curve,
   }));
-/** The Refine modules, loaded with the first session so the app does not load them until used. */
+/** The Refine modules are shared between tool preparation and the first session. */
 let refineCode: Awaited<ReturnType<typeof importRefineCode>> | null = null;
 let refineCodeLoad: ReturnType<typeof importRefineCode> | null = null;
 const loadRefineCode = () =>
@@ -6883,6 +6921,25 @@ const loadRefineCode = () =>
       throw error;
     },
   ));
+
+/** Prepare code for a valid selection without transferring the mesh or starting an edit. */
+export function prepareRefine() {
+  const { scene, selected, refine } = useEditor.getState();
+  if (refine || selected.length !== 1 || useXR.getState().session) return;
+  const part = scene.parts.find((p) => p.id === selected[0]);
+  const connection = (navigator as Navigator & { connection?: { saveData?: boolean } }).connection;
+  if (
+    !part ||
+    part.locked ||
+    !part.visible ||
+    connection?.saveData ||
+    triangleCount(part.geometry) > maxPaintTriangles
+  )
+    return;
+  prepareRefineWorker();
+  // A failed import clears refineCodeLoad so a click can retry normally.
+  void loadRefineCode().catch(() => {});
+}
 
 /** Every running build or detection of the session, aborted when it ends. */
 const refineJobs = new Set<AbortController>();
@@ -6934,6 +6991,8 @@ async function buildRefine(refine: RefineSession, part: Part, controller: AbortC
   const matrix = partMatrix(part);
   let model: RefineModel;
   try {
+    // On direct activation the worker and editor modules can load together.
+    if (!refineCode) prepareRefineWorker();
     const { job, model: build } = await loadRefineCode();
     if (controller.signal.aborted) throw refineCancelled();
     model = await job.buildRefineModelJob(
@@ -7455,7 +7514,7 @@ function discardRefineStroke() {
 
 /** Lets go of everything the store keeps for a session outside it, when the session ends. */
 function releaseRefineState() {
-  refineCode?.job.releaseIdlePicker();
+  if (useEditor.getState().refine) refineCode?.job.finishRefineSession();
   refineStroke = null;
   refineDrag = null;
   refineDetect = null;

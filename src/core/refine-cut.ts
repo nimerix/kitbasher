@@ -79,11 +79,61 @@ interface Split {
 const collapsedFraction = 1e-6;
 const tinyArea = 1e-12;
 
+// A compact band needs just one lookup per vertex. Scattered bands keep
+// storage proportional to the number of vertices instead of the whole mesh.
+function indexBand(vertices: Uint32Array, field: Float32Array) {
+  const ordered = vertices.every((v, i) => i === 0 || v > vertices[i - 1]);
+  const welded = ordered ? vertices.slice() : Uint32Array.from(new Set(vertices)).sort();
+  const first = welded[0];
+  const span = welded.length ? welded[welded.length - 1] - first + 1 : 0;
+  let idOf: (v: number) => number;
+  if (span <= 8 * welded.length) {
+    // Zero is absent. Out-of-range neighbors are absent too.
+    const ids = new Uint32Array(span);
+    for (let i = 0; i < welded.length; i++) ids[welded[i] - first] = i + 1;
+    idOf = (v) => (ids[v - first] ?? 0) - 1;
+  } else {
+    const ids = new Map<number, number>();
+    for (let i = 0; i < welded.length; i++) ids.set(welded[i], i);
+    idOf = (v) => ids.get(v) ?? -1;
+  }
+  const value = new Float64Array(welded.length);
+  if (ordered && vertices.length === field.length) value.set(field);
+  else {
+    // The final sample wins when a vertex appears more than once.
+    for (let i = 0; i < vertices.length; i++) value[idOf(vertices[i])] = field[i];
+  }
+  return { welded, value, idOf };
+}
+
 /** Coarse cells around a plan share bits of a table this size less one. */
 const coarseMask = (1 << 20) - 1;
 
 const cellKey = (x: number, y: number, z: number) =>
   Math.imul(x, 73856093) ^ Math.imul(y, 19349663) ^ Math.imul(z, 83492791);
+
+// Each axis covers at most three cells. Use relative offsets so the
+// loop counters still advance when world coordinates are very large.
+function visitCells(
+  at: number[],
+  e: number,
+  radius: number,
+  size: number,
+  visit: (key: number, e: number) => void,
+) {
+  const x = at[e * 3],
+    y = at[e * 3 + 1],
+    z = at[e * 3 + 2];
+  const a = Math.floor((x - radius) / size),
+    b = Math.floor((y - radius) / size),
+    c = Math.floor((z - radius) / size);
+  const nx = Math.floor((x + radius) / size) - a,
+    ny = Math.floor((y + radius) / size) - b,
+    nz = Math.floor((z + radius) / size) - c;
+  for (let i = 0; i <= nx; i++)
+    for (let j = 0; j <= ny; j++)
+      for (let k = 0; k <= nz; k++) visit(cellKey(a + i, b + j, c + k), e);
+}
 
 /**
  * Children of a triangle whose edges `cut` (edge k runs from corner k to k + 1) are split. A child
@@ -262,21 +312,16 @@ export function cutAlongField(
 
   // Band-local ids in ascending welded order, so every pass visits vertices as a scan of the whole
   // mesh would, with storage in proportion to the band.
-  const local = new Map<number, number>();
-  for (const v of vertices) local.set(v, 0);
-  const welded = Uint32Array.from(local.keys()).sort();
-  welded.forEach((v, i) => local.set(v, i));
+  const { welded, value, idOf } = indexBand(vertices, field);
   const count = welded.length;
-  const value = new Float64Array(count).fill(NaN);
-  vertices.forEach((v, i) => (value[local.get(v)!] = field[i]));
   const valueOf = (v: number) => {
-    const i = local.get(v);
-    return i === undefined ? NaN : value[i];
+    const i = idOf(v);
+    return i < 0 ? NaN : value[i];
   };
   const zero = new Uint8Array(count);
   const isZero = (v: number) => {
-    const i = local.get(v);
-    return i !== undefined && zero[i] === 1;
+    const i = idOf(v);
+    return i >= 0 && zero[i] === 1;
   };
   // Point on the zero set each zero vertex is placed from.
   const point = new Float64Array(count * 3);
@@ -341,7 +386,7 @@ export function cutAlongField(
       clamped[i] = 1;
       continue;
     }
-    const k = local.get(v)!;
+    const k = idOf(v);
     zero[k] = 1;
     lerp(a, b, edgeT[i], point, k * 3);
     pointEdge.set([a, b, edgeT[i]], k * 3);
@@ -355,8 +400,8 @@ export function cutAlongField(
   // Whether each zero vertex and split is a crease, as `place` decided when planning it.
   const creased = new Uint8Array(count);
   const isPlaced = (v: number) => {
-    const i = local.get(v);
-    return i !== undefined && placed[i] === 1;
+    const i = idOf(v);
+    return i >= 0 && placed[i] === 1;
   };
   for (let i = 0; i < count; i++) {
     if (!zero[i]) continue;
@@ -410,16 +455,27 @@ export function cutAlongField(
 
   const w = [0, 0, 0];
   const corner = (k: number) => w[k % 3];
-  const cutOf = () => [0, 1, 2].filter((k) => splitOf(corner(k), corner(k + 1)) >= 0);
+  // Placement checks and write-back use the same three split references
+  // throughout a face. Read them afresh after the plan changes.
+  const splitEdges = [-1, -1, -1];
+  const cut: number[] = [];
+  const readCut = () => {
+    cut.length = 0;
+    for (let k = 0; k < 3; k++) {
+      const i = splitOf(w[k], w[(k + 1) % 3]);
+      splitEdges[k] = i;
+      if (i >= 0) cut.push(k);
+    }
+  };
   const pointOf = (ref: number, target: Float64Array, offset: number) => {
     let source: Float32Array | Float64Array = mesh.position,
       i = corner(ref) * 3;
     if (ref >= 3) {
       source = splitAt;
-      i = splitOf(corner(ref), corner(ref + 1)) * 3;
+      i = splitEdges[ref - 3] * 3;
     } else if (isPlaced(corner(ref))) {
       source = placedAt;
-      i = local.get(corner(ref))! * 3;
+      i = idOf(corner(ref)) * 3;
     }
     for (let axis = 0; axis < 3; axis++) target[offset + axis] = source[i + axis];
   };
@@ -456,9 +512,7 @@ export function cutAlongField(
   const patched = new Set<number>();
   const unpatched = new Set<number>();
   const revise = (child: number[], t: number) => {
-    const splits = child
-      .filter((ref) => ref >= 3)
-      .map((ref) => splitOf(corner(ref), corner(ref + 1)));
+    const splits = child.filter((ref) => ref >= 3).map((ref) => splitEdges[ref - 3]);
     const off = splits.find((i) => splitT[i] !== 0.5 && !flat[i]);
     // Only a split that is not a crease may be left flat; a crease must lie where it is placed.
     const placedSplit = splits.find((i) => !flat[i] && !splitCreased[i]);
@@ -470,7 +524,7 @@ export function cutAlongField(
       splitT[splits[0]] = NaN;
     else {
       if (v === undefined) return false;
-      const k = local.get(v)!;
+      const k = idOf(v);
       placed[k] = 0;
       // A vertex that is not a crease stays on the chain where it stands.
       if (value[k] !== 0 && creased[k]) zero[k] = 0;
@@ -478,8 +532,8 @@ export function cutAlongField(
     return true;
   };
   // Revises every planned chain vertex within the mesh's clearance of another vertex's final
-  // position, where the two could merge on export: the later of two chain vertices. Chain vertices
-  // sit in a spatial hash under the 27 cells around their own, so each other vertex needs one lookup.
+  // position. Where two chain vertices could merge on export, revise the
+  // later one. Only index cells the clearance box actually reaches.
   const coincident = mesh.clearance;
   const reviseCoincident = () => {
     const ids: number[] = [];
@@ -495,8 +549,12 @@ export function cutAlongField(
         ids.push(i);
         at.push(splitAt[i * 3], splitAt[i * 3 + 1], splitAt[i * 3 + 2]);
       }
+    if (!ids.length || !(coincident > 0)) return false;
     const cells = new Map<number, number[]>();
-    const cell = (x: number) => Math.floor(x / coincident);
+    // Cells four clearances wide limit insertion to at most eight buckets.
+    // Keep every candidate in plan order and confirm the exact distance.
+    const fine = 4 * coincident;
+    const cell = (x: number) => Math.floor(x / fine);
     const nearest = (x: number, y: number, z: number, before: number) => {
       for (const e of cells.get(cellKey(cell(x), cell(y), cell(z))) ?? [])
         if (
@@ -506,19 +564,16 @@ export function cutAlongField(
           return e;
       return -1;
     };
+    const add = (key: number, e: number) => {
+      const list = cells.get(key);
+      if (list) list.push(e);
+      else cells.set(key, [e]);
+    };
     const clash = new Uint8Array(ids.length);
     for (let e = 0; e < ids.length; e++) {
       const [x, y, z] = [at[e * 3], at[e * 3 + 1], at[e * 3 + 2]];
       if (nearest(x, y, z, e) >= 0) clash[e] = 1;
-      const [cx, cy, cz] = [cell(x), cell(y), cell(z)];
-      for (let dx = -1; dx <= 1; dx++)
-        for (let dy = -1; dy <= 1; dy++)
-          for (let dz = -1; dz <= 1; dz++) {
-            const key = cellKey(cx + dx, cy + dy, cz + dz);
-            const list = cells.get(key);
-            if (list) list.push(e);
-            else cells.set(key, [e]);
-          }
+      visitCells(at, e, coincident, fine, add);
     }
     // Any vertex of the mesh can be landed on, joined to the band or not. One pass over positions
     // reaches each of them; a bit per coarse cell around the plan passes on only those near it.
@@ -532,24 +587,27 @@ export function cutAlongField(
     const coarseOf = (x: number, y: number, z: number) =>
       cellKey(Math.floor(x / coarse), Math.floor(y / coarse), Math.floor(z / coarse)) & coarseMask;
     const occupied = new Uint8Array(coarseMask + 1);
-    for (let k = 0; k < at.length; k += 3)
-      for (let dx = -1; dx <= 1; dx++)
-        for (let dy = -1; dy <= 1; dy++)
-          for (let dz = -1; dz <= 1; dz++)
-            occupied[
-              coarseOf(at[k] + dx * coarse, at[k + 1] + dy * coarse, at[k + 2] + dz * coarse)
-            ] = 1;
+    const mark = (key: number) => {
+      occupied[key & coarseMask] = 1;
+    };
+    for (let e = 0; e < ids.length; e++) visitCells(at, e, coincident, coarse, mark);
     const { position } = mesh;
-    for (let v = 0; v < weldedCount; v++) {
-      const x = position[v * 3],
-        y = position[v * 3 + 1],
-        z = position[v * 3 + 2];
-      if (x < low[0] || x > high[0] || y < low[1] || y > high[1] || z < low[2] || z > high[2])
-        continue;
-      if (!occupied[coarseOf(x, y, z)] || isPlaced(v)) continue;
-      const e = nearest(x, y, z, ids.length);
-      if (e >= 0) clash[e] = 1;
-    }
+    const [lx, ly, lz] = low,
+      [hx, hy, hz] = high;
+    // Scan the whole mesh in blocks so one long loop does not delay a cut.
+    const scan = (start: number, end: number) => {
+      for (let v = start; v < end; v++) {
+        const x = position[v * 3],
+          y = position[v * 3 + 1],
+          z = position[v * 3 + 2];
+        if (x < lx || x > hx || y < ly || y > hy || z < lz || z > hz) continue;
+        if (!occupied[coarseOf(x, y, z)] || isPlaced(v)) continue;
+        const e = nearest(x, y, z, ids.length);
+        if (e >= 0) clash[e] = 1;
+      }
+    };
+    for (let start = 0; start < weldedCount; start += 16384)
+      scan(start, Math.min(start + 16384, weldedCount));
     let revised = false;
     for (let e = 0; e < ids.length; e++) {
       if (!clash[e]) continue;
@@ -605,7 +663,7 @@ export function cutAlongField(
       i = (-node - 1) * 3;
     } else if (isPlaced(node)) {
       source = placedAt;
-      i = local.get(node)! * 3;
+      i = idOf(node) * 3;
     }
     out[0] = source[i];
     out[1] = source[i + 1];
@@ -951,18 +1009,18 @@ export function cutAlongField(
       for (const t of touched) {
         if (patched.has(t)) continue;
         for (let k = 0; k < 3; k++) w[k] = mesh.weldOf[mesh.corners[t * 3 + k]];
-        const cut = cutOf();
+        readCut();
         if (cut.length === 0 && !w.some(isPlaced)) continue;
         for (let k = 0; k < 3; k++)
           for (let axis = 0; axis < 3; axis++)
             points[k * 3 + axis] = mesh.position[w[k] * 3 + axis];
         const limit = Math.max(area(points, parentNormal) * collapsedFraction, tinyArea);
         for (const child of divide(cut, far)) {
-          child.forEach((ref, k) => pointOf(ref, points, k * 3));
+          for (let k = 0; k < 3; k++) pointOf(child[k], points, k * 3);
           const collapsed = area(points, childNormal) < limit;
           // A child of flat splits and corners left where they are lies in its parent's plane.
           const level = child.every((ref) =>
-            ref >= 3 ? flat[splitOf(corner(ref), corner(ref + 1))] === 1 : !isPlaced(corner(ref)),
+            ref >= 3 ? flat[splitEdges[ref - 3]] === 1 : !isPlaced(corner(ref)),
           );
           if (level && !collapsed) continue;
           const side = facing ? sideOf(child) : 0;
@@ -1055,8 +1113,13 @@ export function cutAlongField(
   };
 
   const children = new Map<number, number[]>();
-  const g = [0, 0, 0];
-  const vertexOf = (ref: number) => (ref < 3 ? g[ref] : splitVertex(g[ref - 3], g[(ref - 2) % 3]));
+  // Original corners followed by up to three split vertices. Resolve the
+  // latter only on first use to preserve vertex order and color seams.
+  const g = [0, 0, 0, -1, -1, -1];
+  const vertexOf = (ref: number) => {
+    if (g[ref] < 0) g[ref] = splitVertex(g[ref - 3], g[(ref - 2) % 3]);
+    return g[ref];
+  };
   const distance = (p: number, q: number) => {
     // Resolving a split vertex can grow the weld map.
     const vp = vertexOf(p),
@@ -1084,18 +1147,28 @@ export function cutAlongField(
     }
     return null;
   };
-  for (const t of Uint32Array.from(touched).sort()) {
-    if (inPatch.has(t)) continue;
+  const writeFace = (t: number) => {
+    if (inPatch.has(t)) return;
     for (let k = 0; k < 3; k++) {
       g[k] = mesh.corners[t * 3 + k];
       w[k] = mesh.weldOf[g[k]];
     }
-    const cut = cutOf();
-    if (cut.length === 0) continue;
-    const pieces = divide(cut, distance).map((child) => child.map(vertexOf));
-    setTriangle(mesh, t, pieces[0][0], pieces[0][1], pieces[0][2]);
-    children.set(t, [t, ...pieces.slice(1).map(([a, b, c]) => addTriangle(mesh, a, b, c))]);
-  }
+    readCut();
+    if (cut.length === 0) return;
+    g[3] = g[4] = g[5] = -1;
+    const pieces = divide(cut, distance);
+    const group = [t];
+    for (let k = 0; k < pieces.length; k++) {
+      const [a, b, c] = pieces[k];
+      const va = vertexOf(a),
+        vb = vertexOf(b),
+        vc = vertexOf(c);
+      if (k === 0) setTriangle(mesh, t, va, vb, vc);
+      else group.push(addTriangle(mesh, va, vb, vc));
+    }
+    children.set(t, group);
+  };
+  for (const t of Uint32Array.from(touched).sort()) writeFace(t);
 
   for (const patch of patches) {
     const ids = [...patch.triangles].sort((a, b) => a - b);
@@ -1128,8 +1201,10 @@ export function cutAlongField(
 
   // Sides after the cut: chain vertices are on the zero set, other vertices keep their field sign.
   const total = mesh.weldedCount;
-  const onChain = new Set<number>(chain);
-  const side = (v: number) => (onChain.has(v) || v >= weldedCount ? 0 : Math.sign(valueOf(v)) || 0);
+
+  // All newly welded vertices are splits. The original chain vertices are
+  // exactly the zeros retained by the final plan.
+  const onChain = [false, false, false];
   const thirds = new Map<number, number[]>();
   const skipped: number[] = [];
   const s = [0, 0, 0];
@@ -1138,26 +1213,28 @@ export function cutAlongField(
   for (const v of welded)
     for (let i = triangleStart[v]; i < triangleStart[v + 1]; i++) nearCut.add(trianglesOf[i]);
   for (let t = triangleCount; t < mesh.triangleCount; t++) nearCut.add(t);
-  for (const t of Uint32Array.from(nearCut).sort()) {
+  const visitTriangle = (t: number) => {
     for (let k = 0; k < 3; k++) {
       w[k] = mesh.weldOf[mesh.corners[t * 3 + k]];
-      s[k] = side(w[k]);
+      const i = idOf(w[k]);
+      onChain[k] = w[k] >= weldedCount || (i >= 0 && zero[i] === 1);
+      s[k] = onChain[k] || i < 0 ? 0 : Math.sign(value[i]) || 0;
     }
     if (s.includes(1) && s.includes(-1)) skipped.push(t);
     for (let k = 0; k < 3; k++) {
       const a = w[k],
         b = w[(k + 1) % 3];
-      if (!onChain.has(a) || !onChain.has(b)) continue;
+      if (!onChain[k] || !onChain[(k + 1) % 3]) continue;
       const key = Math.min(a, b) * total + Math.max(a, b);
       const c = w[(k + 2) % 3];
-      const third =
-        s[(k + 2) % 3] || (beside && !onChain.has(c) && c < weldedCount ? beside(c) : 0);
+      const third = s[(k + 2) % 3] || (beside && !onChain[(k + 2) % 3] ? beside(c) : 0);
       const list = thirds.get(key);
       if (list) list.push(third);
       else thirds.set(key, [third]);
     }
-  }
+  };
   // The zero set runs along a chain edge only when the triangles on it lie on opposite sides.
+  for (const t of Uint32Array.from(nearCut).sort()) visitTriangle(t);
   const edges: number[] = [];
   for (const [key, list] of thirds)
     if (list.length === 2 && list[0] * list[1] < 0)

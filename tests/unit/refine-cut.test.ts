@@ -168,31 +168,56 @@ it('leaves a split that is not a crease where the zero set crosses rather than d
   expect(meshMinTriangleArea(cut)).toBeGreaterThan(1e-12);
 });
 
-it('keeps a placement off a vertex joined neither to the band nor to its one-ring', () => {
-  // Two closed tetrahedra 0.35 mm apart; the lower one's apex is placed on a corner of the upper one.
-  const base = cornerTetrahedron(false).getAttribute('position');
-  const points: number[] = [];
-  for (const lift of [0, 0.41])
-    for (let i = 0; i < base.count; i++)
-      points.push(base.getX(i) * 0.06, base.getY(i) * 0.06, base.getZ(i) * 0.06 + lift);
-  const geometry = new BufferGeometry();
-  geometry.setAttribute('position', new BufferAttribute(Float32Array.from(points), 3));
-  geometry.computeVertexNormals();
-  const { mesh, topology } = modelOf(geometry);
-  const cut = cloneRefineMesh(mesh, true);
-  const z = (v: number) => mesh.position[v * 3 + 2];
+it('makes the same cut from a compact field and scattered samples with corrections', () => {
+  const { mesh, topology } = modelOf(new SphereGeometry(1, 32, 16));
   const all = Uint32Array.from({ length: mesh.weldedCount }, (_, i) => i);
-  const ids = all.filter((v) => z(v) < 0.2);
-  const apex = ids.find((v) => z(v) > 0.05)!;
-  const target = all.find(
-    (v) => z(v) > 0.4 && mesh.position[v * 3] === 0 && mesh.position[v * 3 + 1] === 0,
-  )!;
-  const field = Float32Array.from(ids, (v) => (v === apex ? 0 : 1));
-  cutAlongField(cut, topology, ids, field, (x, y, _z, out) => out.set([x, y, z(target)]));
-  expect(cut.position[apex * 3 + 2]).toBe(z(apex));
-  const written = writeRefinedGeometry(geometry, new Matrix4(), cut);
-  expect(weldedPositionIndex(written).vertices).toBe(8);
+  const band = all.filter((v) => v < 12 || v === all.length - 1);
+  const value = (v: number) => (v === 0 ? -1 : v < 12 || v === all.length - 1 ? 1 : NaN);
+  const run = (ids: Uint32Array, field: Float32Array) => {
+    const cut = cloneRefineMesh(mesh, true);
+    const result = cutAlongField(cut, topology, ids, field, (x, y, z, out) => out.set([x, y, z]));
+    return { result, cut };
+  };
+  const full = run(all, Float32Array.from(all, value));
+  expect(full.result.children.size).toBeGreaterThan(0);
+  const scattered = Uint32Array.of(0, ...band.reverse());
+  const field = Float32Array.from(scattered, value);
+  field[0] = 1;
+  expect(run(scattered, field)).toEqual(full);
 });
+
+it.each([-1.5, -0.5, 0, 0.5, 1.5])(
+  'checks remote vertices at %s times the clearance from a placement',
+  (offset) => {
+    // Two closed tetrahedra 0.35 mm apart; the lower apex is aimed near an upper corner.
+    const base = cornerTetrahedron(false).getAttribute('position');
+    const points: number[] = [];
+    for (const lift of [0, 0.41])
+      for (let i = 0; i < base.count; i++)
+        points.push(base.getX(i) * 0.06, base.getY(i) * 0.06, base.getZ(i) * 0.06 + lift);
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(Float32Array.from(points), 3));
+    geometry.computeVertexNormals();
+    const { mesh, topology } = modelOf(geometry);
+    const cut = cloneRefineMesh(mesh, true);
+    const z = (v: number) => mesh.position[v * 3 + 2];
+    const all = Uint32Array.from({ length: mesh.weldedCount }, (_, i) => i);
+    const ids = all.filter((v) => z(v) < 0.2);
+    const apex = ids.find((v) => z(v) > 0.05)!;
+    const target = all.find(
+      (v) => z(v) > 0.4 && mesh.position[v * 3] === 0 && mesh.position[v * 3 + 1] === 0,
+    )!;
+    const field = Float32Array.from(ids, (v) => (v === apex ? 0 : 1));
+    // A negative offset crosses the boundary at x = 0. Only a point strictly
+    // inside the clearance must be refused, even when it shares a cell.
+    cutAlongField(cut, topology, ids, field, (x, y, _z, out) =>
+      out.set([x + offset * mesh.clearance, y, z(target)]),
+    );
+    expect(cut.position[apex * 3 + 2]).toBe(Math.abs(offset) < 1 ? z(apex) : z(target));
+    const written = writeRefinedGeometry(geometry, new Matrix4(), cut);
+    expect(weldedPositionIndex(written).vertices).toBe(8);
+  },
+);
 
 // A 115 degree edge rounded with r 0.1 mm: its band moved onto the two planes, then cut on the
 // plane between them with each point placed on the corner line, as `applyEdge` does.

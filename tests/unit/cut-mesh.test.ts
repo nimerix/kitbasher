@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { strFromU8, unzipSync } from 'fflate';
 import {
   BoxGeometry,
@@ -23,7 +23,7 @@ import {
   type CutPlane,
   type CutPoint,
 } from '../../src/core/cut';
-import { CutMesh } from '../../src/core/cut-mesh';
+import { CutMesh, CutSource } from '../../src/core/cut-mesh';
 import { export3mf, exportStl } from '../../src/core/files';
 import { binaryGeometry, partMatrix } from '../../src/core/geometry';
 import { solidVolume } from '../../src/core/inspection';
@@ -72,6 +72,34 @@ function area(points: CutPoint[]) {
 }
 
 describe('model cutting', () => {
+  it('keeps the original solid intact through a missed plane and several keyed cuts', () => {
+    const geometry = new BoxGeometry(20, 20, 20).toNonIndexed();
+    geometry.setAttribute('color', geometry.attributes.normal.clone());
+    const source = new CutSource(api, binaryGeometry(geometry));
+    try {
+      expect(
+        () => new CutMesh(api, source, new Matrix4().makeTranslation(0, 0, 300).toArray()),
+      ).toThrow('plane');
+      for (const offset of [-2, 0, 3]) {
+        const matrix = new Matrix4().makeTranslation(0, 0, offset).toArray();
+        const reused = new CutMesh(api, source, matrix);
+        const fresh = new CutMesh(api, binaryGeometry(geometry), matrix);
+        try {
+          expect(reused.face).toEqual(fresh.face);
+          const expected = fresh.preview(keys);
+          const actual = reused.preview(keys);
+          expect(actual.map(binaryGeometry)).toEqual(expected.map(binaryGeometry));
+          [...actual, ...expected].forEach((piece) => piece.dispose());
+        } finally {
+          reused.dispose();
+          fresh.dispose();
+        }
+      }
+    } finally {
+      source.dispose();
+    }
+  });
+
   it.each(['X', 'Y', 'Z'] as const)(
     'cuts STL triangle soup on %s and caps both sides without moving the part',
     (axis) => {
@@ -167,6 +195,39 @@ describe('model cutting', () => {
     }
   });
 
+  it('consumes a prepared pair once and discards it for any change to the keys or section', () => {
+    const cut = prepare(part());
+    const changed = vi.fn();
+    const input = structuredClone(keys);
+    cut.preparePreview(input);
+    input.centers[0][0] = 2;
+    const pieces = cut.preview(keys, changed);
+    expect(changed).not.toHaveBeenCalled();
+    for (const piece of pieces) assertClosed(part(piece));
+    cut.preview(keys, changed);
+    expect(changed).toHaveBeenCalled();
+    for (const patch of [
+      { profile: 'round' as const },
+      { diameter: 3 },
+      { depth: 4 },
+      { clearance: 0.1 },
+      { reverse: true },
+      { centers: [] },
+      { centers: [[1, 0]] as CutPoint[] },
+      { centers: [[0, 1]] as CutPoint[] },
+    ]) {
+      cut.preparePreview(keys);
+      changed.mockClear();
+      const adjusted = cut.preview({ ...keys, ...patch }, changed);
+      expect(changed).toHaveBeenCalled();
+      adjusted.forEach((piece) => piece.dispose());
+    }
+    cut.preparePreview(keys);
+    expect(() => cut.preview({ ...keys, section: 0 })).toThrow(/section/);
+    cut.preparePreview(keys);
+    expect(() => cut.preview({ ...keys, depth: 40 })).toThrow(/break through/);
+  });
+
   it('checks full sockets and spacing, including after invalid previews', () => {
     const cut = prepare(part());
     for (const options of [{ diameter: 0 }, { depth: NaN }, { clearance: -1 }])
@@ -194,6 +255,32 @@ describe('model cutting', () => {
     const curved = prepare(part(new SphereGeometry(10, 64, 48)));
     expect(() => curved.preview({ ...keys, depth: 6, centers: [[6, 0]] })).toThrow(/break through/);
     expect(() => curved.preview({ ...keys, depth: 6, centers: [[4, 0]] })).not.toThrow();
+  });
+
+  it('reuses a dense surface but checks a void off the socket axis and the curved outer wall', () => {
+    const outer = new SphereGeometry(20, 100, 50);
+    const voidShell = new SphereGeometry(0.3, 12, 8).translate(1.5, 2, 0);
+    voidShell.index!.array.reverse();
+    const cut = prepare(part(mergeGeometries([outer, voidShell])!));
+    // Transforms return the underlying WASM class, one level below the JS wrapper.
+    const prototype = Object.getPrototypeOf(api.Manifold.prototype);
+    const read = vi.spyOn(prototype, 'getMesh64');
+    const winding = vi.spyOn(prototype, 'windingNumber');
+    try {
+      for (const x of [-7, 7]) {
+        const pieces = cut.preview({ ...keys, centers: [[x, 0]] });
+        for (const geometry of pieces) assertClosed(part(geometry));
+      }
+      expect(winding).toHaveBeenCalledTimes(2);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(() => cut.preview(keys)).toThrow(/break through/);
+      expect(() => cut.preview({ ...keys, centers: [[18, 0]] })).toThrow(/break through/);
+      expect(() => cut.preview({ ...keys, centers: [[30, 0]] })).toThrow(/break through/);
+      expect(() => cut.preview({ ...keys, reverse: true })).not.toThrow();
+    } finally {
+      read.mockRestore();
+      winding.mockRestore();
+    }
   });
 
   it('keeps both cut faces on a connected loop and checks the fit through insertion', () => {

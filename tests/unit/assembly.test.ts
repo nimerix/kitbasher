@@ -27,11 +27,14 @@ import {
 } from '../../src/core/geometry';
 import {
   anchorError,
+  connectedPartIds,
   constrainPart,
+  pinnedTranslations,
+  prepareJointMoves,
   transformAssembly,
   validateJoint,
 } from '../../src/core/constraints';
-import { parseScene } from '../../src/core/scene-file';
+import { parseScene, parseSceneDocument } from '../../src/core/scene-file';
 import { serializeScene } from '../helpers/legacy-scene';
 import {
   arrangeForPrint,
@@ -223,6 +226,89 @@ describe('anchored joint constraints', () => {
     expect(() => validateJoint([joint()], 'b', 'a')).toThrow('circular');
     expect(() => validateJoint([joint()], 'c', 'b')).toThrow('already');
     expect(() => validateJoint([], 'a', 'a')).toThrow('different');
+  });
+  it('checks reversed joint chains including released joints before moving them', () => {
+    const base = part();
+    const parts = Array.from({ length: 12000 }, (_, i) => ({ ...base, id: String(i) }));
+    const joints = parts
+      .slice(1)
+      .map((p, i) => joint(String(i), p.id))
+      .reverse();
+    const data = { format: 'kitbasher', version: 1, units: 'mm', name: 'Chain', parts, joints };
+    const open = () => parseSceneDocument(data, 1, () => base.geometry);
+    expect(open().joints).toHaveLength(parts.length - 1);
+    joints.push({ ...joint('11999', '0'), keepConnected: false });
+    expect(open).toThrow('circular');
+    joints[joints.length - 1] = joint('0', '11999');
+    expect(open).toThrow('already has a parent');
+  });
+  it('traverses an assembly in joint order without crossing released links', () => {
+    const joints = [
+      joint('b', 'c'),
+      joint('a', 'b'),
+      joint('b', 'd'),
+      joint('a', 'e'),
+      { ...joint('d', 'f'), keepConnected: false },
+    ];
+    expect([...connectedPartIds(joints, 'b')]).toEqual(['b', 'c', 'a', 'd', 'e']);
+    expect([...connectedPartIds(joints, 'f')]).toEqual(['f']);
+  });
+  it('matches a separate walk from each snap through nested and released links', () => {
+    const snap = { pointId: 'tip', guideId: null };
+    const links = [
+      { ...joint('b', 'c'), snap },
+      joint('b', 'd'),
+      { ...joint('a', 'b'), snap },
+      joint('a', 'e'),
+      { ...joint('e', 'f'), snap, keepConnected: false },
+      joint('f', 'g'),
+    ];
+    const nodes = Array.from('abcdefg', (id) => part(id));
+    for (let mask = 0; mask < 1 << nodes.length; mask++) {
+      const parts = nodes.map((p, i) => ({ ...p, locked: !!(mask & (1 << i)) }));
+      const expected = parts.filter(({ id }) => {
+        const moving = connectedPartIds(
+          links.filter((j) => !j.snap || j.childId !== id),
+          id,
+        );
+        return parts.some((p) => p.locked && moving.has(p.id));
+      });
+      expect(pinnedTranslations(parts, links)).toEqual(new Set(expected.map((part) => part.id)));
+    }
+  });
+  it('keeps sequential pose and lock behavior across repeated jointed selection trials', () => {
+    const nodes = Array.from('abcdefgh', (id, i) => ({
+      ...part(id),
+      position: [i * 10, 0, 0] as Part['position'],
+    }));
+    const indexes = new Map(nodes.map((p, i) => [p.id, i]));
+    const joints = [
+      joint('c', 'd'),
+      joint('a', 'b'),
+      joint('a', 'c'),
+      { ...joint('d', 'e'), keepConnected: false },
+      { ...joint('e', 'f'), snap: { pointId: 'tip', guideId: null } },
+      joint('g', 'h'),
+    ];
+    for (const locked of [null, 'a', 'd', 'g']) {
+      const parts = nodes.map((p) => ({ ...p, locked: p.id === locked }));
+      for (const moveConnected of [false, true]) {
+        const place = prepareJointMoves(parts, joints, indexes, moveConnected);
+        for (const offset of [5, 0, -2, 5]) {
+          const poses = [1, 2, 5, 7].map((i) => ({
+            ...parts[i],
+            position: [10, offset, 0] as Part['position'],
+          }));
+          const full = poses.reduce(
+            (all, pose) => transformAssembly(all, joints, pose.id, pose, { moveConnected }),
+            parts,
+          );
+          const actual = place(poses);
+          expect(actual).toEqual(full);
+          expect(actual.map((p, i) => p === parts[i])).toEqual(full.map((p, i) => p === parts[i]));
+        }
+      }
+    }
   });
   it('does not move a directly locked part', () => {
     const a = { ...part(), locked: true };

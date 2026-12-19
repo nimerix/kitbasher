@@ -8,6 +8,7 @@ import {
   InterleavedBufferAttribute,
   Matrix4,
   Quaternion,
+  SphereGeometry,
   Vector3,
 } from 'three';
 import {
@@ -17,7 +18,10 @@ import {
   foldedTriangles,
   medianEdgeLength,
   moveVertex,
+  rebuildTopology,
+  refillRefinedGeometry,
   setTriangle,
+  trimRefineMesh,
   vertexNormal,
   writeRefinedGeometry,
 } from '../../src/core/refine-mesh';
@@ -83,8 +87,127 @@ it('builds sorted topology for a closed mesh with two 40,000-valence vertices', 
       `pole ${pole}`,
     ).toBe(true);
   }
-  expect(cornerReads).toBeLessThanOrEqual(mesh.triangleCount * 18);
-  expect(sortedRows).toEqual([2 * count, 2 * count]);
+  expect(cornerReads).toBeLessThanOrEqual(mesh.triangleCount * 15);
+  // A pole shares every edge with two triangles. Only its distinct
+  // neighbours should reach the sort.
+  expect(sortedRows).toEqual([count, count]);
+});
+
+it('keeps large cut buffers aligned and trims the working margin before undo', () => {
+  const source = new SphereGeometry(5, 255, 178).toNonIndexed();
+  const colors = new Float32Array(source.attributes.position.count * 3).fill(0.5);
+  source.setAttribute('color', new BufferAttribute(colors, 3));
+  const mesh = buildRefineMesh(source, new Matrix4());
+  const before = { ...mesh };
+  const { middle, other } = splitEdge(mesh, 1_500);
+  expect(other).toBeGreaterThanOrEqual(0);
+  const saved = trimRefineMesh(mesh);
+
+  for (const [name, stride, count] of [
+    ['position', 3, mesh.weldedCount],
+    ['color', 3, mesh.vertexCount],
+    ['corners', 3, mesh.triangleCount],
+    ['weldOf', 1, mesh.vertexCount],
+  ] as const) {
+    const original = before[name]!;
+    const grown = mesh[name]!;
+    expect(original.byteLength).toBeGreaterThanOrEqual(1024 * 1024);
+    expect(grown.length % stride).toBe(0);
+    expect(grown.length).toBeGreaterThan(count * stride);
+    expect(grown.length / stride).toBeLessThanOrEqual(
+      Math.ceil((original.length / stride) * 1.125),
+    );
+    expect(saved[name]).toHaveLength(stride * count);
+    expect(saved[name]!.buffer.byteLength).toBe(saved[name]!.byteLength);
+    if (name !== 'corners') {
+      const previous = Buffer.from(original.buffer);
+      expect(Buffer.from(saved[name]!.buffer, 0, previous.byteLength).equals(previous)).toBe(true);
+    }
+  }
+  expect(saved.weldOf[saved.corners[1_500 * 3 + 1]]).toBe(middle);
+  expect(saved.color!.at(-1)).toBe(0.5);
+  expect(saved.touched[middle]).toBe(1);
+});
+
+it('writes and refills a large split mesh without losing moved corners or source bits', () => {
+  const source = new SphereGeometry(3, 96, 64).toNonIndexed();
+  const matrix = new Matrix4().makeRotationX(0.23);
+  const normals = source.attributes.normal;
+  const words = new Uint32Array(normals.array.buffer);
+  words[0] = 0x7fc12345;
+  words[1] = 0x80000000;
+  const mesh = buildRefineMesh(source, matrix);
+  const { middle, other } = splitEdge(mesh, 1_500);
+  const topology = buildTopology(mesh);
+  const preview = writeRefinedGeometry(source, matrix, mesh, topology);
+  expect(preview.attributes.position.count).toBeGreaterThan(32_768);
+  expect(changedTriangles(source, preview, [1_500, other])).toEqual([]);
+
+  // Restore one welded vertex, move another and overwrite stale preview data.
+  const v = mesh.weldOf[1000];
+  const p = mesh.position.subarray(3 * v, 3 * v + 3);
+  moveVertex(mesh, v, p[0], p[1], p[2]);
+  mesh.position[3 * middle] += 0.01;
+  preview.attributes.position.array.fill(-1);
+  preview.attributes.normal.array.fill(-1);
+  expect(refillRefinedGeometry(preview, source, matrix, mesh, topology)).toBe(true);
+
+  // An interleaved normal takes the general per-corner copy path.
+  source.setAttribute(
+    'normal',
+    new InterleavedBufferAttribute(new InterleavedBuffer(normals.array, 3), 3, 0),
+  );
+  const expected = writeRefinedGeometry(source, matrix, mesh, topology);
+  for (const name of ['position', 'normal']) {
+    expect(
+      Buffer.from(preview.attributes[name].array.buffer).equals(
+        Buffer.from(expected.attributes[name].array.buffer),
+      ),
+    ).toBe(true);
+  }
+});
+
+it('copies only complete unchanged neighbour lists after a local cut', () => {
+  const geometry = new SphereGeometry(2, 144, 96).toNonIndexed();
+  const mesh = buildRefineMesh(geometry, new Matrix4());
+  const next = cloneRefineMesh(mesh, true);
+  splitEdge(next, 2000);
+  // The same geometry corner can acquire a different welded endpoint.
+  next.weldOf[next.corners[30000]] = next.weldOf[next.corners[30001]];
+  const expected = buildTopology(next);
+  const mask = new Uint8Array(mesh.triangleCount).fill(1);
+  mask.fill(0, 7000, 7500);
+  for (const scope of [undefined, mask]) {
+    const old = buildTopology(mesh, scope);
+    const updated = rebuildTopology(next, mesh, old);
+    for (const key of Object.keys(old) as (keyof typeof old)[]) {
+      expect(updated[key].buffer).not.toBe(old[key].buffer);
+      expect(Buffer.from(updated[key].buffer).equals(Buffer.from(expected[key].buffer))).toBe(true);
+    }
+  }
+});
+
+it('keeps each incident triangle and neighbour once on repeated and collapsed faces', () => {
+  const mesh = buildRefineMesh(
+    new BufferGeometry()
+      .setAttribute(
+        'position',
+        new BufferAttribute(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 3, 3]), 3),
+      )
+      .setIndex([0, 1, 2, 0, 1, 2, 1, 1, 2, 3, 3, 3]),
+    new Matrix4(),
+  );
+  const topology = buildTopology(mesh);
+  expect([...topology.triangleStart]).toEqual([0, 2, 5, 8, 9]);
+  expect([...topology.trianglesOf]).toEqual([0, 1, 0, 1, 2, 0, 1, 2, 3]);
+  expect([...topology.neighbourStart]).toEqual([0, 2, 4, 6, 6]);
+  expect([...topology.neighbours]).toEqual([1, 2, 0, 2, 0, 1]);
+
+  const painted = buildTopology(mesh, new Uint8Array([0, 0, 1, 1]));
+  expect([...painted.triangleStart]).toEqual([0, 0, 1, 2, 3]);
+  expect([...painted.trianglesOf]).toEqual([2, 2, 3]);
+  expect([...painted.neighbourStart]).toEqual([0, 0, 1, 2, 2]);
+  expect([...painted.neighbours]).toEqual([2, 1]);
 });
 
 const cases = [
@@ -673,6 +796,22 @@ it('restores each duplicate of a vertex left in place from its own source bits',
   moveVertex(mesh, v, x, y, z);
   const written = writeRefinedGeometry(source, matrix, mesh).getAttribute('position');
   expect(bytesOf(written.array as Float32Array)).toEqual(bytesOf(array));
+});
+
+it('selects the upper middle of an even edge sample and puts NaNs last', () => {
+  const geometry = new BufferGeometry();
+  geometry.setAttribute(
+    'position',
+    new BufferAttribute(
+      new Float32Array([0, 0, 0, 3, 0, 0, 0, 4, 0, 0, 0, 1, 6, 0, 1, 0, 8, 1]),
+      3,
+    ),
+  );
+  const mesh = buildRefineMesh(geometry, new Matrix4());
+  // The two right triangles have lengths 3, 4, 5 and 6, 8, 10.
+  expect(medianEdgeLength(mesh)).toBe(6);
+  mesh.position[0] = NaN;
+  expect(medianEdgeLength(mesh)).toBe(10);
 });
 
 it('measures its median edge length in world space', () => {

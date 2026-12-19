@@ -4,6 +4,7 @@ import { drawLimit, exceedsDrawLimit, triangleCount, uid } from './geometry';
 import type { Part } from './types';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
 import { hasClosedEdges, weldedPositionIndex } from './mesh-topology';
+import { packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import { geometryKey, restoreGeometry, snapshotGeometry } from './geometry-transfer';
 import type { GeometrySnapshot } from './geometry-transfer';
 
@@ -236,6 +237,51 @@ export async function mergeParts(
   }
 }
 
+function centerMerged(geometry: BufferGeometry) {
+  const p = packedVectors(geometry, 'position');
+  const n = packedVectors(geometry, 'normal');
+  if (
+    !p ||
+    !n ||
+    p.length !== n.length ||
+    geometry.hasAttribute('tangent') ||
+    geometry.type !== 'BufferGeometry' ||
+    Object.keys(geometry.morphAttributes).length
+  ) {
+    geometry.computeBoundingBox();
+    const center = geometry.boundingBox!.getCenter(new Vector3());
+    geometry.translate(-center.x, -center.y, -center.z);
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+    return center;
+  }
+  const center = positionBounds(p).getCenter(new Vector3());
+  // Translation through BufferGeometry.applyMatrix4 also renormalizes
+  // normals. Keep its identity-matrix arithmetic, including signed zeros.
+  for (let i = 0; i < p.length; i += 3) {
+    const x = p[i],
+      y = p[i + 1],
+      z = p[i + 2];
+    p[i] = x + 0 * y + 0 * z - center.x;
+    p[i + 1] = 0 * x + y + 0 * z - center.y;
+    p[i + 2] = 0 * x + 0 * y + z - center.z;
+    const a = n[i],
+      b = n[i + 1],
+      c = n[i + 2];
+    const nx = a + 0 * b + 0 * c,
+      ny = 0 * a + b + 0 * c,
+      nz = 0 * a + 0 * b + c;
+    const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+    n[i] = nx * inv;
+    n[i + 1] = ny * inv;
+    n[i + 2] = nz * inv;
+  }
+  geometry.attributes.position.needsUpdate = true;
+  geometry.attributes.normal.needsUpdate = true;
+  // Float32 rounding can shift the center. Bound the actual result.
+  setMeshBounds(geometry, p);
+  return center;
+}
+
 /** Wraps world-space merged geometry in a part, without moving the surface. */
 export function mergedPart(geometry: BufferGeometry, name: string, source: string): Part {
   if (exceedsDrawLimit(geometry)) {
@@ -244,9 +290,7 @@ export function mergedPart(geometry: BufferGeometry, name: string, source: strin
       `The merged mesh would be too large for a browser to draw. ${drawLimit} Merge fewer parts.`,
     );
   }
-  geometry.computeBoundingBox();
-  const center = geometry.boundingBox!.getCenter(new Vector3());
-  geometry.translate(-center.x, -center.y, -center.z);
+  const center = centerMerged(geometry);
   return {
     id: uid(),
     name: name.trim() || 'Merged assembly',

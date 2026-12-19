@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { BufferGeometry, Mesh, Object3D } from 'three';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
+import { importModels } from '../../src/core/files';
 import { readObj, readStl } from '../../src/core/model-readers';
 
 const meshes = (root: Object3D) => {
@@ -85,6 +86,37 @@ f 2 3 4
 
   it('shares vertices across objects', async () => {
     await expectObjMatchesThree(`o a\n${square}f 1 2 3\no b\nf 1 3 4\nv 2 2 2\nf -1 1 2\n`);
+  });
+
+  it('keeps group buffers independent and resets partial colors after large faces', async () => {
+    const text = `${square}v 2 2 2 1 0 0\no a\nf 1 2 5\no b\n${'f 2 3 4\n'.repeat(5500)}o c\nf 5 3 2`;
+    const [a, b, c] = meshes(await readObj(new Blob([text]))).map((mesh) => mesh.geometry);
+    expect(b.getAttribute('position').count).toBe(16500);
+    expect(b.getAttribute('color')).toBeUndefined();
+    expect(a.getAttribute('position').getX(0)).toBe(0);
+    expect(Array.from(a.getAttribute('color').array)).toEqual([1, 1, 1, 1, 1, 1, 1, 0, 0]);
+    expect(Array.from(c.getAttribute('color').array)).toEqual([1, 0, 0, 1, 1, 1, 1, 1, 1]);
+    expect(a.getAttribute('normal').array.buffer).not.toBe(c.getAttribute('normal').array.buffer);
+  });
+
+  it('joins continuations across block boundaries and counts every source byte once', async () => {
+    const start = `${square}#`;
+    const line = 'f 1 \\\n';
+    const text =
+      start +
+      'x'.repeat(2 ** 21 - start.length - line.length - 2) +
+      '\n' +
+      line +
+      '2 \\\n'.repeat(4096) +
+      '3 4\n' +
+      '#' +
+      'y'.repeat(5 * 2 ** 20) +
+      '\nf 1 2 3';
+    const progress: number[] = [];
+    const [obj] = meshes(await readObj(new Blob([text]), (n) => progress.push(n)));
+    expect(progress.length).toBeGreaterThan(1);
+    expect(progress.reduce((a, b) => a + b, 0)).toBe(text.length);
+    expect(obj.geometry.getAttribute('position').count).toBe((4097 + 1) * 3);
   });
 
   it('reads vertex colors in linear space', async () => {
@@ -227,6 +259,60 @@ describe('STL reader matches three.js', () => {
     const data = binaryStl([[a, a, a], triangles[0], [a, b, a], tiny], header, [0, 31, 0, 992]);
     const kept = binaryStl([triangles[0], tiny], header, [31, 992]);
     expectSameGeometry(await readStl(new Blob([data])), new STLLoader().parse(kept));
+  });
+
+  it('uses only retained triangles for the imported center and bounds', async () => {
+    const outlier = [1e8, -5e6, 0];
+    const kept = [
+      [-2, 5, 0],
+      [6, 5, 0],
+      [6, 11, 0],
+    ];
+    const data = binaryStl([[outlier, outlier, [0, 0, 0]], kept]);
+    const [part] = await importModels([new File([data], 'scan.stl')], {
+      units: 'mm',
+      up: 'y',
+      center: false,
+    });
+    expect(part.position).toEqual([2, 8, 0]);
+    expect(part.geometry.boundingBox!.min.toArray()).toEqual([-4, -3, 0]);
+    expect(part.geometry.boundingBox!.max.toArray()).toEqual([4, 3, 0]);
+    expect(part.geometry.boundingSphere!.radius).toBe(5);
+  });
+
+  it('preserves signed zero when centering a flat binary scan', async () => {
+    for (const first of [0, -0]) {
+      const data = binaryStl([
+        [
+          [-2, -1, first],
+          [2, -1, -0],
+          [2, 1, 0],
+        ],
+      ]);
+      const [part] = await importModels([new File([data], 'scan.stl')], {
+        units: 'mm',
+        up: 'y',
+        center: false,
+      });
+      const position = part.geometry.getAttribute('position');
+      expect(position.getZ(0)).toBe(0);
+      expect(position.getZ(1)).toBe(-0 - first);
+      expect(position.getZ(2)).toBe(0);
+    }
+  });
+
+  it.each([NaN, Infinity, -Infinity])('rejects a repeated corner next to %s', async (invalid) => {
+    const data = binaryStl([
+      triangles[0],
+      [
+        [0, 0, 0],
+        [0, 0, 0],
+        [invalid, 2, 3],
+      ],
+    ]);
+    await expect(
+      importModels([new File([data], 'scan.stl')], { units: 'mm', up: 'y', center: false }),
+    ).rejects.toThrow('scan.stl contains invalid vertices');
   });
 
   it('skips text facets with coincident corners and keeps the next normal', async () => {

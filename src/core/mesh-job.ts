@@ -2,6 +2,7 @@ import type { BufferGeometry } from 'three';
 import { liveSession } from './store';
 import { processMeshLocally } from './local-mesh';
 import { binaryGeometry } from './geometry';
+import { canPrepareMesh, workerMesh, workerMeshBytes } from './worker-mesh';
 import { geometryKey, restoreGeometry } from './geometry-transfer';
 import type { MeshProcessOptions } from './mesh-processing';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
@@ -40,6 +41,49 @@ function keepWorker(worker: Worker, source: BufferGeometry, key: string) {
   const timer = setTimeout(entry.release, 30_000);
   source.addEventListener('dispose', entry.release);
   idle = entry;
+}
+
+// Cache only immutable code across worker lifetimes. Never retain the
+// worker heap, user geometry or a running operation in this cache.
+let compiled: WebAssembly.Module | undefined;
+function postMeshJob(worker: Worker, request: object) {
+  if (compiled) {
+    try {
+      worker.postMessage({ ...request, module: compiled });
+      return;
+    } catch (error) {
+      if (!(error instanceof DOMException) || error.name !== 'DataCloneError') throw error;
+      compiled = undefined;
+    }
+  }
+  worker.postMessage(request);
+}
+
+const createWorker = () =>
+  new Worker(new URL('./mesh-processing.worker.ts', import.meta.url), { type: 'module' });
+
+/** Share the same idle slot as a completed reduction. Only start validation
+ * and welding for a bounded input while the user chooses settings. */
+export function prepareMeshWorker(source: BufferGeometry) {
+  if (liveSession) return;
+  let worker: Worker | undefined;
+  try {
+    if (!canPrepareMesh(source, 'process')) return;
+    const key = geometryKey(source);
+    if (idle?.key === key) return;
+    const mesh = binaryGeometry(source);
+    const previous = idle;
+    previous?.claim();
+    worker = previous?.worker ?? createWorker();
+    worker.onmessage = null;
+    worker.onerror = worker.onmessageerror = () => {
+      if (idle?.worker === worker) idle?.release();
+    };
+    postMeshJob(worker, { mesh, key, retain: true });
+    keepWorker(worker, source, key);
+  } catch {
+    worker?.terminate();
+  }
 }
 
 /** Never transfer the scene's buffers: exports, undo and picking continue to own them. */
@@ -106,10 +150,7 @@ export function processMeshInWorker(
         if (previous) {
           previous.claim();
           worker = previous.worker;
-        } else
-          worker = new Worker(new URL('./mesh-processing.worker.ts', import.meta.url), {
-            type: 'module',
-          });
+        } else worker = createWorker();
         worker.onmessage = ({ data }) => {
           if (settled) return;
           if (data.type === 'progress') {
@@ -119,6 +160,7 @@ export function processMeshInWorker(
           try {
             if (data.errorMessage) throw new Error(data.errorMessage);
             const result = { geometry: restoreGeometry(data.geometry), error: data.error };
+            if (data.module) compiled = data.module;
             finish(true);
             if (owned) completeTask(taskId, 'Mesh ready to review and apply.');
             resolve(result);
@@ -129,12 +171,9 @@ export function processMeshInWorker(
         worker.onerror = (event) => fail(new Error(event.message || 'Mesh processing failed.'));
         worker.onmessageerror = () =>
           fail(new Error('The mesh worker returned an unreadable result.'));
-        const mesh = reuse ? undefined : binaryGeometry(geometry);
-        const size = mesh
-          ? Object.values(mesh).reduce((sum, array) => sum + (array?.byteLength ?? 0), 0)
-          : 0;
-        reusable = size <= 128 * 1024 * 1024;
-        worker.postMessage({ mesh, key, retain: reusable, options });
+        const mesh = reuse ? undefined : workerMesh(geometry, 'process');
+        reusable = !mesh || workerMeshBytes(mesh) <= 128 * 1024 * 1024;
+        postMeshJob(worker, { mesh, key, retain: reusable, options });
       };
       if (liveSession) {
         void processMeshLocally(geometry, options, localController.signal)

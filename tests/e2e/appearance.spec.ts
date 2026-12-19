@@ -350,6 +350,42 @@ test('GLB export keeps material colors, never editor colors', async ({ page }) =
       expect(difference(color.slice(0, 3), linear(editorColor))).toBeGreaterThan(0.1);
 });
 
+test('light rows and defaults follow edits to a selected light and scene brightness', async ({
+  page,
+}) => {
+  const panel = await openLightingPanel(page);
+  const brightness = panel.getByRole('slider', { name: 'Brightness' });
+  const azimuth = panel.getByRole('slider', { name: 'Azimuth' });
+  const saveDefault = panel.getByRole('button', { name: 'Use as default' });
+  const reset = panel.getByRole('button', { name: 'Reset to default' });
+  const initial = (await editor(page)).lighting;
+  await expect(saveDefault).toBeDisabled();
+  const name = panel.getByRole('textbox', { name: 'Light name' });
+  await name.fill('Main softbox');
+  await name.press('Enter');
+  await expect(panel.getByRole('button', { name: /^Main softbox/, pressed: true })).toBeVisible();
+  await expect(panel.getByRole('switch', { name: 'Enable Main softbox' })).toBeChecked();
+  await azimuth.fill('28');
+  await azimuth.fill('54');
+  await brightness.fill('1.3');
+  await brightness.fill('1.7');
+  const changed = (await editor(page)).lighting;
+  expect(changed.exposure).toBeCloseTo(1.7);
+  expect(changed.lights[0].position).not.toEqual(initial.lights[0].position);
+  // Edits after the first one keep this button enabled. Its click must read the latest settings.
+  await saveDefault.click();
+  await expect(saveDefault).toBeDisabled();
+  await brightness.fill('1.1');
+  await azimuth.fill('71');
+  await reset.click();
+  await expect(brightness).toHaveValue('1.7');
+  await expect(azimuth).toHaveValue('54');
+  expect((await editor(page)).lighting).toEqual(changed);
+  await panel.getByRole('button', { name: 'Restore built-in default' }).click();
+  await expect(panel.getByRole('button', { name: /^Key/, pressed: true })).toBeVisible();
+  expect((await editor(page)).lighting).toEqual(initial);
+});
+
 test('lighting: brightness, point lights, undo, saving, and reset', async ({ page }) => {
   await selectPart(page, 'Middle block');
   await page.getByLabel('Part editor color').fill('#2f6fe0');

@@ -1,4 +1,6 @@
 import { BufferAttribute, BufferGeometry, Matrix4 } from 'three';
+import { directAttribute } from './mesh-arrays';
+import type { ReconstructionPreview } from './reconstruct/preview';
 import { type CleanInput, type CleanResult, cleanSurface } from './refine-clean';
 import { type DetectOptions, type RefineProposal, detectFeatures } from './refine-detect';
 import { solveEdge } from './refine-edge';
@@ -8,6 +10,7 @@ import {
   type RefineMesh,
   type RefineTopology,
   buildRefineMesh,
+  rebuildTopology,
   buildTopology,
   cloneRefineMesh,
   medianEdgeLength,
@@ -38,23 +41,33 @@ const getters = ['getX', 'getY', 'getZ', 'getW'] as const;
 /** Copies of what buildRefineMesh reads from the geometry, so the buffers can be transferred. */
 export function refineModelInput(geometry: BufferGeometry, matrixWorld: Matrix4): RefineModelInput {
   const position = geometry.getAttribute('position');
-  const Positions = position.array instanceof Float32Array ? Float32Array : Float64Array;
-  let positions: Float32Array | Float64Array = new Positions(position.count * 3);
-  for (let v = 0; v < position.count; v++)
-    for (let k = 0; k < 3; k++) {
-      const value = position[getters[k]](v);
-      const i = v * 3 + k;
-      positions[i] = value;
-      // An accessor may decode float32 storage to a value that needs a double.
-      if (positions[i] !== value && value === value) {
-        positions = Float64Array.from(positions);
+  let positions: Float32Array | Float64Array;
+  if (
+    directAttribute(position) &&
+    position.itemSize === 3 &&
+    (position.array instanceof Float32Array || position.array instanceof Float64Array)
+  ) {
+    positions = position.array.slice();
+  } else {
+    const Positions = position.array instanceof Float32Array ? Float32Array : Float64Array;
+    positions = new Positions(position.count * 3);
+    for (let v = 0; v < position.count; v++)
+      for (let k = 0; k < 3; k++) {
+        const value = position[getters[k]](v);
+        const i = v * 3 + k;
         positions[i] = value;
+        // An accessor may decode float32 storage to a value that needs a double.
+        if (positions[i] !== value && value === value) {
+          positions = Float64Array.from(positions);
+          positions[i] = value;
+        }
       }
-    }
+  }
   const source = geometry.getAttribute('color');
   const colorSize = source ? source.itemSize : 0;
   let color: Float32Array | null = null;
-  if (source) {
+  if (directAttribute(source) && source.array instanceof Float32Array) color = source.array.slice();
+  else if (source) {
     color = new Float32Array(source.count * colorSize);
     for (let v = 0; v < source.count; v++)
       for (let k = 0; k < colorSize; k++)
@@ -88,7 +101,12 @@ export function buildRefineModel(input: RefineModelInput): RefineModel {
 
 /** After a cut: rebuilds the topology and keeps the noise and step of `previous`. */
 export function modelFromMesh(mesh: RefineMesh, previous: RefineModel): RefineModel {
-  return { mesh, topology: buildTopology(mesh), noise: previous.noise, step: previous.step };
+  return {
+    mesh,
+    topology: rebuildTopology(mesh, previous.mesh, previous.topology),
+    noise: previous.noise,
+    step: previous.step,
+  };
 }
 
 const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
@@ -219,6 +237,7 @@ export function runRefineRequest(
   request: RefineRequest,
   report: (fraction: number) => void,
   signal?: AbortSignal,
+  preview?: ReconstructionPreview,
 ): RefineModel | RefineProposal[] | CleanResult {
   if (request.type === 'build') return buildRefineModel(request.input);
   const model = unpackRefineModel(request.model);
@@ -236,6 +255,7 @@ export function runRefineRequest(
       request.input,
       report,
       signal,
+      preview,
     );
   const { mesh, topology, noise } = model;
   const found = detectFeatures(

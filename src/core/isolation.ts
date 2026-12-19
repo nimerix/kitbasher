@@ -1,5 +1,6 @@
 import { Matrix4, Vector3 } from 'three';
 import { partMatrix, quat, vec } from './geometry';
+import { partIds, partLookup } from './part-tree';
 import type { ProximitySource } from './proximity';
 import type { IsolationSettings, Part, ViewSettings } from './types';
 
@@ -51,13 +52,14 @@ export const showsNearby = (view: ViewSettings) =>
  * assembly.
  */
 export const hiddenByIsolation = (isolated: string[] | null, nearby: string[] | null, id: string) =>
-  !!isolated && !isolated.includes(id) && !nearby?.includes(id);
+  !!isolated && !partIds(isolated).has(id) && !(nearby && partIds(nearby).has(id));
 
 /** What the isolate command does next: the parts to isolate, or null to show everything. */
 export function nextIsolation(parts: Part[], selected: string[], isolated: string[] | null) {
-  const ids = selected.filter((id) => parts.some((part) => part.id === id && part.visible));
-  const same =
-    !!isolated && ids.length === isolated.length && ids.every((id) => isolated.includes(id));
+  const visible = new Set(parts.filter((part) => part.visible).map((part) => part.id));
+  const ids = selected.filter((id) => visible.has(id));
+  const active = new Set(isolated);
+  const same = !!isolated && ids.length === isolated.length && ids.every((id) => active.has(id));
   return ids.length && !same ? ids : null;
 }
 
@@ -83,7 +85,7 @@ export interface NearbySpec {
 
 export function nearbySpec(parts: Part[], isolated: string[], distance: number): NearbySpec | null {
   const shown = isolated
-    .map((id) => parts.find((part) => part.id === id))
+    .map(partLookup(parts, isolated.length))
     .filter((part): part is Part => !!part?.visible);
   if (!shown.length) return null;
   const frame = new Matrix4().compose(

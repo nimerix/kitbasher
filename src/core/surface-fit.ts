@@ -1,13 +1,15 @@
 import { BufferAttribute, BufferGeometry, Matrix3, Matrix4, Triangle, Vector3 } from 'three';
-import { MeshBVH } from 'three-mesh-bvh';
-import { partMatrix, rigidAlignment, triangleCount } from './geometry';
-import { completedSurfacePairs, readFace } from './surfaces';
+import { pointQuery } from './point-query';
+import { buildSpatialIndex } from './spatial-index';
+import { partMatrix, rigidMatrix } from './geometry';
+import { completedSurfacePairs, patchFaceOrder, readFace } from './surfaces';
 import type { AssemblyOperation, Part, SurfacePatch } from './types';
 
 type Sample = { point: Vector3; normal: Vector3 };
 type Patch = {
   geometry: BufferGeometry;
-  tree: MeshBVH;
+  query: ReturnType<typeof pointQuery>;
+  normals: Float64Array;
   samples: Sample[];
   center: Vector3;
   normal: Vector3;
@@ -20,47 +22,69 @@ const sampleCount = 96;
 function buildPatch(part: Part, patch: SurfacePatch): Patch {
   const matrix = partMatrix(part),
     normalMatrix = new Matrix3().getNormalMatrix(matrix);
-  const triangles: Triangle[] = [],
-    areas: number[] = [],
-    normals: Vector3[] = [];
+  const faces = patchFaceOrder(
+    part.geometry,
+    patch.faces,
+    'A painted patch contains a missing triangle. Repaint this pair.',
+  );
+  const positions = new Float32Array(faces.length * 9);
+  const normals = new Float64Array(faces.length * 3);
+  const areas = new Float64Array(faces.length);
   const center = new Vector3(),
     normal = new Vector3();
-  let area = 0;
-  for (const face of new Set(patch.faces)) {
-    if (!Number.isInteger(face) || face < 0 || face >= triangleCount(part.geometry))
-      throw new Error('A painted patch contains a missing triangle. Repaint this pair.');
-    const triangle = readFace(part.geometry, face);
-    const faceNormal = triangle.getNormal(new Vector3()).applyMatrix3(normalMatrix).normalize();
+  const triangle = new Triangle(),
+    midpoint = new Vector3(),
+    faceNormal = new Vector3();
+  const world = (face: number) => {
+    readFace(part.geometry, face, triangle);
+    triangle.getNormal(faceNormal).applyMatrix3(normalMatrix).normalize();
     triangle.a.applyMatrix4(matrix);
     triangle.b.applyMatrix4(matrix);
     triangle.c.applyMatrix4(matrix);
+  };
+  let count = 0,
+    area = 0;
+  for (const face of faces) {
+    world(face);
     const weight = triangle.getArea();
     if (weight < 1e-12) continue;
     area += weight;
-    center.addScaledVector(triangle.getMidpoint(new Vector3()), weight);
+    center.addScaledVector(triangle.getMidpoint(midpoint), weight);
     normal.addScaledVector(faceNormal, weight);
-    triangles.push(triangle);
-    normals.push(faceNormal);
-    areas.push(area);
+    faces[count] = face;
+    areas[count] = area;
+    const j = count * 3;
+    normals[j] = faceNormal.x;
+    normals[j + 1] = faceNormal.y;
+    normals[j + 2] = faceNormal.z;
+    const k = count * 9;
+    const { a, b, c } = triangle;
+    positions[k] = a.x;
+    positions[k + 1] = a.y;
+    positions[k + 2] = a.z;
+    positions[k + 3] = b.x;
+    positions[k + 4] = b.y;
+    positions[k + 5] = b.z;
+    positions[k + 6] = c.x;
+    positions[k + 7] = c.y;
+    positions[k + 8] = c.z;
+    count++;
   }
-  if (!triangles.length)
-    throw new Error('Paint a patch with a measurable surface area on each part.');
+  if (!count) throw new Error('Paint a patch with a measurable surface area on each part.');
   center.divideScalar(area);
   normal.normalize();
-  const positions = new Float32Array(triangles.length * 9);
-  triangles.forEach((triangle, i) => {
-    triangle.a.toArray(positions, i * 9);
-    triangle.b.toArray(positions, i * 9 + 3);
-    triangle.c.toArray(positions, i * 9 + 6);
-  });
-  const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(positions, 3));
-  const tree = new MeshBVH(geometry, { indirect: true });
+  const geometry = new BufferGeometry().setAttribute(
+    'position',
+    new BufferAttribute(positions.subarray(0, count * 9), 3),
+  );
+  const tree = buildSpatialIndex(geometry);
   const samples: Sample[] = [];
   let face = 0;
   for (let i = 0; i < sampleCount; i++) {
     const position = ((i + 0.5) / sampleCount) * area;
     while (areas[face] < position) face++;
-    const triangle = triangles[face];
+    // Sample before rounding the world coordinates to the float32 query mesh.
+    world(faces[face]);
     const u = Math.sqrt(((i + 1) * 0.7548776662466927) % 1),
       v = ((i + 1) * 0.5698402909980532) % 1;
     const point = triangle.a
@@ -68,11 +92,9 @@ function buildPatch(part: Part, patch: SurfacePatch): Patch {
       .multiplyScalar(1 - u)
       .addScaledVector(triangle.b, u * (1 - v))
       .addScaledVector(triangle.c, u * v);
-    samples.push({ point, normal: normals[face].clone() });
+    samples.push({ point, normal: faceNormal.clone() });
   }
-  // Normals are indexed by the original (indirect) face index.
-  geometry.userData.normals = normals;
-  return { geometry, tree, samples, center, normal, area };
+  return { geometry, query: pointQuery(tree), normals, samples, center, normal, area };
 }
 
 function buildPairs(source: Part, target: Part, operation: AssemblyOperation) {
@@ -95,23 +117,24 @@ function buildPairs(source: Part, target: Part, operation: AssemblyOperation) {
 }
 
 function nearest(patch: Patch, point: Vector3) {
-  const hit = patch.tree.closestPointToPoint(point)!;
+  const hit = patch.query.closest(point)!;
   return {
     point: hit.point,
-    normal: (patch.geometry.userData.normals as Vector3[])[hit.faceIndex],
+    normal: new Vector3().fromArray(patch.normals, hit.faceIndex * 3),
   };
 }
 
 function correspondences(pairs: Pair[], matrix: Matrix4, offset: number) {
   const inverse = matrix.clone().invert(),
     normalMatrix = new Matrix3().getNormalMatrix(matrix);
+  const placed = new Vector3();
   return pairs.map((pair) => {
     const matches: { source: Sample; target: Sample; error: number }[] = [];
     for (const sample of pair.source.samples) {
-      const placed = sample.point.clone().applyMatrix4(matrix);
+      placed.copy(sample.point).applyMatrix4(matrix);
       const match = nearest(pair.target, placed);
       const target = {
-        point: match.point.clone().addScaledVector(match.normal, offset),
+        point: match.point.addScaledVector(match.normal, offset),
         normal: match.normal,
       };
       matches.push({ source: sample, target, error: placed.distanceToSquared(target.point) });
@@ -121,28 +144,29 @@ function correspondences(pairs: Pair[], matrix: Matrix4, offset: number) {
         point: sample.point.clone().addScaledVector(sample.normal, offset),
         normal: sample.normal,
       };
-      const match = nearest(pair.source, target.point.clone().applyMatrix4(inverse));
+      const match = nearest(pair.source, placed.copy(target.point).applyMatrix4(inverse));
       const source = { point: match.point, normal: match.normal };
       matches.push({
         source,
         target,
-        error: source.point.clone().applyMatrix4(matrix).distanceToSquared(target.point),
+        error: placed.copy(source.point).applyMatrix4(matrix).distanceToSquared(target.point),
       });
     }
     return { ...pair, matches, normalMatrix };
   });
 }
 
-function metrics(pairs: Pair[], matrix: Matrix4, operation: AssemblyOperation) {
-  const matches = correspondences(pairs, matrix, operation.offset);
+function metrics(matches: ReturnType<typeof correspondences>, operation: AssemblyOperation) {
   let squared = 0,
     normalSquared = 0,
     count = 0;
+  const normal = new Vector3(),
+    expected = new Vector3();
   for (const pair of matches)
     for (const match of pair.matches) {
       squared += match.error;
-      const normal = match.source.normal.clone().applyMatrix3(pair.normalMatrix).normalize();
-      const expected = match.target.normal.clone().multiplyScalar(operation.flipNormal ? -1 : 1);
+      normal.copy(match.source.normal).applyMatrix3(pair.normalMatrix).normalize();
+      expected.copy(match.target.normal).multiplyScalar(operation.flipNormal ? -1 : 1);
       normalSquared += normal.distanceToSquared(expected) * pair.normalLength ** 2;
       count++;
     }
@@ -159,7 +183,7 @@ export function surfaceAlignment(source: Part, target: Part, operation: Assembly
       );
     const seeds: Matrix4[] = [];
     try {
-      seeds.push(rigidAlignment(sourceCenters, targetCenters).matrix);
+      seeds.push(rigidMatrix(sourceCenters, targetCenters));
     } catch {
       /* Surface normals can resolve a line of patch centers. */
     }
@@ -185,7 +209,7 @@ export function surfaceAlignment(source: Part, target: Part, operation: Assembly
       );
     });
     try {
-      seeds.push(rigidAlignment(a, b).matrix);
+      seeds.push(rigidMatrix(a, b));
     } catch {
       /* Report an actionable registration error below. */
     }
@@ -193,39 +217,39 @@ export function surfaceAlignment(source: Part, target: Part, operation: Assembly
       throw new Error(
         'Spread your painted pairs across different areas or face directions to define a stable fit.',
       );
-    let best = { matrix: seeds[0], ...metrics(pairs, seeds[0], operation) };
+    const initial = correspondences(pairs, seeds[0], operation.offset);
+    let best = { matrix: seeds[0], ...metrics(initial, operation) };
+    // All pairs contribute the same number of matches at each step.
+    // Refill the offset point buffers in stable error order.
+    const from: Vector3[] = [],
+      to: Vector3[] = [];
     for (const seed of seeds) {
       let matrix = seed;
+      let current = seed === seeds[0] ? initial : correspondences(pairs, seed, operation.offset);
       for (let iteration = 0; iteration < 35; iteration++) {
-        const from: Vector3[] = [],
-          to: Vector3[] = [];
-        for (const pair of correspondences(pairs, matrix, operation.offset)) {
+        let n = 0;
+        for (const pair of current) {
           // Trim only the refinement correspondences; the reported RMS includes every sample.
-          const matches = pair.matches
-            .sort((a, b) => a.error - b.error)
-            .slice(0, Math.ceil(pair.matches.length * 0.9));
-          for (const match of matches) {
-            from.push(match.source.point);
-            to.push(match.target.point);
-            for (const sign of [-1, 1]) {
-              from.push(
-                match.source.point
-                  .clone()
-                  .addScaledVector(match.source.normal, sign * pair.normalLength),
-              );
-              to.push(
-                match.target.point
-                  .clone()
-                  .addScaledVector(
-                    match.target.normal,
-                    sign * pair.normalLength * (operation.flipNormal ? -1 : 1),
-                  ),
-              );
+          const matches = pair.matches.sort((a, b) => a.error - b.error);
+          const keep = Math.ceil(matches.length * 0.9);
+          for (let i = 0; i < keep; i++) {
+            const { source, target } = matches[i];
+            from[n] = source.point;
+            to[n++] = target.point;
+            for (let sign = -1; sign <= 1; sign += 2) {
+              const amount = sign * pair.normalLength;
+              (from[n] ??= new Vector3()).copy(source.point).addScaledVector(source.normal, amount);
+              (to[n] ??= new Vector3())
+                .copy(target.point)
+                .addScaledVector(target.normal, operation.flipNormal ? -amount : amount);
+              n++;
             }
           }
         }
-        const next = rigidAlignment(from, to).matrix;
-        const result = metrics(pairs, next, operation);
+        const next = rigidMatrix(from, to);
+        // Score all samples before trimming these same matches for the next solve.
+        current = correspondences(pairs, next, operation.offset);
+        const result = metrics(current, operation);
         if (result.score < best.score) best = { matrix: next, ...result };
         const change = next.elements.reduce(
           (max, value, i) => Math.max(max, Math.abs(value - matrix.elements[i])),
@@ -248,7 +272,7 @@ export function surfaceAlignment(source: Part, target: Part, operation: Assembly
 export function surfaceResidual(source: Part, target: Part, operation: AssemblyOperation) {
   const pairs = buildPairs(source, target, operation);
   try {
-    return metrics(pairs, new Matrix4(), operation).rms;
+    return metrics(correspondences(pairs, new Matrix4(), operation.offset), operation).rms;
   } finally {
     pairs.forEach((pair) => {
       pair.source.geometry.dispose();

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { BufferAttribute, BufferGeometry, PlaneGeometry, Quaternion, Vector3 } from 'three';
-import { solveAlignment } from '../../src/core/alignment';
+import { buildSpatialIndex } from '../../src/core/spatial-index';
+import { editorAlignment, solveAlignment } from '../../src/core/alignment';
 import { solveFlushAlignment } from '../../src/core/flush-fit';
 import { anchorError } from '../../src/core/constraints';
 import { planeConstraintResidual } from '../../src/core/plane-constraints';
@@ -67,6 +68,25 @@ const original = useEditor.getState();
 afterEach(() => useEditor.setState(original));
 
 describe('painted flush fitting', () => {
+  it('shares a preview only for the same editor inputs and current collision indexes', () => {
+    const { scene, operation, source } = fixture();
+    const clip = { enabled: true, overlap: 0.1 };
+    const preview = editorAlignment(scene, operation, clip);
+    expect(editorAlignment({ ...scene }, operation, clip)).toBe(preview);
+    source.geometry.boundsTree = buildSpatialIndex(source.geometry);
+    const indexed = editorAlignment(scene, operation, clip);
+    expect(indexed).not.toBe(preview);
+    source.geometry.getAttribute('position').needsUpdate = true;
+    const revised = editorAlignment(scene, operation, clip);
+    expect(revised).not.toBe(indexed);
+    expect(editorAlignment(scene, operation, clip)).toBe(revised);
+    expect(editorAlignment(scene, { ...operation }, clip)).not.toBe(revised);
+    expect(editorAlignment({ ...scene, joints: [] }, operation, clip)).not.toBe(revised);
+    const free = editorAlignment(scene, operation, { ...clip, enabled: false });
+    expect(free).not.toBe(revised);
+    expect(free).toEqual(solveAlignment(scene, operation, { ...clip, enabled: false }));
+  });
+
   it('corrects tilt and height together without snapping neighboring patch centers together', () => {
     const { source, target, scene, operation } = fixture();
     const before = partMatrix(source).toArray();

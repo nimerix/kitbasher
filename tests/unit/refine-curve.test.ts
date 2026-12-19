@@ -5,10 +5,12 @@ import { describe, expect, it } from 'vitest';
 import {
   type EdgeCurve,
   closestOnCurve,
+  curveProjector,
   curveTangent,
   drawnCurve,
   fitCurve,
   joinCurves,
+  tangentSampler,
 } from '../../src/core/refine-curve';
 import {
   cornersOf,
@@ -85,6 +87,22 @@ function totalLength(curve: EdgeCurve) {
 }
 
 describe('refine curves', () => {
+  it('reuses segment tangents without smoothing across sharp joints or open ends', () => {
+    for (const closed of [true, false]) {
+      const curve = curveThrough([0, 0, 0, 1, 2, 3, 2, 2, 4, 5, 2, 1, 4, 3, 0]);
+      curve.closed = closed;
+      curve.corner[2] = 1;
+      const sample = tangentSampler(curve);
+      const at = new Float64Array(3),
+        expected = new Float64Array(3);
+      for (const s of [...curve.lengths, -2, 4.1, 3, 2.7, 111, ...curve.lengths].reverse()) {
+        curveTangent(curve, s, expected);
+        sample(s, at);
+        expect(at).toEqual(expected);
+      }
+    }
+  });
+
   it('fits a straight line through noisy samples', () => {
     const c = fitCurve('line', noisyLine([0, 0, 0], [10, 0, 0], 0.02), 2, 0.05);
     expect(maxDistance(c.points, (_x, y, z) => Math.hypot(y, z))).toBeLessThan(0.005);
@@ -288,6 +306,52 @@ describe('refine curves', () => {
     const joined = joinCurves([spline, line], ['spline', 'line'], ['sharp'], false, 0.05);
     const [joint] = cornersOf(joined);
     expect(Math.hypot(joint[0] - cx, joint[1] - cy, joint[2] - cz)).toBeLessThan(0.01);
+  });
+
+  it('retains the preferred run on an exact tie across search leaves', () => {
+    // Both ends are one unit away. Only the second run's bounding sphere
+    // covers the origin, so its end wins even if the first leaf is visited first.
+    const points = Array(8).fill([1, 0, 0]).flat();
+    points.push(2, 0, 0, 2, 2, 0, -2, 2, 0, -2, 0, 0, -1, 0, 0);
+    const c = curveThrough(points);
+    const out = new Float64Array(3);
+    expect(closestOnCurve(c, 0, 0, 0, out)).toBe(10);
+    expect([...out]).toEqual([-1, 0, 0]);
+    c.closed = true;
+    expect(closestOnCurve(c, 0, 0, 0, out)).toBe(11);
+    expect([...out]).toEqual([0, 0, 0]);
+  });
+
+  it('keeps the earliest station at a crossing and finds a distant closing segment', () => {
+    const points = [-1, -1, 0, 1, 1, 0];
+    for (let i = 1; i <= 90; i++) points.push(1, i, 0);
+    points.push(-1, 1, 0, 1, -1, 0, 3, -1, 0);
+    const c = curveThrough(points);
+    const out = new Float64Array(3);
+    expect(closestOnCurve(c, 0, 0, 0, out)).toBe(Math.hypot(1, 1));
+    expect([...out]).toEqual([0, 0, 0]);
+    c.closed = true;
+    expect(closestOnCurve(c, 0, -1, 0, out)).toBe(c.lengths.at(-1)! + 3);
+    expect([...out]).toEqual([0, -1, 0]);
+  });
+
+  it('preserves crossing ties and closing segments across a batch of projections', () => {
+    for (const count of [1, 8, 9, 19, 290]) {
+      const points: number[] = [];
+      for (let i = 0; i < count; i++) points.push((i * 3) % 7, (i * 5) % 11, i % 2);
+      for (const closed of [true, false]) {
+        const curve = { ...curveThrough(points), closed };
+        const project = curveProjector(curve);
+        const actual = new Float64Array(3),
+          expected = new Float64Array(3);
+        for (let i = 0; i < 48; i++) {
+          const x = (i % 16) / 2,
+            y = ((i * 5) % 17) / 2;
+          expect(project(x, y, 0, actual)).toBe(closestOnCurve(curve, x, y, 0, expected));
+          expect(actual).toEqual(expected);
+        }
+      }
+    }
   });
 
   it('notices a curve reversed in place after a lookup', () => {

@@ -1,6 +1,6 @@
 import { fairCreases } from './crease-spline';
 import { normal, redistribute } from './guard';
-import { along, dist2, dot, ease, next, rings, type Scan } from './scan';
+import { dot, ease, next, rings, type Scan } from './scan';
 
 const limit = Math.PI / 10;
 const cosine = Math.cos(limit);
@@ -19,7 +19,8 @@ function relaxHinges(scan: Scan, p: Float64Array, edges: number[], mobility: Flo
       const back = opposite[e];
       const areaA = normal(p, index, e - (e % 3), g, 6);
       const areaB = normal(p, index, back - (back % 3), g, 9);
-      const c = dot(g, 6, g, 9);
+      // Keep the four gradient vectors in one double-precision array.
+      const c = g[6] * g[9] + g[7] * g[10] + g[8] * g[11];
       if (c >= cosine || !areaA || !areaB) continue;
       vertices[0] = index[e];
       vertices[1] = index[back];
@@ -27,19 +28,23 @@ function relaxHinges(scan: Scan, p: Float64Array, edges: number[], mobility: Flo
       vertices[3] = index[next(next(back))];
       const a = 3 * vertices[0],
         b = 3 * vertices[1];
-      const d2 = dist2(p, a, p, b);
+      const x = p[b] - p[a],
+        y = p[b + 1] - p[a + 1],
+        z = p[b + 2] - p[a + 2];
+      const d2 = x * x + y * y + z * z;
       if (!d2) continue;
       // The opposite points have inverse altitude as leverage. Split
       // their reaction between the endpoints at the foot of each altitude.
       const length = Math.sqrt(d2);
-      const x = p[b] - p[a],
-        y = p[b + 1] - p[a + 1],
-        z = p[b + 2] - p[a + 2];
-      const foot = (i: number) =>
-        ((p[i] - p[a]) * x + (p[i + 1] - p[a + 1]) * y + (p[i + 2] - p[a + 2]) * z) / d2;
-      const u = foot(3 * vertices[2]),
-        v = foot(3 * vertices[3]);
-      const sign = Math.sign(along(p, 3 * vertices[3], p, a, g, 6));
+      const left = 3 * vertices[2],
+        right = 3 * vertices[3];
+      const u =
+        ((p[left] - p[a]) * x + (p[left + 1] - p[a + 1]) * y + (p[left + 2] - p[a + 2]) * z) / d2;
+      const dx = p[right] - p[a],
+        dy = p[right + 1] - p[a + 1],
+        dz = p[right + 2] - p[a + 2];
+      const v = (dx * x + dy * y + dz * z) / d2;
+      const sign = Math.sign(dx * g[6] + dy * g[7] + dz * g[8]);
       for (let k = 0; k < 3; k++) {
         g[6 + k] *= length / areaA;
         g[9 + k] *= length / areaB;
@@ -47,7 +52,10 @@ function relaxHinges(scan: Scan, p: Float64Array, edges: number[], mobility: Flo
         g[k] = -g[3 + k] - g[6 + k] - g[9 + k];
       }
       let total = 0;
-      for (let i = 0; i < 4; i++) total += mobility[vertices[i]] * dot(g, i * 3, g, i * 3);
+      for (let i = 0; i < 4; i++) {
+        const j = i * 3;
+        total += mobility[vertices[i]] * (g[j] * g[j] + g[j + 1] * g[j + 1] + g[j + 2] * g[j + 2]);
+      }
       if (!(total > 0)) continue;
       const excess = Math.acos(Math.max(-1, c)) - limit;
       const step = -sign * Math.min(0.68 * h * h, (0.72 * excess) / total);

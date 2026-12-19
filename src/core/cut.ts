@@ -1,5 +1,6 @@
 import { Euler, Matrix4, Quaternion, Vector3 } from 'three';
 import { quat, radians, vec } from './geometry';
+import { meshBox } from './mesh-arrays';
 import type { Part, SceneDocument } from './types';
 
 export interface CutPlane {
@@ -36,14 +37,18 @@ export interface CutOptions extends CutKeys {
   section?: number;
 }
 
+/** Keep work done on focus or pointer entry below the full cutter limits. */
+export function canPrepareCut(triangles: number, keys?: CutOptions) {
+  return triangles <= 100_000 && (!keys || keys.centers.length <= 16);
+}
+
 export const defaultPlane: CutPlane = { axis: 'Y', pitch: 0, yaw: 0, offset: 0 };
 
 /** A shared frame for the plane in the viewport, its face editor and the solid operation.
  * In this frame Z is the signed distance from the cut in world mm. Keep the scene
  * translation out of the math so moving the part far from the origin costs no precision. */
 export function cutFrame(part: Pick<Part, 'geometry' | 'scale' | 'quaternion'>, plane: CutPlane) {
-  if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-  const box = part.geometry.boundingBox!;
+  const box = meshBox(part.geometry);
   const center = box.getCenter(new Vector3());
   const rotation = new Quaternion()
     .setFromEuler(

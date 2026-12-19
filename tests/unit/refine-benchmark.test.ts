@@ -11,8 +11,10 @@ import { applyEdge, solveEdge, type EdgeInput } from '../../src/core/refine-edge
 import { cloneRefineMesh, writeRefinedGeometry } from '../../src/core/refine-mesh';
 import { buildRefineModel, modelFromMesh, refineModelInput } from '../../src/core/refine-model';
 import { applyRegion, solveRegion } from '../../src/core/refine-region';
+import { cutSphere } from '../helpers/cut-sphere';
 import { modelOf, pointOn } from '../helpers/refine';
 import { softBox } from '../helpers/soft-edges';
+import { heightGrid } from '../helpers/soft-regions';
 
 // Run explicitly when profiling, as the Warp benchmark is.
 const bench = process.env.KITBASHER_REFINE_BENCH;
@@ -79,42 +81,6 @@ it.skipIf(!bench)(
   300_000,
 );
 
-/**
- * A 50 mm sphere cut by the planes x = 20 and y = 20, every edge rounded, rippled and noisy,
- * as about 3 million unindexed triangles: each sphere direction is pushed out to the solid's
- * surface along it.
- */
-function cutSphere() {
-  const sphere = new SphereGeometry(1, 1500, 1001);
-  sphere.deleteAttribute('uv');
-  const geometry = sphere.toNonIndexed();
-  sphere.dispose();
-  const position = geometry.getAttribute('position');
-  const soft = 0.4;
-  // Smooth minimum of the distances to the three boundaries along the direction.
-  const reach = (d: number[]) => {
-    const limits = [50, d[0] > 0 ? 20 / d[0] : Infinity, d[1] > 0 ? 20 / d[1] : Infinity];
-    const least = Math.min(...limits);
-    const sum = limits.reduce((s, t) => s + Math.exp(-(t - least) / soft), 0);
-    return least - soft * Math.log(sum);
-  };
-  for (let i = 0; i < position.count; i++) {
-    const d = [position.getX(i), position.getY(i), position.getZ(i)];
-    const length = Math.hypot(d[0], d[1], d[2]);
-    // Noise hashed from the direction, so the copies of one vertex move alike and stay welded.
-    const noise =
-      ((Math.sin(d[0] * 12.9898 + d[1] * 78.233 + d[2] * 37.719) * 43758.5453) % 1) - 0.5;
-    const r =
-      reach(d.map((x) => x / length)) +
-      0.02 * Math.sin(d[0] * 40) * Math.sin(d[2] * 40) +
-      0.008 * noise;
-    position.setXYZ(i, (d[0] / length) * r, (d[1] / length) * r, (d[2] / length) * r);
-  }
-  geometry.deleteAttribute('normal');
-  geometry.computeVertexNormals();
-  return geometry;
-}
-
 it.skipIf(!bench)(
   'benchmarks Refine on a 3M-triangle scan',
   () => {
@@ -123,7 +89,11 @@ it.skipIf(!bench)(
     const result: Record<string, unknown> = {
       triangles: geometry.getAttribute('position').count / 3,
     };
-    const [model, build] = time(() => buildRefineModel(refineModelInput(geometry, matrix)));
+    const [model, build] = time(() => {
+      const [input, prepared] = time(() => refineModelInput(geometry, matrix));
+      result.refineModelInput = prepared;
+      return buildRefineModel(input);
+    });
     result.buildRefineModel = build;
     const { mesh, topology, noise } = model;
     // A 40 mm line along the rounded edge where the two planes meet.
@@ -211,4 +181,44 @@ it.skipIf(!bench)(
     write('refine', result);
   },
   1_200_000,
+);
+
+it.skipIf(!bench)(
+  'flattens a plate with many separate islands of detail',
+  () => {
+    const plate = heightGrid(
+      (x, y) => {
+        const r = Math.hypot(x - Math.round(x), y - Math.round(y));
+        return (
+          0.23 * Math.max(0, 1 - (r / 0.23) ** 2) ** 2 + 0.027 * Math.sin(4 * x) * Math.cos(3 * y)
+        );
+      },
+      400,
+      280,
+      -10,
+      -7,
+    );
+    const { mesh, topology, noise } = modelOf(plate);
+    const region = {
+      triangles: Uint32Array.from({ length: mesh.triangleCount }, (_, i) => i),
+      treatment: 'flatten' as const,
+      shape: 'auto' as const,
+      strength: 1,
+      keepDetail: true,
+      detail: 0.105,
+      blend: null,
+    };
+    const elapsed: number[] = [];
+    for (let i = 0; i < 6; i++) {
+      const [solve, ms] = time(() => solveRegion(mesh, topology, region, noise));
+      expect(solve?.detail.filter((v) => v === 1).length).toBeGreaterThan(25000);
+      if (i > 0) elapsed.push(ms);
+    }
+    write('refine-plate', {
+      triangles: mesh.triangleCount,
+      elapsed,
+      median: elapsed.slice().sort((a, b) => a - b)[2],
+    });
+  },
+  120_000,
 );

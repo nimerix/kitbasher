@@ -6,15 +6,21 @@ import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import { createServer as createSecureServer } from 'node:https';
 import { networkInterfaces } from 'node:os';
 import { extname, resolve, sep } from 'node:path';
+import { Readable, type Writable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import { constants, createBrotliCompress, createGzip, gunzip } from 'node:zlib';
 import type { BufferGeometry } from 'three';
 import {
   appendGeometry,
   parseSceneDocument,
   readGeometry,
+  readMeshGroup,
   validateLayout,
 } from '../src/core/scene-file';
-import { sharedScene } from '../src/core/sync';
+import { gzipEditLimit, gzipMeshLimit, meshGroupLimit, sharedScene } from '../src/core/sync';
+import { versionedAsset } from '../src/site/routes';
 import type { GeometryLayout } from '../src/core/types';
 import { EditConflict, agent, sharedDocument } from './document';
 import type { SharedDocument } from './document';
@@ -45,6 +51,34 @@ const defaultAppDirectory = () => fileURLToPath(new URL('../dist/', import.meta.
 const meshKey = /^[\w-]{1,64}$/;
 // A JSON string past this length cannot be parsed. Meshes travel separately, so a scene never nears it.
 const maxEditBytes = 256 * 2 ** 20;
+const decompress = promisify(gunzip);
+
+/** Only use encodings the browser names. Prefer Brotli for equal weights. */
+function transferEncoding(request: IncomingMessage, only?: 'gzip') {
+  let gzip = 0;
+  let br = 0;
+  for (const entry of request.headers['accept-encoding']?.split(',') ?? []) {
+    const match = /^\s*(gzip|br)\s*(?:;\s*q\s*=\s*(0(?:\.\d{0,3})?|1(?:\.0{0,3})?))?\s*$/i.exec(
+      entry,
+    );
+    if (!match) continue;
+    const weight = Number(match[2] ?? 1);
+    if (match[1].toLowerCase() === 'br') br = weight;
+    else gzip = weight;
+  }
+  if (!only && br > 0 && br >= gzip) return 'br';
+  if (gzip > 0) return 'gzip';
+}
+
+// The browser caches versioned assets. A live mesh crosses again on every
+// join, so use a quicker setting and keep both transfers streaming.
+function compressor(encoding: 'br' | 'gzip', kind: 'asset' | 'mesh') {
+  return encoding === 'br'
+    ? createBrotliCompress({
+        params: { [constants.BROTLI_PARAM_QUALITY]: kind === 'mesh' ? 3 : 5 },
+      })
+    : createGzip({ level: kind === 'mesh' ? 1 : 4 });
+}
 
 function bodyOf(geometry: BufferGeometry) {
   const parts: BlobPart[] = [];
@@ -59,6 +93,17 @@ class RequestError extends Error {
   ) {
     super(message);
   }
+}
+
+function meshList(key: string) {
+  const keys = key.split(',');
+  if (
+    keys.length > meshGroupLimit ||
+    keys.some((k) => !meshKey.test(k)) ||
+    new Set(keys).size !== keys.length
+  )
+    throw new RequestError(400, 'Invalid mesh list.');
+  return keys;
 }
 
 async function readBody(request: IncomingMessage, limit = Infinity) {
@@ -166,10 +211,10 @@ export class LiveView {
   private shared: Server | null = null;
   private url: string | null = null;
   private readonly token = randomBytes(16).toString('hex');
-  private readonly clients = new Set<ServerResponse>();
+  private readonly clients = new Set<Writable>();
   private readonly computing = new Set<AbortController>();
   /** The tabs on this computer, which are shown how another device joins. */
-  private readonly local = new Set<ServerResponse>();
+  private readonly local = new Set<Writable>();
   private code = '';
   private misses = 0;
   private codeChanged: ((sharing: Sharing) => void) | null = null;
@@ -177,6 +222,7 @@ export class LiveView {
   private unsubscribe: (() => void) | null = null;
   private pending: NodeJS.Timeout | null = null;
   private keepAlive: NodeJS.Timeout | null = null;
+  private nextBroadcast = 0;
 
   constructor(
     private readonly appDirectory = defaultAppDirectory(),
@@ -260,6 +306,8 @@ export class LiveView {
     for (const controller of this.computing) controller.abort();
     this.unsubscribe?.();
     if (this.pending) clearTimeout(this.pending);
+    this.pending = null;
+    this.nextBroadcast = 0;
     if (this.keepAlive) clearInterval(this.keepAlive);
     for (const client of this.clients) client.end();
     this.clients.clear();
@@ -300,10 +348,15 @@ export class LiveView {
   }
 
   private schedule() {
-    this.pending ??= setTimeout(() => {
+    if (!this.clients.size || this.pending) return;
+    // Let the edit acknowledgement go out first. After an idle period send
+    // the newest scene on the next turn. During a drag, group updates that
+    // arrive within 30 ms of the previous broadcast.
+    const wait = Math.max(1, Math.ceil(this.nextBroadcast - performance.now()));
+    this.pending = setTimeout(() => {
       this.pending = null;
       this.broadcast();
-    }, 30);
+    }, wait);
   }
 
   private message() {
@@ -320,6 +373,10 @@ export class LiveView {
     return `event: scene\ndata: ${JSON.stringify({
       version,
       epoch,
+      gzipUploads: true,
+      gzipEdits: true,
+      meshGroups: true,
+      groupUploads: true,
       replacementId,
       scene: sharedScene(scene),
       geometries,
@@ -329,6 +386,7 @@ export class LiveView {
 
   private broadcast() {
     if (!this.clients.size) return;
+    this.nextBroadcast = performance.now() + 30;
     const message = this.message();
     for (const client of this.clients) client.write(message);
   }
@@ -376,16 +434,18 @@ export class LiveView {
       response.writeHead(404).end();
       return;
     }
-    if (path === 'live/events') return this.events(response, network);
+    if (path === 'live/events') return this.events(request, response, network);
     if (path === 'live/compute') return this.reply(response, 200, nativeMeshPolicy());
     if (path.startsWith('live/geometry/'))
-      return this.geometry(path.slice('live/geometry/'.length), response);
-    this.file(path.endsWith('/') || !path ? path + 'index.html' : path, response);
+      return this.geometry(path.slice('live/geometry/'.length), request, response, network);
+    return this.file(path.endsWith('/') || !path ? path + 'index.html' : path, request, response);
   }
 
   /** Trades the code a person typed for the address of the scene. */
   private async join(request: IncomingMessage, response: ServerResponse) {
-    const typed = Buffer.from(String((await this.json(request, 1024))?.code ?? '').trim());
+    const typed = Buffer.from(
+      String((await this.json(request, { limit: 1024 }))?.code ?? '').trim(),
+    );
     const code = Buffer.from(this.code);
     if (typed.length === code.length && timingSafeEqual(typed, code)) {
       this.misses = 0;
@@ -404,17 +464,19 @@ export class LiveView {
     response.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
   }
 
-  private async json(request: IncomingMessage, limit = maxEditBytes) {
-    const text = Buffer.concat(await readBody(request, limit)).toString('utf8');
+  private async json(request: IncomingMessage, { limit = maxEditBytes, allowGzip = false } = {}) {
+    const gzip = allowGzip && request.headers['content-encoding'] === 'gzip';
+    const data = Buffer.concat(await readBody(request, gzip ? gzipEditLimit : limit));
     try {
-      return JSON.parse(text);
+      const decoded = gzip ? await decompress(data, { maxOutputLength: gzipEditLimit }) : data;
+      return JSON.parse(decoded.toString('utf8'));
     } catch {
       throw new RequestError(400, 'The tab sent a change that could not be read.');
     }
   }
 
   private async edit(request: IncomingMessage, response: ServerResponse) {
-    const body = await this.json(request);
+    const body = await this.json(request, { allowGzip: true });
     const client = clientOf(body?.client);
     if (!Number.isSafeInteger(body.base) || !Number.isSafeInteger(body.epoch))
       throw new RequestError(400, 'The change does not say which version it was made on.');
@@ -472,29 +534,40 @@ export class LiveView {
   }
 
   private async upload(key: string, request: IncomingMessage, response: ServerResponse) {
-    if (!meshKey.test(key)) throw new RequestError(400, 'That is not a mesh key.');
-    let layout: GeometryLayout;
+    const keys = meshList(key);
+    let layouts: GeometryLayout[];
     try {
-      layout = JSON.parse(String(request.headers['x-kitbasher-layout']));
+      const layout = JSON.parse(String(request.headers['x-kitbasher-layout']));
+      layouts = keys.length === 1 ? [layout] : layout;
     } catch {
       throw new RequestError(400, 'The mesh was sent without its layout.');
     }
-    const chunks = await readBody(request);
-    if (this.document.mesh(key)) {
+    if (!Array.isArray(layouts) || layouts.length !== keys.length)
+      throw new RequestError(400, 'Each uploaded mesh needs its own layout.');
+    const gzip = request.headers['content-encoding'] === 'gzip';
+    const chunks = await readBody(request, gzip || keys.length > 1 ? gzipMeshLimit : Infinity);
+    if (keys.every((id) => this.document.hasMesh(id))) {
       response.writeHead(204).end();
       return;
     }
-    // Chunks stay separate, so a mesh of several gigabytes needs no single buffer that large.
-    const data = new Blob(chunks as BlobPart[]);
-    let geometry: BufferGeometry;
+    let meshes: BufferGeometry[];
     try {
-      validateLayout(layout, 0, data.size);
-      geometry = await readGeometry(data, layout);
+      // Only small meshes can arrive compressed. Large raw meshes keep their chunks separate.
+      const data = gzip
+        ? new Blob([await decompress(Buffer.concat(chunks), { maxOutputLength: gzipMeshLimit })])
+        : new Blob(chunks as BlobPart[]);
+      meshes = await readMeshGroup(data, layouts);
     } catch (error) {
       throw new RequestError(400, (error as Error).message);
     }
-    geometry.uuid = key;
-    this.document.addMesh(key, geometry);
+    // Publish a whole valid group at once. A retry can include an already
+    // received key, or another request may have delivered it while decoding.
+    for (const [i, geometry] of meshes.entries()) {
+      const key = keys[i];
+      if (this.document.hasMesh(key)) continue;
+      geometry.uuid = key;
+      this.document.addMesh(key, geometry);
+    }
     response.writeHead(204).end();
   }
 
@@ -547,46 +620,71 @@ export class LiveView {
     }
   }
 
-  private events(response: ServerResponse, network: boolean) {
+  private events(request: IncomingMessage, response: ServerResponse, network: boolean) {
+    // Flush every update immediately and start each event with an empty
+    // dictionary. In particular, keep the local join code separate.
+    const compressed =
+      transferEncoding(request, 'gzip') === 'gzip'
+        ? createGzip({ level: 1, flush: constants.Z_FULL_FLUSH })
+        : undefined;
     response.writeHead(200, {
       'Content-Type': 'text/event-stream',
       'Cache-Control': 'no-store',
       Connection: 'keep-alive',
+      Vary: 'Accept-Encoding',
+      ...(compressed ? { 'Content-Encoding': 'gzip' } : {}),
     });
-    this.clients.add(response);
-    if (!network) this.local.add(response);
+    const client: Writable = compressed ?? response;
+    if (compressed) void pipeline(compressed, response).catch(() => response.destroy());
+    this.clients.add(client);
+    if (!network) this.local.add(client);
     response.on('close', () => {
-      this.clients.delete(response);
-      this.local.delete(response);
+      this.clients.delete(client);
+      this.local.delete(client);
     });
-    response.write(this.message());
+    client.write(this.message());
     // Only a tab on this computer is told the code, which is what lets another device in.
-    if (!network && this.shared) response.write(this.shareMessage());
+    if (!network && this.shared) client.write(this.shareMessage());
   }
 
-  private geometry(key: string, response: ServerResponse) {
-    const geometry = this.document.mesh(key);
-    if (!geometry) {
-      response.writeHead(404).end();
-      return;
+  private geometry(
+    key: string,
+    request: IncomingMessage,
+    response: ServerResponse,
+    network: boolean,
+  ) {
+    // Preserve the raw single-mesh response. A grouped request receives
+    // exactly those same padded bytes in the requested order.
+    const keys = meshList(key);
+    const parts: BlobPart[] = [];
+    let bytes = 0;
+    for (const id of keys) {
+      const geometry = this.document.mesh(id);
+      if (!geometry) {
+        response.writeHead(404).end();
+        return;
+      }
+      bytes += appendGeometry(geometry, parts, 0).end;
+      if (keys.length > 1 && bytes > gzipMeshLimit)
+        throw new RequestError(413, 'The mesh group is too large.');
     }
-    const data = new Blob(bodyOf(geometry).parts);
+    const data = new Blob(parts);
+    // Bound compression work on loopback, where large scans can be read at memory speed.
+    const encoding =
+      data.size >= 1024 && (network || data.size <= gzipMeshLimit) && transferEncoding(request);
     response.writeHead(200, {
       'Content-Type': 'application/octet-stream',
-      'Content-Length': data.size,
+      'Cache-Control': 'no-store',
+      Vary: 'Accept-Encoding',
+      ...(encoding ? { 'Content-Encoding': encoding } : { 'Content-Length': data.size }),
     });
-    void (async () => {
-      const reader = data.stream().getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done || response.destroyed) break;
-        if (!response.write(value)) await new Promise((resume) => response.once('drain', resume));
-      }
-      response.end();
-    })().catch(() => response.destroy());
+    const stream = Readable.fromWeb(data.stream());
+    return encoding
+      ? pipeline(stream, compressor(encoding, 'mesh'), response)
+      : pipeline(stream, response);
   }
 
-  private file(path: string, response: ServerResponse) {
+  private file(path: string, request: IncomingMessage, response: ServerResponse) {
     const root = resolve(this.appDirectory);
     const file = resolve(root, path);
     if (
@@ -597,8 +695,15 @@ export class LiveView {
       response.writeHead(404).end();
       return;
     }
+    const extension = extname(file).toLowerCase();
+    const versioned = versionedAsset(path);
+    const compressible = versioned && ['.js', '.css', '.wasm'].includes(extension);
+    const encoding = compressible && transferEncoding(request);
     response.writeHead(200, {
-      'Content-Type': contentTypes[extname(file).toLowerCase()] ?? 'application/octet-stream',
+      'Content-Type': contentTypes[extension] ?? 'application/octet-stream',
+      ...(versioned ? { 'Cache-Control': 'private, max-age=31536000, immutable' } : {}),
+      ...(compressible ? { Vary: 'Accept-Encoding' } : {}),
+      ...(encoding ? { 'Content-Encoding': encoding } : {}),
       ...(process.env.KITBASHER_CROSS_ORIGIN_ISOLATED === '1'
         ? {
             'Cross-Origin-Opener-Policy': 'same-origin',
@@ -606,7 +711,10 @@ export class LiveView {
           }
         : {}),
     });
-    createReadStream(file).pipe(response);
+    const stream = createReadStream(file);
+    return encoding
+      ? pipeline(stream, compressor(encoding, 'asset'), response)
+      : pipeline(stream, response);
   }
 }
 

@@ -17,6 +17,7 @@ import {
 import { partDisplay } from '../core/alignment-visibility';
 import { usePreferences } from '../core/preferences';
 import { useEditor } from '../core/store';
+import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
 import type { Part, SurfacePatch } from '../core/types';
 
@@ -90,7 +91,7 @@ function useAnnotations(): Annotation[] {
       !!part?.visible && partDisplay(display, part.id) !== 'hidden';
     const list: Annotation[] = [];
     for (const part of scene.parts)
-      if (shown(part) && part.pivot && selected.includes(part.id))
+      if (shown(part) && part.pivot && partIds(selected).has(part.id))
         list.push({
           id: `pivot:${part.id}`,
           kind: 'pivot',
@@ -132,7 +133,7 @@ function useAnnotations(): Annotation[] {
             color: '#9ac4bb',
           });
       }
-    for (const part of scene.parts.filter((p) => selected.includes(p.id) && shown(p))) {
+    for (const part of scene.parts.filter((p) => partIds(selected).has(p.id) && shown(p))) {
       for (const [index, pin] of (part.pins ?? []).entries()) {
         const color = pin.kind === 'hard' ? '#ffbd7a' : '#7ce1d1';
         list.push({

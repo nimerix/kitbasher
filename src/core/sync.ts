@@ -1,10 +1,11 @@
-import { constrainPart, isJointConnected, validateJoint, validSnapReferences } from './constraints';
+import { constrainPart, isJointConnected, JointForest, validSnapReferences } from './constraints';
 import { partMatrix, triangleCount } from './geometry';
 import { solvePlaneConstraints, validatePlaneConstraints } from './plane-constraints';
-import { sceneMetadata } from './scene-file';
+import { geometryLength, sceneMetadata } from './scene-file';
 import { hardPinsSatisfied } from './pins';
 import { liveGroups } from './part-tree';
 import type {
+  GeometryLayout,
   Joint,
   Part,
   PartGroup,
@@ -16,6 +17,52 @@ import type {
 // Rules for one scene edited from several places at once: an agent's MCP server and the browser
 // tabs that share it. Changes combine field by field, so edits to different parts, or to different
 // properties of one part, never overwrite each other.
+
+// Limit both packed and expanded bytes for uploads that use a second buffer.
+export const gzipMeshLimit = 2 ** 20;
+// Cap the synchronous encoding time for assembly changes.
+export const gzipEditLimit = 256 * 1024;
+// Limit grouped transfers to the same size and bound their URL and layout header.
+export const meshGroupLimit = 32;
+
+// Leave connections for the event stream and edits. A scan larger than the
+// in-flight budget travels alone, in the same order as the smaller meshes.
+export function* meshBatches<T>(
+  items: Iterable<T>,
+  sizeOf: (item: T) => number,
+  maxCount = 4,
+  maxBytes = 8 * 2 ** 20,
+) {
+  let batch: T[] = [];
+  let bytes = 0;
+  for (const item of items) {
+    const size = sizeOf(item);
+    if (batch.length === maxCount || (batch.length && bytes + size > maxBytes)) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(item);
+    bytes += size;
+  }
+  if (batch.length) yield batch;
+}
+
+/** Each group is one request and counts against the original in-flight byte limit. */
+export function meshRequests<T extends { bytes: number }>(entries: T[], grouped?: boolean) {
+  const groups = meshBatches(
+    entries,
+    (mesh) => mesh.bytes,
+    grouped === true ? meshGroupLimit : 1,
+    gzipMeshLimit,
+  );
+  return meshBatches(groups, (group) => group.reduce((sum, mesh) => sum + mesh.bytes, 0));
+}
+
+export function meshDownloads(pending: [string, GeometryLayout][], grouped?: boolean) {
+  const entries = pending.map(([key, layout]) => ({ key, layout, bytes: geometryLength(layout) }));
+  return meshRequests(entries, grouped);
+}
 
 /** A scene as it travels between the agent's server and its tabs, with meshes named by key. */
 export const sharedScene = (scene: SceneDocument) => ({
@@ -330,21 +377,15 @@ function sameTransform(a: Part, b: Part) {
  * and plane constraints are solved. Throws if the relationships themselves conflict.
  */
 export function reconcile(scene: SceneDocument): SceneDocument {
-  const checked: Joint[] = [];
-  for (const joint of scene.joints) {
-    validateJoint(checked, joint.parentId, joint.childId);
-    checked.push(joint);
-  }
-  validatePlaneConstraints(scene);
+  const forest = new JointForest();
+  for (const joint of scene.joints) forest.add(joint.parentId, joint.childId);
+  const order = validatePlaneConstraints(scene);
   const parts = new Map(scene.parts.map((part) => [part.id, part]));
   const connected = scene.joints.filter(isJointConnected);
   const parentJoint = new Map(connected.map((joint) => [joint.childId, joint]));
-  const depth = (id: string) => {
-    let levels = 0;
-    for (let joint = parentJoint.get(id); joint; joint = parentJoint.get(joint.parentId)) levels++;
-    return levels;
-  };
-  for (const joint of [...connected].sort((a, b) => depth(a.childId) - depth(b.childId))) {
+  for (const id of order) {
+    const joint = parentJoint.get(id);
+    if (!joint) continue;
     const child = parts.get(joint.childId)!;
     if (child.locked) continue;
     const seated = constrainPart(child, parts.get(joint.parentId)!, joint);

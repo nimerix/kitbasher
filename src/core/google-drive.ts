@@ -1,3 +1,4 @@
+import { equalBytes } from './byte-equality';
 import { DriveError, driveAccessToken, refreshDriveToken } from './google-auth';
 import { safeFilename } from './files';
 import { assertReadable, readSceneFile, sceneFileBlob } from './scene-file';
@@ -58,15 +59,19 @@ function sameContent(a: { version: string | null; md5Checksum?: string }, b: Dri
 /** Compare in bounded chunks, even for scenes too large for one ArrayBuffer. */
 async function identicalBlobs(a: Blob, b: Blob, signal: AbortSignal) {
   if (a.size !== b.size) return false;
-  for (let offset = 0; offset < a.size; offset += 1024 * 1024) {
+  const chunk = 1024 * 1024;
+  for (let offset = 0; offset < a.size; offset += chunk) {
     signal.throwIfAborted();
-    const [left, right] = await Promise.all(
-      [a, b].map(
-        async (blob) =>
-          new Uint8Array(await blob.slice(offset, offset + 1024 * 1024).arrayBuffer()),
-      ),
-    );
-    if (!left.every((byte, index) => byte === right[index])) return false;
+    const end = Math.min(offset + chunk, a.size);
+    const [left, right] = await Promise.all([
+      a.slice(offset, end).arrayBuffer(),
+      b.slice(offset, end).arrayBuffer(),
+    ]);
+    if (
+      left.byteLength !== end - offset ||
+      !equalBytes(new Uint8Array(left), new Uint8Array(right))
+    )
+      return false;
   }
   return true;
 }

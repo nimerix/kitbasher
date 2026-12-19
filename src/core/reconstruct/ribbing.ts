@@ -1,7 +1,7 @@
 import { VertexNormals } from '../refine-curvature';
 import type { Vec3 } from '../types';
+import { fitBend } from './quadratic';
 import { ribbedTubes, type Vote } from './ribbed-tubes';
-import { solveFit } from './quadratic';
 import { along, at, cross, dist2, dot, ease, neighbourhood, rings, unit, type Scan } from './scan';
 
 const pi = Math.PI;
@@ -9,23 +9,81 @@ const pi = Math.PI;
 // inner loop rather than computing two transcendental functions per sample.
 const cosine = Float64Array.from({ length: 2048 }, (_, i) => Math.cos((2 * pi * i) / 2048));
 
+function frequency(angle: number, omega: number) {
+  return { angle, omega, a: Math.cos(angle) * omega, b: Math.sin(angle) * omega };
+}
+
+type Frequency = ReturnType<typeof frequency>;
+const coarse = Array.from({ length: 12 }, (_, j) =>
+  [0.91, 1.135, 1.36, 1.585].map((w) => frequency((pi * j) / 12, w)),
+).flat();
+
+// Round a half-bin index up to the nearest bin, including negative
+// ties. The search radius and frequency bound the index to +/- 10,000.
+const bin = (phase: number) => (Math.floor(phase * (2048 / pi)) + 1) >> 1;
+
+// Four independent sums share the same sample loads. Each sum and
+// the final comparison still visit samples and frequencies in order.
+function sumWaves(
+  x: number[],
+  y: number[],
+  z: number[],
+  candidates: Frequency[],
+  offset: number,
+  out: Float64Array,
+) {
+  const { a: a0, b: b0 } = candidates[offset],
+    { a: a1, b: b1 } = candidates[offset + 1],
+    { a: a2, b: b2 } = candidates[offset + 2],
+    { a: a3, b: b3 } = candidates[offset + 3];
+  let u0 = 0,
+    v0 = 0,
+    u1 = 0,
+    v1 = 0,
+    u2 = 0,
+    v2 = 0,
+    u3 = 0,
+    v3 = 0;
+  for (let i = 0; i < x.length; i++) {
+    const px = x[i],
+      py = y[i],
+      pz = z[i];
+    const t0 = bin(px * a0 + py * b0);
+    u0 += pz * cosine[t0 & 2047];
+    v0 += pz * cosine[(512 - t0) & 2047];
+    const t1 = bin(px * a1 + py * b1);
+    u1 += pz * cosine[t1 & 2047];
+    v1 += pz * cosine[(512 - t1) & 2047];
+    const t2 = bin(px * a2 + py * b2);
+    u2 += pz * cosine[t2 & 2047];
+    v2 += pz * cosine[(512 - t2) & 2047];
+    const t3 = bin(px * a3 + py * b3);
+    u3 += pz * cosine[t3 & 2047];
+    v3 += pz * cosine[(512 - t3) & 2047];
+  }
+  out[0] = u0;
+  out[1] = v0;
+  out[2] = u1;
+  out[3] = v1;
+  out[4] = u2;
+  out[5] = v2;
+  out[6] = u3;
+  out[7] = v3;
+}
+
 /** Look for at least five consecutive half waves on a local tangent patch.
  * Remove the broad bend and limit the influence of any one large scan step.
  * x, y are in sampling intervals and z measures what fairing removed. */
 function wave(x: number[], y: number[], z: number[]) {
   const n = x.length;
   if (n < 94) return;
-  const rows = x.map((u, j) => [1, u, y[j], u * u, u * y[j], y[j] * y[j]]);
-  const c = solveFit(
-    rows,
-    z,
-    x.map(() => 1),
-  );
+  const c = fitBend(x, y, z);
   if (!c) return;
   let energy = 0;
   for (let i = 0; i < n; i++) {
-    let value = z[i];
-    for (let j = 0; j < 6; j++) value -= rows[i][j] * c[j];
+    const u = x[i],
+      v = y[i];
+    const value = z[i] - c[0] - u * c[1] - v * c[2] - u * u * c[3] - u * v * c[4] - v * v * c[5];
     z[i] = Math.max(-0.58, Math.min(0.58, value));
     energy += z[i] * z[i];
   }
@@ -35,34 +93,35 @@ function wave(x: number[], y: number[], z: number[]) {
     omega = 0,
     co = 0,
     si = 0;
-  function vote(theta: number, w: number) {
-    const a = Math.cos(theta) * w,
-      b = Math.sin(theta) * w;
-    let u = 0,
-      v = 0;
-    for (let i = 0; i < n; i++) {
-      const t = Math.round((x[i] * a + y[i] * b) * (1024 / pi));
-      u += z[i] * cosine[t & 2047];
-      v += z[i] * cosine[(512 - t) & 2047];
-    }
-    const m = u * u + v * v;
-    if (m > best) {
-      angle = theta;
-      omega = w;
-      co = u;
-      si = v;
-      best = m;
+  const out = new Float64Array(8);
+  function search(candidates: Frequency[]) {
+    // Both the 48 coarse and 8 fine frequencies are complete groups of four.
+    for (let j = 0; j < candidates.length; j += 4) {
+      sumWaves(x, y, z, candidates, j, out);
+      for (let k = 0; k < 4; k++) {
+        const u = out[2 * k],
+          v = out[2 * k + 1];
+        const m = u * u + v * v;
+        if (m > best) {
+          angle = candidates[j + k].angle;
+          omega = candidates[j + k].omega;
+          co = u;
+          si = v;
+          best = m;
+        }
+      }
     }
   }
   // Search near 4 to 8 samples per period, then refine the best direction
   // and frequency. Shorter waves seldom have a resolved crest and trough.
-  for (let j = 0; j < 12; j++) for (const w of [0.91, 1.135, 1.36, 1.585]) vote((pi * j) / 12, w);
+  search(coarse);
   if (2 * best < energy * n * 0.27) return;
   for (const step of [0.082, 0.038]) {
-    const t = angle,
-      w = omega;
+    const fine: Frequency[] = [];
     for (let i = -1; i <= 1; i++)
-      for (let k = -1; k <= 1; k++) if (i || k) vote(t + i * step, w + 1.3 * k * step);
+      for (let k = -1; k <= 1; k++)
+        if (i || k) fine.push(frequency(angle + i * step, omega + 1.3 * k * step));
+    search(fine);
   }
   const coherence = Math.sqrt((2 * best) / (n * energy)),
     amplitude = (Math.sqrt(best) * 2) / n;
@@ -163,14 +222,24 @@ export function fitRibbing(
     const x = [],
       y = [],
       z = [];
-    for (const v of nearby(j, 8.4 * h)) {
-      const k = 3 * v;
-      if (dist2(p, i, p, k) < h * h * 9) mask[v] = 1;
-      if (!depth[v] || dot(ns.of(v), k, normal, 0) < 0.66) continue;
-      const r = along(p, k, q, k, normals, k) / h;
+    const patch = nearby(j, 8.4 * h);
+    for (let t = 0; t < patch.length; t++) {
+      const v = patch[t],
+        k = 3 * v;
+      const dx = p[k] - p[i],
+        dy = p[k + 1] - p[i + 1],
+        dz = p[k + 2] - p[i + 2];
+      if (dx * dx + dy * dy + dz * dz < h * h * 9) mask[v] = 1;
+      if (!depth[v]) continue;
+      ns.of(v);
+      const nx = normals[k],
+        ny = normals[k + 1],
+        nz = normals[k + 2];
+      if (nx * normal[0] + ny * normal[1] + nz * normal[2] < 0.66) continue;
+      const r = ((p[k] - q[k]) * nx + (p[k + 1] - q[k + 1]) * ny + (p[k + 2] - q[k + 2]) * nz) / h;
       if (Math.abs(r) > 0.74) continue;
-      x.push(along(p, k, p, i, ax, 0) / h);
-      y.push(along(p, k, p, i, ay, 0) / h);
+      x.push((dx * ax[0] + dy * ax[1] + dz * ax[2]) / h);
+      y.push((dx * ay[0] + dy * ay[1] + dz * ay[2]) / h);
       z.push(r);
     }
     const fit = wave(x, y, z);

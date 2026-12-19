@@ -184,6 +184,32 @@ describe('groups in shared scenes', () => {
 });
 
 describe('copying grouped parts', () => {
+  it('fills available suffixes in paste order, including names reserved by earlier copies', () => {
+    const scene = grouped();
+    for (const item of scene.parts) item.name = 'Bolt';
+    for (const group of scene.groups!) group.name = 'Limb';
+    const ids = scene.parts.map((item) => item.id);
+    const clipboard = captureComponents(scene, ids);
+    const existing = {
+      parts: [part('Bolt copy'), part('Bolt copy 3'), part('Bolt copy 5')],
+      groups: [],
+    };
+    const copies = instantiateComponents(clipboard, existing);
+    expect(copies.parts.map((item) => item.name)).toEqual(
+      [2, 4, 6, 7, 8].map((i) => 'Bolt copy ' + i),
+    );
+    expect(copies.groups.map((group) => group.name)).toEqual(['Limb copy', 'Limb copy 2']);
+    clipboard.nextOffset = 0;
+    const cut = instantiateComponents(clipboard, existing);
+    expect(cut.parts.map((item) => item.name)).toEqual([
+      'Bolt',
+      'Bolt copy 2',
+      'Bolt copy 4',
+      'Bolt copy 6',
+      'Bolt copy 7',
+    ]);
+    expect(cut.groups.map((group) => group.name)).toEqual(['Limb', 'Limb copy']);
+  });
   it('pastes a whole group as a new group, named like a copy', () => {
     const scene = grouped();
     const copies = instantiateComponents(captureComponents(scene, ['b', 'd']), scene);
@@ -211,6 +237,22 @@ describe('copying grouped parts', () => {
 describe('group commands', () => {
   beforeEach(() => {
     useEditor.setState({ scene: grouped(), selected: [], past: [], future: [] });
+  });
+  it('keeps locked members and only restores deleted parts to isolation on undo', () => {
+    const state = useEditor.getState;
+    state().patchParts(['d'], { locked: true });
+    state().isolate(['d', 'a', 'e']);
+    state().selectParts(['b', 'd', 'e']);
+    state().deleteSelected();
+    expect(state().scene.parts.map((p) => p.id)).toEqual(['a', 'c', 'd']);
+    expect(state().isolated).toEqual(['d', 'a']);
+    state().undo();
+    expect(state().isolated).toEqual(['d', 'a', 'b', 'e']);
+    state().selectParts(['c', 'e', 'd', 'b']);
+    state().redo();
+    expect(state().selected).toEqual(['c', 'd']);
+    expect(state().isolated).toEqual(['d', 'a']);
+    state().isolate(null);
   });
   it('selects a whole group from the viewport and one part from the list', () => {
     const state = useEditor.getState();

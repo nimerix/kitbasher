@@ -1,7 +1,7 @@
 import type { Forms } from './forms';
 import { supportGuides } from './guides';
 import type { Profiles } from './profiles';
-import { along, dot, ease, neighbourhood, rings, type Field, type Scan } from './scan';
+import { along, dot, ease, fieldBlur, neighbourhood, rings, type Field, type Scan } from './scan';
 
 /** On a smooth patch the measured principal curvatures predict the
  * change of normal across each edge. Check that prediction on the raw
@@ -68,27 +68,6 @@ function rollsBack(
   return angle < 0.6 || change < 0.57 * angle;
 }
 
-/** Diffuse a signal on the surface, reusing scratch across fields. */
-function blur(
-  { topology: { neighbourStart: start, neighbours: nb }, check }: Scan,
-  scratch: Float32Array,
-  values: Float32Array,
-  steps: number,
-) {
-  let a = values,
-    b = scratch;
-  for (let t = 0; t < steps; t++) {
-    if ((t & 7) === 0) check();
-    for (let v = 0; v < a.length; v++) {
-      let sum = 0;
-      for (let j = start[v]; j < start[v + 1]; j++) sum += a[nb[j]];
-      b[v] = a[v] * 0.2 + (0.8 * sum) / Math.max(1, start[v + 1] - start[v]);
-    }
-    [a, b] = [b, a];
-  }
-  if (a !== values) values.set(a);
-}
-
 /** In broad, unconstrained areas, test for a continuous change of
  * curvature before fairing. Return a correction for the low frequencies
  * that fairing removes. Keep the fitted boundaries and their walls. */
@@ -122,8 +101,7 @@ export function freeform(
   }
   const nearby = neighbourhood(scan);
   const smooth = new Float32Array(n),
-    roll = new Float32Array(n),
-    scratch = new Float32Array(n);
+    roll = new Float32Array(n);
   for (let v = 0; v < n; v++) {
     if (distance[v] < 9) continue;
     smooth[v] = continuity(scan, field, v);
@@ -135,8 +113,9 @@ export function freeform(
   // Require agreement along a stretch. One field counts curve samples
   // while the other covers a whole patch.
   const support = roll.slice();
-  blur(scan, scratch, support, 32);
-  blur(scan, scratch, smooth, 44);
+  const blur = fieldBlur(scan.topology, 0.2, scan.check);
+  blur(support, 32);
+  blur(smooth, 44);
   const release = new Uint8Array(n);
   for (let v = 0; v < n; v++) {
     const rolling = support[v] > 0.037 && smooth[v] > 0.57;
@@ -166,10 +145,10 @@ export function freeform(
       broad[v] = along(p, 3 * v, q, 3 * v, field.ns, 3 * v) / h;
       energy[v] = broad[v] ** 2;
     }
-    blur(scan, scratch, broad, 6);
+    blur(broad, 6);
     for (let v = 0; v < n; v++) broad[v] **= 2;
-    blur(scan, scratch, broad, 12);
-    blur(scan, scratch, energy, 18);
+    blur(broad, 12);
+    blur(energy, 18);
     const weight = energy;
     for (let v = 0; v < n; v++) {
       const ratio = broad[v] / (energy[v] + 0.00012);
@@ -177,7 +156,7 @@ export function freeform(
       const wave = ease((support[v] - 0.017) / 0.023) * ease((smooth[v] - 0.52) / 0.18);
       weight[v] = Math.max(slow, wave);
     }
-    blur(scan, scratch, weight, 7);
+    blur(weight, 7);
     for (let v = 0; v < n; v++) {
       const gain =
         detail *

@@ -29,8 +29,28 @@ ${publicPaths.map((path) => `  <url><loc>${site.origin}${path}</loc></url>`).joi
 </urlset>
 `;
 
+// Run the existing store dependency as soon as it and Three are ready.
+// A module script still waits for the document. The entry imports the
+// same URL, so both share a single store and a single sample scene.
+function orderWorkbenchScripts(document: Document) {
+  const app = document.querySelector('script[type="module"][src]');
+  if (!app) return;
+  for (const preload of document.querySelectorAll('link[rel="modulepreload"]')) {
+    const src = preload.getAttribute('href');
+    if (!src || !/\/assets\/editor-[\w-]{8}\.js$/.test(src)) continue;
+    const script = document.createElement('script');
+    script.setAttribute('type', 'module');
+    script.setAttribute('crossorigin', preload.getAttribute('crossorigin') ?? '');
+    script.setAttribute('src', src);
+    app.before(script);
+    preload.remove();
+    break;
+  }
+}
+
 export function renderPage(template: string, path: string, guide: string | null = null) {
   const { document } = parseHTML(template);
+  if (path === '/workbench/') orderWorkbenchScripts(document);
   let content = '';
   if (path === '/docs/') {
     const root = document.getElementById('root')!;
@@ -68,9 +88,20 @@ export async function writeSite(directory: string) {
     await write(guideAsset(id) + '.html', renderPage(template, '/docs/', id));
   }
   await write('docs/index.html', renderPage(template, '/docs/'));
+  const workbench = renderPage(await load('workbench/index.html'), '/workbench/');
+  await write('workbench/index.html', workbench);
+
+  // Use the entry's actual dependencies, including CSS. The home page can
+  // then request these without executing the editor or its optional tools.
+  const files = [
+    ...parseHTML(workbench).document.querySelectorAll(
+      'script[type="module"][src], link[rel="modulepreload"], link[rel="stylesheet"]',
+    ),
+  ].map((node) => node.getAttribute('src') ?? node.getAttribute('href'));
+  const home = parseHTML(renderPage(await load('index.html'), '/')).document;
+  home.querySelector('a.launch')!.setAttribute('data-prefetch', files.join(' '));
+  await write('index.html', home.toString());
   for (const [file, path] of [
-    ['index.html', '/'],
-    ['workbench/index.html', '/workbench/'],
     ['privacy.html', '/privacy'],
     ['404.html', '/404'],
   ]) {

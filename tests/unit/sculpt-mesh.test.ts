@@ -41,6 +41,60 @@ function mesh(positions: number[], corners?: number[]) {
 }
 
 describe('sculpt mesh', () => {
+  it.each([6, 48])('shares the strongest mask across a fan of %i separate corners', (count) => {
+    const ring = Array.from({ length: count }, (_, i) => {
+      const angle = (i * Math.PI * 2) / count;
+      return [3 * Math.cos(angle), 3 * Math.sin(angle), 0];
+    });
+    const source = mesh(ring.flatMap((v, i) => [0, 0, 0, ...v, ...ring[(i + 1) % count]]));
+    const weights = new Float32Array(3 * count);
+    weights[3] = 0.25;
+    weights[3 * (count - 1)] = 0.5;
+    const draft = new SculptMesh(source, identity, weights);
+    expect(draft.dab(dab(new Vector3(), { brush: 'mask', strength: 0.25, minEdge: 100 }))).toBe(
+      true,
+    );
+    const mask = draft.getMask();
+    expect(draft.dab(dab(new Vector3(), { minEdge: 100 }))).toBe(true);
+    const positions = draft.finish()!.getAttribute('position');
+    expect(positions.getZ(0)).toBeGreaterThan(0);
+    for (let i = 0; i < count; i++) {
+      expect(mask.slice(i * 3, i * 3 + 3)).toEqual(new Float32Array([0.75, 0, 0]));
+      expect(positions.getZ(i * 3)).toBe(positions.getZ(0));
+    }
+  });
+
+  it.each([8, 52])('preserves distinct corner normals on a %i-cell unindexed sheet', (side) => {
+    const sheet = new PlaneGeometry(12, 12, side, side).toNonIndexed();
+    const normals = sheet.getAttribute('normal');
+    for (let i = 0; i < normals.count; i++) normals.setXYZ(i, (i % 3) / 5, (i % 7) / 10, 1);
+    const indexed = sheet.clone().setIndex(Array.from({ length: normals.count }, (_, i) => i));
+    const mask = Float32Array.from({ length: normals.count }, (_, i) => (i % 5) / 8);
+    const deform = (source: BufferGeometry) => {
+      const draft = new SculptMesh(source, identity, mask);
+      expect(
+        draft.dab(
+          dab(new Vector3(), {
+            face: side * side + side,
+            radius: 12,
+            strength: 0.2,
+            minEdge: 100,
+          }),
+        ),
+      ).toBe(true);
+      return draft.finish()!;
+    };
+    const actual = deform(sheet);
+    const reference = deform(indexed);
+    for (const key of ['position', 'normal']) {
+      const bytes = (geometry: BufferGeometry) => {
+        const array = geometry.getAttribute(key).array;
+        return Buffer.from(array.buffer, array.byteOffset, array.byteLength);
+      };
+      expect(bytes(actual).equals(bytes(reference)), key).toBe(true);
+    }
+  });
+
   it('protects the full footprint of a large mask on a dense surface', () => {
     const segments = 200;
     const source = new PlaneGeometry(100, 100, segments, segments);
@@ -112,8 +166,14 @@ describe('sculpt mesh', () => {
         3,
       ),
     );
+    const original = source.getAttribute('color');
+    const colors = original.array.slice();
     const draft = new SculptMesh(source, identity);
+    expect(draft.geometry.getAttribute('color')).not.toBe(original);
+    expect(draft.geometry.getAttribute('color').array).toBe(original.array);
     expect(draft.dab(dab(new Vector3(0, 0, 0), { brush: 'mask' }))).toBe(true);
+    expect(draft.geometry.getAttribute('color').array).not.toBe(original.array);
+    expect(original.array).toEqual(colors);
     const output = draft.finish()!;
     const pos = output.getAttribute('position');
     const color = output.getAttribute('color');
@@ -160,6 +220,36 @@ describe('sculpt mesh', () => {
     const output = draft.finish()!;
     const corners = output.getIndex()!;
     expect([corners.getX(3), corners.getX(4), corners.getX(5)]).toEqual([3, 4, 5]);
+  });
+
+  it('keeps a third face at a seam out of the opposite pair', () => {
+    const source = mesh(
+      [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, 0, 1],
+      [0, 1, 2, 1, 0, 3, 1, 0, 4],
+    ).toNonIndexed();
+    const draft = new SculptMesh(source, identity);
+    expect(draft.dab(dab(new Vector3(), { radius: 2, minEdge: 100 }))).toBe(true);
+    const positions = draft.finish()!.getAttribute('position');
+    expect(positions.getZ(0)).toBeGreaterThan(0);
+    expect(positions.getZ(4)).toBe(0);
+    expect(positions.getZ(7)).toBe(0);
+  });
+
+  it('preserves folded indices without bridging a collapsed seam', () => {
+    const corners = [0, 1, 2, 0, 1, 1, 4, 3, 4];
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0], corners);
+    const draft = new SculptMesh(source, identity);
+    draft.prepare();
+    expect(Array.from(draft.geometry.index!.array)).toEqual(corners);
+    expect(draft.dab(dab(new Vector3(), { brush: 'mask', minEdge: 100 }))).toBe(true);
+    expect(draft.getMask()).toEqual(new Float32Array([1, 0, 0, 0, 0]));
+  });
+
+  it('counts a repeated edge on one collapsed face only once', () => {
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2, 1, 0, 1]).toNonIndexed();
+    const draft = new SculptMesh(source, identity);
+    expect(draft.dab(dab(new Vector3(), { brush: 'mask', minEdge: 100 }))).toBe(true);
+    expect(draft.getMask()).toEqual(new Float32Array([1, 0, 0, 0, 0, 0]));
   });
 
   it.each([false, true])(
@@ -259,6 +349,28 @@ describe('sculpt mesh', () => {
     expect(draft.clearMask()).toBe(true);
     expect(draft.getMask()).toEqual(new Float32Array(3));
     expect(draft.finish()).toBeNull();
+  });
+
+  it.each([
+    { faces: [0, 1, 3], mean: 0.5 },
+    { faces: [1, 0, 3], mean: (1 + 0.5 + 0.25) / 3 },
+    { faces: [1, 0, 3, 1, 0, 4], mean: (0.5 + 0.25 + 0.125) / 3 },
+    { faces: [1, 0, 0], mean: 0.5 },
+  ])('softens a mask only along valid edges with neighbors $faces', ({ faces, mean }) => {
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -1, 0, 0, -1, 1], [0, 1, 2, ...faces]);
+    const draft = new SculptMesh(source, identity, Float32Array.of(0, 1, 0.5, 0.25, 0.125));
+    draft.dab(dab(new Vector3(), { brush: 'mask', minEdge: 100, softenMask: true }));
+    expect(draft.getMask()[0]).toBe(Math.fround(mean));
+  });
+
+  it('keeps visiting vertices as the brush crosses the mesh on a long stroke', () => {
+    const source = mesh([0, 0, 0, 1, 0, 0, 0, 1, 0], [0, 1, 2]);
+    const draft = new SculptMesh(source, identity);
+    for (let i = 0; i < 300; i++) {
+      const point = new Vector3(i % 2, 0, 0);
+      draft.dab(dab(point, { brush: 'mask', minEdge: 100, strength: 1 / 256 }));
+    }
+    expect(draft.getMask()).toEqual(Float32Array.of(150 / 256, 150 / 256, 0));
   });
 
   it('can refine and sculpt a previously subdivided mask commit', () => {

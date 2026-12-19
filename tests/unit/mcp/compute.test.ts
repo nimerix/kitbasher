@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { BoxGeometry, SphereGeometry, Float32BufferAttribute } from 'three';
+import { BoxGeometry, CylinderGeometry, SphereGeometry, Float32BufferAttribute } from 'three';
 import { binaryGeometry } from '../../../src/core/geometry';
 import { MeshProcessor } from '../../../src/core/mesh-processing';
 import { DENSE_REMESH_RESOLUTION } from '../../../src/core/remesh-settings';
@@ -67,6 +67,23 @@ describe.skipIf(!nativeMeshExecutable())('native kernels', () => {
         if (expected.error !== null) expect(result.error).toBeCloseTo(expected.error, 6);
       }
     });
+  it.each([
+    [
+      'long thin triangles',
+      new CylinderGeometry(1, 1, 100, 32).rotateX(0.2).translate(4, 5, 6),
+      DENSE_REMESH_RESOLUTION,
+    ],
+    ['many short triangles', new BoxGeometry(10, 8, 12, 32, 32, 32), 32],
+  ] as const)('matches WASM remeshing on %s', async (_, geometry, resolution) => {
+    const mesh = binaryGeometry(geometry);
+    const options = { mode: 'remesh', resolution } as const;
+    const expected = await new MeshProcessor(mesh).process(options);
+    const result = await runCompute({ kind: 'process', mesh, options });
+    expect(result.backend).toBe('native');
+    const actual = binaryGeometry(restoreGeometry(result.geometry));
+    expect(actual.positions).toEqual(expected.mesh.positions);
+    expect(actual.indices).toEqual(expected.mesh.indices);
+  });
   it('rejects invalid native indices and supports cancellation', async () => {
     const mesh = binaryGeometry(new BoxGeometry());
     await expect(

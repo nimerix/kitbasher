@@ -17,10 +17,20 @@ describe('numeric Boolean topology', () => {
         3,
       ),
     );
+    // Repeated vertices and self edges in deliberately non-manifold fans.
+    const fans = unusual.clone();
+    let seed = 31;
+    fans.setIndex(
+      Array.from({ length: 3000 }, () => {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        return seed % fans.attributes.position.count;
+      }),
+    );
     for (const g of [
       new BoxGeometry(10, 8, 6, 12, 8, 6),
       new SphereGeometry(10, 40, 24),
       unusual,
+      fans,
     ]) {
       for (const geometry of [g, g.index ? g.toNonIndexed() : g]) {
         const original = new HalfEdgeMap() as NumericHalfEdgeMap;
@@ -99,6 +109,62 @@ describe('prepared Boolean cache', () => {
         brushes.forEach((brush) => brush.geometry.dispose());
         processor.dispose();
       }
+  });
+  it('matches all upstream buffers through three dense indexed, expanded and reflected operands', () => {
+    const models = [
+      new BoxGeometry(14, 11, 10, 20, 20, 20),
+      new SphereGeometry(8, 64, 40),
+      new BoxGeometry(10, 12, 9, 20, 20, 20),
+    ];
+    const inputs = models.map((geometry, i) => ({
+      create: () =>
+        bakedPartGeometry(
+          {
+            geometry,
+            id: String(i),
+            name: 'Dense',
+            position: [i * 2.1, i * 0.8, i * -0.91],
+            quaternion: [0, 0, 0, 1],
+            scale: [i === 2 ? -1 : 1, 1, 1],
+            color: ['#aabbcc', '#ddff00', '#115577'][i],
+            locked: false,
+            visible: true,
+            source: 'test',
+          },
+          true,
+        ),
+    }));
+    for (const [operation, code] of [
+      ['union', ADDITION],
+      ['subtract', SUBTRACTION],
+      ['intersect', INTERSECTION],
+    ] as const) {
+      const evaluator = new Evaluator();
+      evaluator.attributes = ['position', 'normal', 'color'];
+      evaluator.useGroups = false;
+      const brushes = inputs.map((input) => new Brush(input.create()));
+      brushes.forEach((b) => b.updateMatrixWorld(true));
+      const middle = evaluator.evaluate(brushes[0], brushes[1], code);
+      const expected = evaluator.evaluate(middle, brushes[2], code);
+      const processor = new BooleanProcessor(0);
+      const actual = processor.evaluate(inputs, operation);
+      const reference = binaryGeometry(expected.geometry);
+      const result = binaryGeometry(actual);
+      for (const key of ['positions', 'indices', 'normals', 'colors'] as const) {
+        const a = result[key]!,
+          b = reference[key]!;
+        expect(a.constructor).toBe(b.constructor);
+        expect(
+          Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(
+            Buffer.from(b.buffer, b.byteOffset, b.byteLength),
+          ),
+        ).toBe(true);
+      }
+      actual.dispose();
+      for (const b of [...brushes, middle, expected]) b.geometry.dispose();
+      processor.dispose();
+    }
+    models.forEach((model) => model.dispose());
   });
   it('reuses inputs, invalidates by key and owns separate result buffers', () => {
     const processor = new BooleanProcessor();

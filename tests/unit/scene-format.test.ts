@@ -11,9 +11,21 @@ import {
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { strFromU8, unzipSync } from 'fflate';
 import { export3mf, exportStl } from '../../src/core/files';
+import { computedNormals } from '../../src/core/mesh-arrays';
+import {
+  encodeValues,
+  packedPositionReader,
+  matchesFlatNormals,
+  positionTable,
+} from '../../src/core/packing-kernel';
+import { indexedNormals, indicesInRange } from '../../src/core/topology-kernel';
 import { validatePacked } from '../../src/core/mesh-pack';
 import {
+  appendGeometry,
+  assertReadable,
   parseScene,
+  rawGeometryLength,
+  readMeshGroup,
   readSceneFile,
   sceneFileBlob,
   sceneSubset,
@@ -235,6 +247,26 @@ describe('binary scene files', () => {
     expect(header.parts[0].geometry).toBe(0);
   });
 
+  it('concatenates many small sections without padding, reordering or changing the bytes', async () => {
+    const parts = Array.from({ length: 150 }, (_, i) => {
+      const shape = triangle().translate(i, -i, 0);
+      if (i % 2) shape.setIndex([0, 1, 2]);
+      return part(String(i), shape);
+    });
+    const saved = await sceneFileBlob(scene(parts));
+    const { header, bytes, bodyStart } = await open(saved);
+    const expected = new Blob(
+      parts.flatMap(({ geometry }) => [
+        values(geometry, 'position') as Float32Array<ArrayBuffer>,
+        ...(geometry.index ? [new Uint16Array([0, 1, 2])] : []),
+      ]),
+    );
+    expect(header.bodyLength).toBe(expected.size);
+    expect(bytes.subarray(bodyStart)).toEqual(new Uint8Array(await expected.arrayBuffer()));
+    const restored = await readSceneFile(saved);
+    expect(restored.parts.map((p) => p.id)).toEqual(parts.map((p) => p.id));
+  });
+
   it('stores a shared mesh once and keeps it shared after reopening', async () => {
     const shared = new BoxGeometry(10, 10, 10);
     const single = await sceneFileBlob(scene([part('a', shared)]));
@@ -244,6 +276,27 @@ describe('binary scene files', () => {
     const restored = await readSceneFile(copies);
     expect(new Set(restored.parts.map((p) => p.geometry)).size).toBe(1);
   });
+
+  it.each([2, 3])(
+    'reads adjacent version %i attributes together and keeps each buffer transferable',
+    async (version) => {
+      const source = scene(Array.from({ length: 80 }, (_, i) => part(String(i))));
+      const file = version === 2 ? rawSceneFile(source) : await sceneFileBlob(source);
+      const reads = vi.spyOn(file, 'slice');
+      const actual = await readSceneFile(file);
+      // Prefix, header, then one bounded read for all these small meshes.
+      expect(reads).toHaveBeenCalledTimes(3);
+      const first = actual.parts[0].geometry;
+      const positions = values(first, 'position');
+      structuredClone(positions, { transfer: [positions.buffer] });
+      expect(positions.byteLength).toBe(0);
+      expect(values(first, 'normal')).toEqual(values(source.parts[0].geometry, 'normal'));
+      expect(values(actual.parts[1].geometry, 'position')).toEqual(
+        values(source.parts[1].geometry, 'position'),
+      );
+      expect(first.index?.array).toEqual(source.parts[0].geometry.index?.array);
+    },
+  );
 
   it('only writes the meshes of the parts it is given', async () => {
     const included = part('a');
@@ -265,6 +318,29 @@ describe('binary scene files', () => {
       0, 0, 0, 1, 0, 0, 0, 1, 0,
     ]);
     expect(Array.from(restored.index!.array)).toEqual([0, 1, 2]);
+  });
+
+  it('budgets raw attributes after conversion and reads grouped bodies in one window', async () => {
+    const first = triangle().setIndex(new BufferAttribute(new Uint16Array([0, 1, 2]), 1));
+    const buffer = new InterleavedBuffer(new Float32Array([0, 0, 0, 9, 1, 0, 0, 9, 0, 1, 0, 9]), 4);
+    const second = new BufferGeometry()
+      .setAttribute('position', new InterleavedBufferAttribute(buffer, 3, 0))
+      .setAttribute('color', new BufferAttribute(new Uint8Array(9).fill(255), 3, true))
+      .setIndex(new BufferAttribute(new Uint8Array([0, 1, 2]), 1));
+    const body: BlobPart[] = [];
+    const layouts = [first, second, new BoxGeometry()].map((geometry) => {
+      const { layout, end } = appendGeometry(geometry, body, 0);
+      expect(rawGeometryLength(geometry)).toBe(end);
+      return layout;
+    });
+    const blob = new Blob(body);
+    const reads = vi.spyOn(blob, 'slice');
+    const [a, b, c] = await readMeshGroup(blob, layouts);
+    expect(reads).toHaveBeenCalledTimes(1);
+    expect(a.index?.array).toEqual(new Uint16Array([0, 1, 2]));
+    expect(b.index?.array).toEqual(new Uint32Array([0, 1, 2]));
+    expect(b.getAttribute('color').array).toEqual(new Float32Array(9).fill(1));
+    expect(c.getAttribute('normal').count).toBe(24);
   });
 
   it('computes normals for meshes saved without them', async () => {
@@ -351,6 +427,289 @@ describe('binary scene files', () => {
 });
 
 describe('packed meshes', () => {
+  it('checks unsigned index ranges at tile boundaries and in the incomplete final vector', () => {
+    for (const ArrayType of [Uint16Array, Uint32Array]) {
+      const full = 2 ** (8 * ArrayType.BYTES_PER_ELEMENT);
+      const ids = new ArrayType(2 ** 18 + 5).subarray(2);
+      ids.fill(full - 2);
+      expect(indicesInRange(ids, full - 1)).toBe(true);
+      for (const at of [0, 65535, 65536, 131071, 131072, ids.length - 1]) {
+        ids[at] = full - 1;
+        expect(indicesInRange(ids, full - 1)).toBe(false);
+        expect(indicesInRange(ids, full)).toBe(true);
+        ids[at] = full - 2;
+      }
+    }
+    expect(indicesInRange([1.5], 3)).toBe(false);
+    expect(indicesInRange(new Uint32Array([0]), NaN)).toBe(false);
+    expect(indicesInRange(new Uint16Array([2]), 2.5)).toBe(false);
+    expect(indicesInRange([-1], 3)).toBe(false);
+    expect(indicesInRange(new Float32Array([NaN]), 3)).toBe(false);
+  });
+
+  it('allows up to three quarters distinct positions in an indexed packing sample', async () => {
+    const count = 65536;
+    const input = new Uint32Array(count * 3);
+    for (let i = 0; i < count * 0.75; i++) input[i * 3] = i;
+    const check = () => positionTable(input, async () => {}, 'sample');
+    expect((await check())?.distinct.length).toBe(3 * count * 0.75);
+    // Negative zero in the last triple is a new bit pattern.
+    input[input.length - 1] = 0x80000000;
+    expect(await check()).toBeUndefined();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(await check()).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('computes exact indexed normals across tiles and samples with late contributions', () => {
+    for (const ArrayType of [Uint16Array, Uint32Array]) {
+      const count = ArrayType === Uint16Array ? 48501 : 70501;
+      const points = new Float32Array(count * 3 + 2).subarray(2);
+      for (let i = 0; i < points.length; i++) points[i] = i % 31 ? Math.sin(i) : -0;
+      const ids = new ArrayType(10 * 3 * 16384 + 4).subarray(1);
+      for (let i = 0; i < ids.length; i++) ids[i] = 1 + ((i * 19) % (count - 1));
+      ids.set([0, 1, 2, 5, 5, 9, 12, 1, 12]);
+      ids.set([count - 1, 0, 4000], ids.length - 3);
+      for (const length of [3, 9216, points.length]) {
+        const actual = new Float32Array(length);
+        expect(indexedNormals(points, ids, actual)).toBe(true);
+        vi.stubGlobal('WebAssembly', undefined);
+        try {
+          expect(same(actual, computedNormals(points, ids, length))).toBe(true);
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      }
+      const unchanged = new Float32Array(3).fill(13);
+      ids[ids.length - 1] = count;
+      expect(indexedNormals(points, ids, unchanged)).toBe(false);
+      expect(Array.from(unchanged)).toEqual([13, 13, 13]);
+    }
+  });
+
+  it('keeps first-seen IDs across shared edges, repeated lookups and tile boundaries', async () => {
+    const strip = 3 * 8192 * 2;
+    const ids = new Uint32Array(2 * strip + 3 * 8192 + 13 * 3);
+    ids.set([0, 1, 2]);
+    let next = 3;
+    for (let i = 3; i < strip; i += 3) {
+      ids.set(i % 2 ? [ids[i - 2], next++, ids[i - 1]] : [ids[i - 1], ids[i - 2], next++], i);
+    }
+    // A lookup made ahead of time can see an empty slot even when an
+    // immediately preceding vertex will fill it with the same position.
+    for (let i = strip; i < ids.length; i += 2) {
+      ids[i] = next++;
+      if (i + 1 < ids.length) ids[i + 1] = ids[i];
+    }
+    const positions = new Uint32Array(ids.length * 3);
+    for (let i = 0; i < ids.length; i++) positions[i * 3 + 2] = ids[i];
+    const table = (await positionTable(positions, async () => {}))!;
+    expect(table.distinct.length).toBe(3 * next);
+    expect(table.map.every((id, i) => id === ids[i])).toBe(true);
+  });
+
+  it('checks every stored normal component across the last partial tile', () => {
+    const faces = 8193;
+    const points = new Float32Array(9 * faces);
+    for (let face = 0; face < faces; face++) {
+      points.set([0, 0, 0, 1, 0, 0, 0, 1, 0], face * 9);
+    }
+    const normals = computedNormals(points);
+    expect(matchesFlatNormals(points, normals, 0)).toBe(true);
+    for (let i = normals.length - 9; i < normals.length; i++) {
+      const original = normals[i];
+      normals[i] = original + 0.00099;
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBe(true);
+      normals[i] = original + 0.00101;
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBe(false);
+      normals[i] = NaN;
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBe(false);
+      normals[i] = original;
+    }
+    normals[0] = normals[1] = 0.0008;
+    expect(matchesFlatNormals(points, normals, 1e-3)).toBe(false);
+  });
+
+  it('keeps packed bytes identical with the compiled path and the portable fallback', async () => {
+    const dense = scan(192);
+    const points = values(dense, 'position');
+    const normals = values(dense, 'normal');
+    // A collapsed triangle, followed by corners differing in the sign of zero.
+    points.set([1, 2, 3, 1, 2, 3, 1, 2, 3, 0, 1, 2, -0, 1, 2, 0, 2, 1]);
+    dense.computeVertexNormals();
+    normals[0] = 1;
+    normals[normals.length - 2] += 0.00095;
+    const bits = new Uint32Array(points.buffer);
+    const pause = vi.fn(async () => {});
+    const table = await positionTable(bits, pause);
+    expect(table?.map.length).toBe(points.length / 3);
+    expect(table!.map[3]).not.toBe(table!.map[4]);
+    expect(pause).toHaveBeenCalled();
+    expect(matchesFlatNormals(points, normals, 1e-3)).toBe(true);
+    const smooth = dense.clone();
+    const altered = values(smooth, 'normal');
+    altered[altered.length - 2] += 0.0001;
+    expect(matchesFlatNormals(points, altered, 1e-3)).toBe(false);
+    const unique = dense.clone();
+    const mesh = values(unique, 'position');
+    for (let i = 0; i < mesh.length; i += 3) mesh[i] = i;
+    expect(await positionTable(new Uint32Array(mesh.buffer), pause)).toBeUndefined();
+    const file = () =>
+      sceneFileBlob(scene([dense, smooth, unique].map((g, i) => part(String(i), g.clone()))));
+    const fast = await file();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(await positionTable(bits, pause)).toBeNull();
+      expect(matchesFlatNormals(points, normals, 1e-3)).toBeNull();
+      expect(packedPositionReader(points.length / 3, table!.distinct.length / 3)).toBeNull();
+      const portable = await file();
+      expect(
+        Buffer.from(await fast.arrayBuffer()).equals(Buffer.from(await portable.arrayBuffer())),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('encodes independent position map blocks across predictor and byte boundaries', async () => {
+    await MeshoptEncoder.ready;
+    const { map, encodeMap } = (await positionTable(new Uint32Array(3 * 2 ** 17), async () => {}))!;
+    const jumps = [0, 29, 59, 28, 31, 32, 127, 128, 2048, 4096, 2 ** 21, 3_000_000];
+    for (let i = 0; i < map.length; i++) map[i] = jumps[i % jumps.length];
+    const first = encodeMap(0, map.length);
+    for (const [start, count] of [
+      [7, 1],
+      [3, 65536],
+      [0, map.length],
+    ]) {
+      const bytes = new Uint8Array(map.buffer, map.byteOffset + 4 * start, 4 * count);
+      const encoded = start === 0 ? first : encodeMap(start, count);
+      expect(
+        Buffer.from(encoded!).equals(
+          Buffer.from(MeshoptEncoder.encodeIndexSequence(bytes, count, 4)),
+        ),
+      ).toBe(true);
+    }
+    expect(encodeMap(-1, 1)).toBeNull();
+    expect(encodeMap(1, map.length)).toBeNull();
+    expect(encodeMap(0, NaN)).toBeNull();
+  });
+
+  it('reproduces each meshoptimizer vertex block tail and keeps earlier output intact', async () => {
+    await MeshoptEncoder.ready;
+    let state = 72942;
+    const bytes = new Uint8Array(12 * (4096 + 255) + 5).subarray(5);
+    // Each column mixes zero groups, bit-packed groups, spills and literals.
+    for (let i = 0; i < bytes.length; i++) {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
+      const bits = (Math.floor(i / (16 * 12)) + (i % 12)) % 9;
+      bytes[i] = (bytes[i - 12] ?? 0) + ((state >>> 24) & ((1 << bits) - 1));
+    }
+    const whole = encodeValues(bytes);
+    for (let tail = 0; tail < 256; tail++) {
+      const count = 4096 + tail;
+      const block = bytes.subarray(0, count * 12);
+      const packed = tail === 255 ? whole : encodeValues(block);
+      const reference = MeshoptEncoder.encodeVertexBufferLevel(block, count, 12, 1, 1);
+      expect(Buffer.from(packed!).equals(Buffer.from(reference))).toBe(true);
+    }
+    expect(encodeValues(bytes.subarray(1))).toBeNull();
+    expect(encodeValues(bytes.subarray(0, 36))).toBeNull();
+  });
+
+  it('encodes in the spent hash buckets only when the block fits', async () => {
+    await MeshoptEncoder.ready;
+    const repeated = new Uint32Array(3 * 2 ** 17);
+    for (let i = 0; i < 2 ** 16; i++) {
+      repeated[3 * i] = i;
+      repeated[3 * (i + 2 ** 16)] = i;
+    }
+    const table = (await positionTable(repeated, async () => {}))!;
+    const { distinct } = table;
+    const all = new Uint8Array(distinct.buffer, distinct.byteOffset, distinct.byteLength);
+    expect(table.encodePositions(all)).toBeNull();
+    expect(table.encodePositions(new Uint8Array(12))).toBeNull();
+    const block = all.subarray(12, 12 * 32769);
+    const packed = table.encodePositions(block)!;
+    table.encodeMap(0, table.map.length);
+    const reference = MeshoptEncoder.encodeVertexBufferLevel(block, 32768, 12, 1, 1);
+    expect(Buffer.from(packed).equals(Buffer.from(reference))).toBe(true);
+    expect(distinct).toEqual(repeated.subarray(0, distinct.length));
+  });
+
+  it('expands tiles in place with exact flat normals and checks every corner id', async () => {
+    const points = values(scan(192), 'position');
+    points.set([0, 1, 0, -0, 1, 0, 1, 2, 3]);
+    const table = (await positionTable(new Uint32Array(points.buffer), async () => {}))!;
+    const count = table.map.length;
+    const distinct = table.distinct.length / 3;
+    const reader = packedPositionReader(count, distinct)!;
+    new Uint32Array(reader.distinct.buffer, reader.distinct.byteOffset, table.distinct.length).set(
+      table.distinct,
+    );
+    const restored = new Float32Array(points.length);
+    const ids = new Uint32Array(restored.buffer, count * 8, count);
+    ids.set(table.map);
+    const result = reader.expand(ids, restored)!;
+    expect(result.next).toBe(distinct);
+    expect(same(restored, points)).toBe(true);
+    expect(same(result.normals!, computedNormals(points))).toBe(true);
+
+    // An unused id must prevent taking the bounds from the shared table.
+    ids.set(table.map);
+    for (let i = 0; i < count; i++) if (ids[i] === 1) ids[i] = 2;
+    expect(reader.expand(ids, restored)?.next).toBe(1);
+    ids.set(table.map);
+    ids[count - 1] = distinct;
+    expect(reader.expand(ids, restored)).toBeUndefined();
+    expect(reader.expand(ids.subarray(1), restored)).toBeUndefined();
+    expect(packedPositionReader(count - 1, distinct)).toBeNull();
+    expect(packedPositionReader(count, count + 1)).toBeNull();
+    expect(packedPositionReader(12_000_000, 12_000_000)).toBeNull();
+  });
+
+  it('expands positions without synthesizing normals for stored and indexed attributes', async () => {
+    // Deliberately uneven vertex count. Indexed input groups indices into faces.
+    const count = 100_001;
+    const reader = packedPositionReader(count, 3, false)!;
+    const ids = Uint32Array.from({ length: count }, (_, i) => i % 3);
+    reader.distinct.set([1, 2, -0, -4, 5, 6, 0, 8, 9]);
+    const restored = new Float32Array(count * 3);
+    const result = reader.expand(ids, restored)!;
+    expect(result.normals).toBeUndefined();
+    expect(result.next).toBe(3);
+    expect(restored.slice(0, 9)).toEqual(reader.distinct);
+    expect(restored.slice(-6)).toEqual(reader.distinct.slice(0, 6));
+    ids[count - 1] = 3;
+    expect(reader.expand(ids, restored)).toBeUndefined();
+  });
+
+  it('bounds only the expanded positions when a file has unused distinct values', async () => {
+    const box = new BoxGeometry(10, 4, 7).toNonIndexed();
+    const { bytes, header, bodyStart } = await open(sceneFileBlob(scene([part('a', box)])));
+    const layout = header.geometries[0];
+    const corners = Uint32Array.from({ length: 36 }, (_, i) => i % 3);
+    const map = MeshoptEncoder.encodeIndexSequence(
+      new Uint8Array(corners.buffer),
+      corners.length,
+      4,
+    );
+    const size = layout.positions.blocks.reduce((n, [, length]) => n + length, 0);
+    const positions = bytes.slice(bodyStart, bodyStart + size);
+    layout.positions.map = [[corners.length, map.length]];
+    header.bodyLength = layout.length = size + map.length;
+    const file = binarySceneFile(3, header, [positions, map.slice()]);
+    const { geometry } = (await readSceneFile(file)).parts[0];
+    const reference = geometry.clone();
+    reference.computeBoundingBox();
+    reference.computeBoundingSphere();
+    expect(geometry.boundingBox).toEqual(reference.boundingBox);
+    expect(geometry.boundingSphere).toEqual(reference.boundingSphere);
+  });
+
   it('stores each position once and puts every vertex back in place', async () => {
     const box = new BoxGeometry(3, 4, 5).toNonIndexed();
     const { layout, geometry } = await reopened(box);
@@ -538,6 +897,45 @@ describe('packed meshes', () => {
     const model = (document: SceneDocument) =>
       strFromU8(unzipSync(export3mf(document, document.parts))['3D/3dmodel.model']);
     expect(model(restored)).toBe(model(original));
+  });
+
+  it('shares live mesh blobs between different headers and discards unreadable ones', async () => {
+    const source = new PlaneGeometry(10, 10, 128, 128);
+    const original = scene([part('a', source)]);
+    const moved = scene([part('b', source, [1, 2, 3])]);
+    // Keep the chunks alive so the test does not depend on GC timing.
+    const chunks: Blob[] = [];
+    const NativeBlob = Blob;
+    vi.stubGlobal(
+      'Blob',
+      class extends NativeBlob {
+        constructor(parts?: BlobPart[], options?: BlobPropertyBag) {
+          super(parts, options);
+          if (!options && this.size >= 256 * 1024) chunks.push(this);
+        }
+      },
+    );
+    try {
+      const first = await sceneFileBlob(original);
+      const second = await sceneFileBlob(moved);
+      expect(chunks).toHaveLength(1);
+      expect((await readSceneFile(first)).parts[0].position).toEqual([0, 0, 0]);
+      expect((await readSceneFile(second)).parts[0].position).toEqual([1, 2, 3]);
+      vi.spyOn(second, 'slice').mockImplementationOnce(() => {
+        throw new Error('Backing store unavailable');
+      });
+      await expect(assertReadable(second)).rejects.toThrow('Backing store unavailable');
+      const retry = await sceneFileBlob(moved);
+      expect(chunks).toHaveLength(2);
+      vi.stubGlobal('WeakRef', undefined);
+      const direct = await sceneFileBlob(moved);
+      expect(chunks).toHaveLength(2);
+      const bytes = Buffer.from(await second.arrayBuffer());
+      for (const file of [retry, direct])
+        expect(bytes.equals(Buffer.from(await file.arrayBuffer()))).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('packs each mesh once, and never one that came from a file', async () => {

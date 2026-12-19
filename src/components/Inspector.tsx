@@ -29,10 +29,11 @@ import {
 import { Euler, Quaternion, Vector3 } from 'three';
 import { executeEditorCommand } from '../core/commands';
 import { snapHoldsPosition, useEditor } from '../core/store';
+import { partIds } from '../core/part-tree';
 import { useAssembly } from '../hooks/useAssembly';
 import { useShortcut } from '../core/preferences';
-import { isJointConnected, translationIsPinned } from '../core/constraints';
-import { solveAlignment } from '../core/alignment';
+import { isJointConnected, pinnedTranslations } from '../core/constraints';
+import { editorAlignment } from '../core/alignment';
 import { clipNote } from '../core/clipping';
 import {
   degrees,
@@ -114,7 +115,10 @@ function KeepConnectedToggle({
 function EditorColor({ parts }: { parts: Part[] }) {
   const mode = useEditor((s) => s.view.partColors),
     scene = useEditor((s) => s.scene.parts);
-  const distinct = useMemo(() => distinctColors(scene), [scene]);
+  const distinct = useMemo(
+    () => (mode === 'distinct' ? distinctColors(scene) : undefined),
+    [mode, scene],
+  );
   const ids = parts.map((p) => p.id);
   const colors = new Set(parts.map((p) => p.displayColor));
   const shared = colors.size === 1 ? parts[0].displayColor : undefined;
@@ -141,7 +145,7 @@ function EditorColor({ parts }: { parts: Part[] }) {
           <ColorControl
             key={ids.join()}
             label="Part editor color"
-            value={shared ?? swatchColors(parts[0], mode, distinct.get(parts[0].id))[0]}
+            value={shared ?? swatchColors(parts[0], mode, distinct?.get(parts[0].id))[0]}
             text={colors.size > 1 ? 'Mixed' : shared ? shared.toUpperCase() : 'None'}
             onChange={(color, checkpoint) =>
               useEditor.getState().setDisplayColor(ids, color, checkpoint)
@@ -171,7 +175,7 @@ function PartProperties({ part }: { part: Part }) {
   const joint = joints.find((j) => j.childId === part.id),
     children = joints.filter((j) => j.parentId === part.id);
   const activeJoint = joint && isJointConnected(joint) ? joint : undefined;
-  const pinned = translationIsPinned(parts, joints, part.id);
+  const pinned = pinnedTranslations(parts, joints).has(part.id);
   const pivotSnap = useEditor((s) => snapHoldsPosition(s, part.id));
   const parent = activeJoint ? parts.find((p) => p.id === activeJoint.parentId) : undefined;
   const jointBase =
@@ -531,7 +535,7 @@ function AssemblyInspector() {
   const preview = useMemo(() => {
     if (isJoint || !enoughPairs || op.pending || painting) return null;
     try {
-      return { result: solveAlignment(scene, op, clip), error: null };
+      return { result: editorAlignment(scene, op, clip), error: null };
     } catch (error) {
       return { result: null, error: (error as Error).message };
     }
@@ -1058,7 +1062,7 @@ export function Inspector({ onClose }: { onClose: () => void }) {
             </div>
             <div className="multi-selection-appearance">
               <Section title="Appearance">
-                <EditorColor parts={parts.filter((p) => selected.includes(p.id))} />
+                <EditorColor parts={parts.filter((p) => partIds(selected).has(p.id))} />
               </Section>
             </div>
           </>

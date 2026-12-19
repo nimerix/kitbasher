@@ -1,12 +1,16 @@
 import { remapTriangles } from './refine-cut';
+import type { ReconstructionPreview } from './reconstruct/preview';
 import { reconstruct } from './reconstruct';
 import {
   type RefineMesh,
   type RefineTopology,
-  buildTopology,
+  rebuildTopology,
   cloneRefineMesh,
   moveVertex,
+  sharedNormalAxes,
 } from './refine-mesh';
+import { normalPairs, filterPairs, filterTiles, faceNormals, faceCentres } from './refine-filter';
+import { depthKernel, sharpenKernel } from './refine-kernel';
 import { foldedFanTest, repairScanFolds } from './refine-folds';
 import { exclusionWeights } from './refine-exclude';
 import { squareCorners } from './refine-square';
@@ -173,6 +177,7 @@ export function cleanSurface(
   input: CleanInput,
   report: (fraction: number) => void = () => {},
   signal?: AbortSignal,
+  preview?: ReconstructionPreview,
 ): CleanResult {
   const plan = cleanPlan(input, step);
   const check = () => {
@@ -207,6 +212,7 @@ export function cleanSurface(
       progress,
       check,
       {
+        preview,
         repairFolds: input.repairFolds,
         paint: blend ? free : undefined,
         wholePart: input.triangles === null,
@@ -404,6 +410,7 @@ function freeVertices(
   if (inside && painted) for (const t of painted) if (t < mesh.triangleCount) inside[t] = 1;
   const free = new Uint8Array(mesh.weldedCount);
   const region = new Uint8Array(mesh.weldedCount);
+  const aligned = painted ? null : sharedNormalAxes(mesh);
   const doublesBack = foldedFanTest(mesh, topology, allowSliver);
   for (let v = 0; v < mesh.weldedCount; v++) {
     const from = triangleStart[v],
@@ -423,7 +430,7 @@ function freeVertices(
       free[v] = 1;
   }
   for (let v = 0; v < mesh.weldedCount; v++) {
-    if (!region[v] || !doublesBack(v)) continue;
+    if (!region[v] || aligned?.[v] || !doublesBack(v)) continue;
     free[v] = 0;
     for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) {
       const u = neighbours[i];
@@ -457,9 +464,11 @@ function cleanPass(
   check();
   report(0.05);
   const { count, weight } = work;
-  const start = new Float64Array(count * 3);
-  for (let i = 0; i < count; i++)
-    for (let a = 0; a < 3; a++) start[i * 3 + a] = mesh.position[work.vertex[i] * 3 + a];
+  const complete = count === mesh.weldedCount;
+  const start = complete ? mesh.position.subarray(0, count * 3) : new Float64Array(count * 3);
+  if (!complete)
+    for (let i = 0; i < count; i++)
+      for (let a = 0; a < 3; a++) start[i * 3 + a] = mesh.position[work.vertex[i] * 3 + a];
   let position = start.slice();
   const blend = (from: Float64Array, amount: number) => {
     for (let i = 0; i < count; i++)
@@ -473,12 +482,10 @@ function cleanPass(
     const after = plan.sharpen ? Math.max(settleRounds, plan.rounds - before) : 0;
     const smooth = (rounds: number, from: number, to: number) => {
       if (!rounds) return;
-      let done = 0;
-      const normals = filterNormals(work, position, rounds, () => {
+      filterAndFit(work, position, rounds, fitRounds, (fraction) => {
         check();
-        report(from + ((to - from) * ++done) / (rounds + 2));
+        report(from + ((to - from) * fraction * rounds) / (rounds + 2));
       });
-      fitToNormals(work, position, normals, fitRounds);
       check();
       report(to);
     };
@@ -502,29 +509,35 @@ function cleanPass(
   }
   check();
   const reduced = new Uint8Array(count);
-  holdFolds(work, start, position, reduced, polishing);
+  const guardedNormals = holdFolds(work, start, position, reduced, polishing);
   report(0.97);
+  if (!polishing) work.pairs = null;
   const flipped =
     finish && (plan.rounds || plan.sharpen)
-      ? alignEdges(work, start, position)
+      ? alignEdges(work, start, position, guardedNormals)
       : new Uint32Array(0);
   if (polishing) {
     check();
-    if (flipped.length) indexFaces(work.corners, work.faceStart, work.faces);
+    if (flipped.length) {
+      // The original row lists may belong to the source mesh.
+      const rows = indexFaces(work.corners, count);
+      work.faceStart = rows.faceStart;
+      work.faces = rows.faces;
+      work.pairs = normalPairs(work.faceStart, work.faces, work.corners, work.pairs?.kernel);
+    }
     const aligned = position.slice();
-    let done = 0;
-    const normals = filterNormals(
+    filterAndFit(
       work,
       position,
       polishRounds,
-      () => {
+      polishFitRounds,
+      (fraction) => {
         check();
-        onProgress(0.6 + (0.35 * ++done) / polishRounds);
+        onProgress(0.6 + 0.35 * fraction);
       },
       polishRange,
+      (normals) => evenSpacing(work, position, normals, step / 3),
     );
-    evenSpacing(work, position, normals, step / 3);
-    fitToNormals(work, position, normals, polishFitRounds);
     check();
     blend(aligned, plan.polish);
     holdFolds(work, aligned, position, reduced, true);
@@ -542,17 +555,22 @@ function cleanPass(
     held,
   };
   if (flipped.length) {
-    // Each flipped triangle takes its corners' geometry vertices from the two it was made from,
-    // which `alignEdges` carried along in `work.geometry`.
-    const order = Array.from(flipped).sort((a, b) => work.triangle[a] - work.triangle[b]);
-    result.triangles = Uint32Array.from(order, (f) => work.triangle[f]);
-    result.corners = new Uint32Array(order.length * 3);
-    order.forEach((f, i) => result.corners.set(work.geometry.subarray(f * 3, f * 3 + 3), i * 3));
+    // Both lists are in ascending triangle order. Copy each changed
+    // geometry corner once to the patch and once to the topology input.
+    result.triangles = new Uint32Array(flipped.length);
+    result.corners = new Uint32Array(flipped.length * 3);
     const corners = mesh.corners.slice(0, mesh.triangleCount * 3);
-    result.triangles.forEach((t, i) =>
-      corners.set(result.corners.subarray(i * 3, i * 3 + 3), t * 3),
-    );
-    result.topology = buildTopology({ ...mesh, corners });
+    for (let i = 0; i < flipped.length; i++) {
+      const f = flipped[i],
+        t = work.triangle[f];
+      result.triangles[i] = t;
+      for (let k = 0; k < 3; k++) {
+        const v = work.geometry[f * 3 + k];
+        result.corners[i * 3 + k] = v;
+        corners[t * 3 + k] = v;
+      }
+    }
+    result.topology = rebuildTopology({ ...mesh, corners }, mesh, topology);
   }
   onProgress(1);
   // The working set is in ascending welded order, so the moved list is too.
@@ -574,6 +592,7 @@ const changed = (a: Float64Array, b: Float64Array, i: number) =>
  * `fixed` marks the vertices the base smoothing must hold, those with a neighbour outside the set.
  */
 interface WorkingSet {
+  pairs?: ReturnType<typeof normalPairs>;
   count: number;
   /** Welded vertex of each local vertex, ascending. */
   vertex: Uint32Array;
@@ -583,7 +602,7 @@ interface WorkingSet {
   corners: Uint32Array;
   /** The geometry vertex of each of those corners. */
   geometry: Uint32Array;
-  /** Global triangle of each local triangle. */
+  /** Global triangle of each local triangle, ascending. */
   triangle: Uint32Array;
   /** CSR: local triangles around each local vertex. */
   faceStart: Uint32Array;
@@ -595,13 +614,57 @@ interface WorkingSet {
   sign: number;
 }
 
-/** Refresh the face lists when a new diagonal changes which faces share a vertex. */
-function indexFaces(corners: Uint32Array, faceStart: Uint32Array, faces: Uint32Array) {
-  faceStart.fill(0);
-  for (let i = 0; i < corners.length; i++) faceStart[corners[i] + 1]++;
+/** Index three distinct corners per local face in triangle order. */
+function indexFaces(corners: Uint32Array, count: number) {
+  const faceStart = new Uint32Array(count + 1);
+  const faces = new Uint32Array(corners.length);
+  for (let i = 0; i < corners.length; i++) faceStart[corners[i]]++;
   for (let i = 1; i < faceStart.length; i++) faceStart[i] += faceStart[i - 1];
-  const fill = faceStart.slice(0, -1);
-  for (let i = 0; i < corners.length; i++) faces[fill[corners[i]]++] = (i / 3) | 0;
+  for (let i = corners.length - 1; i >= 0; i--) faces[--faceStart[corners[i]]] = (i / 3) | 0;
+  return { faceStart, faces };
+}
+
+/** The filters only read faces with three distinct vertices in the set. */
+function localFaces(mesh: RefineMesh, topology: RefineTopology, local: Int32Array, count: number) {
+  const { triangleCount, weldOf, corners: geometryCorners } = mesh;
+  // An incidence per corner means no face was collapsed or omitted.
+  // All IDs then match, so only the mutable corner arrays need copying.
+  if (count === mesh.weldedCount && topology.trianglesOf.length === 3 * triangleCount) {
+    const triangle = new Uint32Array(triangleCount);
+    const geometry = geometryCorners.slice(0, triangleCount * 3);
+    const corners = new Uint32Array(geometry.length);
+    for (let t = 0; t < triangleCount; t++) triangle[t] = t;
+    for (let i = 0; i < corners.length; i++) corners[i] = weldOf[geometry[i]];
+    return {
+      triangle,
+      geometry,
+      corners,
+      faceStart: topology.triangleStart,
+      faces: topology.trianglesOf,
+    };
+  }
+  const corner = (t: number, k: number) => weldOf[geometryCorners[t * 3 + k]];
+  let faceCount = 0;
+  const keep = (t: number) => {
+    const a = corner(t, 0),
+      b = corner(t, 1),
+      c = corner(t, 2);
+    return local[a] >= 0 && local[b] >= 0 && local[c] >= 0 && a !== b && b !== c && a !== c;
+  };
+  for (let t = 0; t < triangleCount; t++) if (keep(t)) faceCount++;
+  const triangle = new Uint32Array(faceCount);
+  const corners = new Uint32Array(faceCount * 3);
+  const geometry = new Uint32Array(faceCount * 3);
+  for (let t = 0, f = 0; t < triangleCount; t++) {
+    if (!keep(t)) continue;
+    triangle[f] = t;
+    for (let k = 0; k < 3; k++) {
+      corners[f * 3 + k] = local[corner(t, k)];
+      geometry[f * 3 + k] = geometryCorners[t * 3 + k];
+    }
+    f++;
+  }
+  return { triangle, geometry, corners, ...indexFaces(corners, count) };
 }
 
 function workingSet(
@@ -611,9 +674,8 @@ function workingSet(
   plan: Plan,
   step: number,
 ): WorkingSet | null {
-  const { weldedCount, triangleCount, weldOf, corners: geometryCorners } = mesh;
+  const { weldedCount } = mesh;
   const { triangleStart, neighbourStart, neighbours } = topology;
-  const corner = (t: number, k: number) => weldOf[geometryCorners[t * 3 + k]];
   const { free, region } = freeVertices(mesh, topology, painted, plan.polish > 0);
   // Ring distance to the nearest held vertex, including the border of the paint.
   const ring = new Int32Array(weldedCount).fill(-1);
@@ -665,49 +727,40 @@ function workingSet(
         queue[tail++] = w;
       }
     }
-  const local = new Int32Array(weldedCount).fill(-1);
+  // Turn the completed search into the two inverse maps in vertex order.
+  const local = reach;
   let count = 0;
-  for (let v = 0; v < weldedCount; v++) if (reach[v] >= 0) local[v] = count++;
-  const vertex = new Uint32Array(count);
-  for (let v = 0; v < weldedCount; v++) if (local[v] >= 0) vertex[local[v]] = v;
-  // Triangles with every corner in the set.
-  let faceCount = 0;
-  const keep = (t: number) => {
-    const a = corner(t, 0),
-      b = corner(t, 1),
-      c = corner(t, 2);
-    return local[a] >= 0 && local[b] >= 0 && local[c] >= 0 && a !== b && b !== c && a !== c;
-  };
-  for (let t = 0; t < triangleCount; t++) if (keep(t)) faceCount++;
-  const triangle = new Uint32Array(faceCount);
-  const corners = new Uint32Array(faceCount * 3);
-  const geometry = new Uint32Array(faceCount * 3);
-  for (let t = 0, f = 0; t < triangleCount; t++) {
-    if (!keep(t)) continue;
-    triangle[f] = t;
-    for (let k = 0; k < 3; k++) {
-      corners[f * 3 + k] = local[corner(t, k)];
-      geometry[f * 3 + k] = geometryCorners[t * 3 + k];
-    }
-    f++;
+  for (let v = 0; v < weldedCount; v++) {
+    if (local[v] < 0) continue;
+    local[v] = count;
+    queue[count++] = v;
   }
-  const faceStart = new Uint32Array(count + 1);
-  const faces = new Uint32Array(corners.length);
-  indexFaces(corners, faceStart, faces);
-  const localStart = new Uint32Array(count + 1);
+  const vertex = count === weldedCount ? queue : queue.slice(0, count);
+  const { corners, geometry, triangle, faceStart, faces } = localFaces(
+    mesh,
+    topology,
+    local,
+    count,
+  );
+  // Vertex order is unchanged when the margin covers the entire mesh.
   const fixed = new Uint8Array(count);
-  for (let i = 0; i < count; i++) {
-    const v = vertex[i];
-    for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
-      if (local[neighbours[j]] >= 0) localStart[i + 1]++;
-      else fixed[i] = 1;
-  }
-  for (let i = 0; i < count; i++) localStart[i + 1] += localStart[i];
-  const localNeighbours = new Uint32Array(localStart[count]);
-  for (let i = 0, o = 0; i < count; i++) {
-    const v = vertex[i];
-    for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
-      if (local[neighbours[j]] >= 0) localNeighbours[o++] = local[neighbours[j]];
+  let localStart = neighbourStart;
+  let localNeighbours = neighbours;
+  if (count !== weldedCount) {
+    localStart = new Uint32Array(count + 1);
+    for (let i = 0; i < count; i++) {
+      const v = vertex[i];
+      for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
+        if (local[neighbours[j]] >= 0) localStart[i + 1]++;
+        else fixed[i] = 1;
+    }
+    for (let i = 0; i < count; i++) localStart[i + 1] += localStart[i];
+    localNeighbours = new Uint32Array(localStart[count]);
+    for (let i = 0, o = 0; i < count; i++) {
+      const v = vertex[i];
+      for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++)
+        if (local[neighbours[j]] >= 0) localNeighbours[o++] = local[neighbours[j]];
+    }
   }
   const weight = new Float32Array(count);
   for (let i = 0; i < count; i++) {
@@ -736,68 +789,43 @@ function workingSet(
   };
 }
 
-/** Unit normal, centroid and area of each local triangle at `position`. */
-function faceGeometry(work: WorkingSet, position: Float64Array) {
-  const n = work.triangle.length;
-  const normal = new Float64Array(n * 3);
-  const centre = new Float64Array(n * 3);
-  const area = new Float64Array(n);
-  faceNormals(work, position, normal, area);
-  faceCentres(work, position, centre);
-  return { normal, centre, area };
-}
-
-function faceNormals(work: WorkingSet, p: Float64Array, normal: Float64Array, area: Float64Array) {
-  const { corners, sign } = work;
-  for (let f = 0; f < area.length; f++) {
-    const a = corners[f * 3] * 3,
-      b = corners[f * 3 + 1] * 3,
-      c = corners[f * 3 + 2] * 3;
-    const ux = p[b] - p[a],
-      uy = p[b + 1] - p[a + 1],
-      uz = p[b + 2] - p[a + 2];
-    const vx = p[c] - p[a],
-      vy = p[c + 1] - p[a + 1],
-      vz = p[c + 2] - p[a + 2];
-    const x = uy * vz - uz * vy,
-      y = uz * vx - ux * vz,
-      z = ux * vy - uy * vx;
-    const length = Math.sqrt(x * x + y * y + z * z);
-    area[f] = length / 2;
-    const scale = length > 0 ? sign / length : 0;
-    normal[f * 3] = x * scale;
-    normal[f * 3 + 1] = y * scale;
-    normal[f * 3 + 2] = z * scale;
-  }
-}
-
-function faceCentres(work: WorkingSet, p: Float64Array, centre: Float64Array) {
-  const { corners } = work;
-  for (let f = 0; f < centre.length / 3; f++) {
-    const a = corners[f * 3] * 3,
-      b = corners[f * 3 + 1] * 3,
-      c = corners[f * 3 + 2] * 3;
-    for (let k = 0; k < 3; k++) centre[f * 3 + k] = (p[a + k] + p[b + k] + p[c + k]) / 3;
-  }
-}
-
 /**
  * Bilateral filtering of the face normals over the triangles that share a vertex with each face,
  * weighted by area, by distance between centroids against their mean spacing, and by how near the
  * two normals are against `range`.
  */
-function filterNormals(
+function filterAndFit(
   work: WorkingSet,
   position: Float64Array,
   rounds: number,
-  progress: () => void,
+  steps: number,
+  progress: (fraction: number) => void,
   normalRange = range,
+  beforeFit?: (normals: Float64Array) => void,
 ) {
   const { corners, faceStart, faces } = work;
-  const { normal, centre, area } = faceGeometry(work, position);
-  const n = area.length;
+  if (work.pairs === undefined && rounds >= 2) work.pairs = normalPairs(faceStart, faces, corners);
+  const n = work.triangle.length;
+  const buffers = work.pairs?.kernel?.geometry;
+  // The full pass will use all centroids. For regions, sample them directly
+  // from the positions and avoid a separate 72 MB buffer on a 3M-face scan.
+  const centres = work.pairs ? (buffers?.centre ?? new Float64Array(3 * n)) : null;
+  if (centres) faceCentres(work, position, centres);
+  const centreAt = (f: number, axis: number) => {
+    if (centres) return centres[3 * f + axis];
+    const a = 3 * corners[3 * f],
+      b = 3 * corners[3 * f + 1],
+      c = 3 * corners[3 * f + 2];
+    return (position[a + axis] + position[b + axis] + position[c + axis]) / 3;
+  };
   const stamp = new Int32Array(n).fill(-1);
-  const around = (f: number, visit: (g: number) => void) => {
+  let total = 0,
+    samples = 0;
+  const stride = Math.max(1, Math.floor(n / 20000));
+  for (let f = 0; f < n; f += stride) {
+    const x = centreAt(f, 0),
+      y = centreAt(f, 1),
+      z = centreAt(f, 2);
     stamp[f] = f;
     for (let k = 0; k < 3; k++) {
       const v = corners[f * 3 + k];
@@ -805,28 +833,69 @@ function filterNormals(
         const g = faces[i];
         if (stamp[g] === f) continue;
         stamp[g] = f;
-        visit(g);
+        total += Math.hypot(centreAt(g, 0) - x, centreAt(g, 1) - y, centreAt(g, 2) - z);
+        samples++;
       }
     }
-  };
-  let total = 0,
-    samples = 0;
-  const stride = Math.max(1, Math.floor(n / 20000));
-  for (let f = 0; f < n; f += stride)
-    around(f, (g) => {
-      total += Math.hypot(
-        centre[g * 3] - centre[f * 3],
-        centre[g * 3 + 1] - centre[f * 3 + 1],
-        centre[g * 3 + 2] - centre[f * 3 + 2],
-      );
-      samples++;
-    });
-  stamp.fill(-1);
+  }
   const spacing = samples ? total / samples : 1;
   const spatial = 1 / (2 * spacing * spacing);
   const similar = 1 / (2 * normalRange * normalRange);
+  // A region can include all fit rounds unless Polish first has to move
+  // vertices using the filtered normals from the entire surface.
+  let reported = 0;
+  const tiled =
+    !work.pairs &&
+    filterTiles(
+      work,
+      position,
+      stamp,
+      spatial,
+      similar,
+      rounds,
+      beforeFit ? 0 : steps,
+      (fraction) => {
+        reported = fraction;
+        progress(fraction);
+      },
+    );
+  if (tiled && tiled.position) {
+    position.set(tiled.position);
+    return;
+  }
+  let normals: Float64Array | undefined = tiled ? tiled.normals : undefined;
+  if (!normals) {
+    const centre = centres ?? new Float64Array(3 * n);
+    if (!centres) faceCentres(work, position, centre);
+    const normal = buffers?.normal ?? new Float64Array(3 * n);
+    const area = buffers?.area ?? new Float64Array(n);
+    faceNormals(work, position, normal, area);
+    // If a later region exceeded the budget, keep reported progress monotonic.
+    let round = 0;
+    const advance = () => progress(Math.max(reported, ++round / rounds));
+    normals = work.pairs
+      ? filterPairs(work.pairs, normal, centre, area, spatial, similar, rounds, advance)
+      : filterByFace(work, normal, centre, area, stamp, spatial, similar, rounds, advance);
+  }
+  beforeFit?.(normals);
+  fitToNormals(work, position, normals, steps);
+}
+
+function filterByFace(
+  { corners, faceStart, faces }: WorkingSet,
+  normal: Float64Array,
+  centre: Float64Array,
+  area: Float64Array,
+  stamp: Int32Array,
+  spatial: number,
+  similar: number,
+  rounds: number,
+  progress: () => void,
+) {
+  const n = area.length;
+  stamp.fill(-1);
   let current = normal;
-  let next = new Float64Array(n * 3);
+  let next: Float64Array = new Float64Array(n * 3);
   for (let round = 0; round < rounds; round++) {
     for (let f = 0; f < n; f++) {
       const cx = centre[f * 3],
@@ -894,11 +963,26 @@ function sharpenBends(
   const radius2 = radius * radius;
   const limit = Math.min(step, radius / 4);
   const offset = new Float64Array(count);
-  const stamp = new Int32Array(count).fill(-1);
-  const queue = new Uint32Array(count);
+  const sharpen = sharpenKernel(
+    p,
+    normal,
+    neighbourStart,
+    neighbours,
+    radius2,
+    sharpenRings,
+    strength,
+    limit,
+    work.pairs?.kernel,
+  );
+  const stamp = new Int32Array(sharpen ? 0 : count).fill(-1);
+  const queue = new Uint32Array(sharpen ? 0 : count);
   for (let i = 0; i < count; i++) {
     if ((i & 8191) === 0) progress(i / count);
     if (!weight[i]) continue;
+    if (sharpen) {
+      offset[i] = sharpen(i);
+      continue;
+    }
     const k = i * 3;
     const nx = normal[k],
       ny = normal[k + 1],
@@ -1036,6 +1120,8 @@ function fitToNormals(
   rounds: number,
 ) {
   const { count, weight, faceStart, faces } = work;
+  if (work.pairs?.kernel?.fit(position, normals, weight, work.corners, faceStart, faces, rounds))
+    return;
   const centre = new Float64Array(normals.length);
   for (let round = 0; round < rounds; round++) {
     faceCentres(work, position, centre);
@@ -1132,11 +1218,15 @@ function deepen(
 ) {
   const { count, weight, neighbourStart, neighbours } = work;
   const mu = 1 / (plan.pass - 1 / lambda);
-  let base = position.slice(),
-    spare = new Float64Array(position.length);
+  const kernel = depthKernel(work, position, work.fixed, work.pairs?.kernel);
+  const base = kernel?.positions ?? position.slice(),
+    spare = new Float64Array(kernel ? 0 : position.length);
   for (let round = 0; round < plan.baseRounds; round++) {
-    laplacian(work, base, spare, lambda);
-    laplacian(work, spare, base, mu);
+    if (kernel) kernel.step(lambda, mu);
+    else {
+      laplacian(work, base, spare, lambda);
+      laplacian(work, spare, base, mu);
+    }
     if (round % 16 === 15) progress((0.9 * (round + 1)) / plan.baseRounds);
   }
   const normal = vertexNormals(work, base);
@@ -1188,19 +1278,31 @@ function holdFolds(
   reduced: Uint8Array,
   guardSeams: boolean,
 ) {
-  const { corners } = work;
+  const { corners, faces, faceStart } = work;
   const n = work.triangle.length;
-  const before = new Float64Array(n * 3);
-  const area = new Float64Array(n);
+  // The current filtering pass has already consumed these buffers.
+  const scratch = work.pairs?.kernel?.geometry;
+  const before = scratch?.normal ?? new Float64Array(n * 3);
+  const area = scratch?.area ?? new Float64Array(n);
   faceNormals(work, start, before, area);
   const startArea = area.slice();
-  const after = new Float64Array(n * 3);
+  const after = scratch?.centre ?? new Float64Array(n * 3);
   const flagged = new Uint8Array(work.count);
+  // After a correction, only incident faces and their fans can change.
+  // Bound the retry list and return to a full sweep for widespread folds.
+  const limit = Math.min(65536, Math.ceil(n / 4));
+  const affected: number[] = [];
+  const marked = new Uint8Array(n);
+  const fans = new Uint8Array(work.count);
   for (let round = 0; round <= halvings; round++) {
-    faceNormals(work, position, after, area);
+    const subset = round && affected.length < limit ? affected : undefined;
+    faceNormals(work, position, after, area, subset);
     flagged.fill(0);
-    let any = guardSeams && flagNewFolds(work, before, after, flagged);
-    for (let f = 0; f < n; f++) {
+    let any =
+      guardSeams && flagNewFolds(work, before, after, flagged, subset ? fans : undefined, round);
+    const total = subset?.length ?? n;
+    for (let j = 0; j < total; j++) {
+      const f = subset ? subset[j] : j;
       const a = corners[f * 3],
         b = corners[f * 3 + 1],
         c = corners[f * 3 + 2];
@@ -1219,10 +1321,21 @@ function holdFolds(
       flagged[a] = flagged[b] = flagged[c] = 1;
       any = true;
     }
-    if (!any) break;
+    if (!any) return after;
+    affected.length = 0;
     for (let i = 0; i < work.count; i++) {
       if (!flagged[i] || !changed(start, position, i)) continue;
       reduced[i] = 1;
+      if (round < halvings && affected.length < limit) {
+        for (let j = faceStart[i]; j < faceStart[i + 1]; j++) {
+          const f = faces[j];
+          if (marked[f] === round + 1) continue;
+          marked[f] = round + 1;
+          affected.push(f);
+          if (guardSeams) for (let k = 3 * f; k < 3 * f + 3; k++) fans[corners[k]] = round + 1;
+          if (affected.length === limit) break;
+        }
+      }
       const last = round === halvings;
       for (let a = 0; a < 3; a++) {
         const k = i * 3 + a;
@@ -1239,13 +1352,15 @@ function flagNewFolds(
   before: Float64Array,
   after: Float64Array,
   flagged: Uint8Array,
+  fans: Uint8Array | undefined,
+  round: number,
 ) {
   const { count, weight, faceStart, faces, corners } = work;
   const opposed = (n: Float64Array, a: number, b: number) =>
     n[a] * n[b] + n[a + 1] * n[b + 1] + n[a + 2] * n[b + 2] < -0.5;
   let any = false;
   for (let v = 0; v < count; v++) {
-    if (!weight[v]) continue;
+    if ((fans && fans[v] !== round) || !weight[v]) continue;
     for (let j = faceStart[v]; j < faceStart[v + 1]; j++) {
       const a = faces[j] * 3;
       for (let k = faceStart[v]; k < j; k++) {
@@ -1266,32 +1381,58 @@ function flagNewFolds(
  * the angle between the normals of its two triangles; minimising its sum recovers sharp edges from a
  * triangulation (Dyn, Hormann, Kim and Levin 2001). A flip must keep both triangles facing the way
  * the pair did, keep them well shaped, and not join two vertices already joined. Vertices do not
- * move. Returns the local triangles whose corners changed; `work.corners` and `work.geometry` are
+ * move. Returns changed local triangle IDs in ascending order; `work.corners` and `work.geometry` are
  * updated in place.
  */
-function alignEdges(work: WorkingSet, start: Float64Array, p: Float64Array): Uint32Array {
+function alignEdges(
+  work: WorkingSet,
+  start: Float64Array,
+  p: Float64Array,
+  latest?: Float64Array,
+): Uint32Array {
   const { corners: tri, geometry, faceStart, faces, weight, neighbourStart } = work;
   const slots = tri.length;
   const next = (s: number) => (s % 3 === 2 ? s - 2 : s + 1);
   const prev = (s: number) => (s % 3 === 0 ? s + 2 : s - 1);
-  // The slot across each slot's edge, from the triangles around its far end.
-  const opposite = new Int32Array(slots).fill(-1);
-  for (let s = 0; s < slots; s++) {
-    const a = tri[s],
-      b = tri[next(s)];
-    for (let i = faceStart[b]; i < faceStart[b + 1] && opposite[s] < 0; i++) {
-      const t = faces[i] * 3;
-      for (let k = 0; k < 3; k++)
-        if (tri[t + k] === b && tri[t + ((k + 1) % 3)] === a) opposite[s] = t + k;
+  // For a-b, look up b-a. Walk each fan backwards so the first
+  // matching face in its original order wins. Working triangles always
+  // have three distinct vertices. Reuse the lookup for flip degrees.
+  const lookup = new Int32Array(work.count).fill(-1);
+  const opposite = new Int32Array(slots);
+  for (let b = 0; b < work.count; b++) {
+    const from = faceStart[b],
+      to = faceStart[b + 1];
+    for (let i = to - 1; i >= from; i--) {
+      const t = 3 * faces[i],
+        slot = tri[t] === b ? t : tri[t + 1] === b ? t + 1 : t + 2;
+      lookup[tri[next(slot)]] = slot;
+    }
+    for (let i = from; i < to; i++) {
+      const t = 3 * faces[i],
+        slot = tri[t] === b ? t : tri[t + 1] === b ? t + 1 : t + 2;
+      const edge = prev(slot),
+        back = lookup[tri[edge]];
+      opposite[edge] = back >= 0 && tri[back] === b ? back : -1;
     }
   }
-  const degree = new Int32Array(work.count);
+  const degree = lookup;
   for (let i = 0; i < work.count; i++) degree[i] = neighbourStart[i + 1] - neighbourStart[i];
+  // A non-manifold edge can have a third slot pointing at a moved face.
+  // If any link is one-way, repeat the full scan on every pass.
+  let reciprocal = true;
+  for (let s = 0; s < slots; s++) {
+    const back = opposite[s];
+    if (back >= 0 && opposite[back] !== s) {
+      reciprocal = false;
+      break;
+    }
+  }
   const moved = (i: number) => weight[i] > 0 && changed(start, p, i);
   const faceCount = slots / 3;
-  const normal = new Float64Array(slots);
-  const area = new Float64Array(faceCount);
-  faceNormals(work, p, normal, area);
+  // The fold check can supply the final normals unless its last round
+  // restored positions without a following check.
+  const normal = latest ?? new Float64Array(slots);
+  if (!latest) faceNormals(work, p, normal, new Float64Array(faceCount));
   const unit = (a: number, b: number, c: number, out: Float64Array) => {
     const ux = p[b * 3] - p[a * 3],
       uy = p[b * 3 + 1] - p[a * 3 + 1],
@@ -1335,24 +1476,38 @@ function alignEdges(work: WorkingSet, start: Float64Array, p: Float64Array): Uin
   const m1 = new Float64Array(3),
     m2 = new Float64Array(3);
   const flipped = new Uint8Array(faceCount);
+  // Flat edges are inactive until relinked. For a sharp edge the cost,
+  // degree and connectivity depend on its two faces and their four fans.
+  // A flip marks all four through the next round, including slots that
+  // were examined earlier in this one. Retain the original visit order.
+  const revisit = new Uint8Array(work.count);
+  const active = new Uint8Array(slots);
   for (let round = 0; round < flipRounds; round++) {
     let flips = 0;
+    const pass = reciprocal ? round : 0;
     for (let s1 = 0; s1 < slots; s1++) {
+      if (pass && !active[s1]) continue;
       const s2 = opposite[s1];
       if (s2 < s1) continue;
       const t1 = (s1 / 3) | 0,
         t2 = (s2 / 3) | 0;
-      const a = tri[s1],
-        b = tri[next(s1)],
-        c = tri[prev(s1)],
-        d = tri[prev(s2)];
-      if (c === d || degree[a] <= 3 || degree[b] <= 3) continue;
-      if (!moved(a) || !moved(b) || !moved(c) || !moved(d)) continue;
       const n1 = t1 * 3,
         n2 = t2 * 3;
       const bend =
         normal[n1] * normal[n2] + normal[n1 + 1] * normal[n2 + 1] + normal[n1 + 2] * normal[n2 + 2];
-      if (bend > flipBend) continue;
+      if (bend > flipBend) {
+        active[s1] = 0;
+        continue;
+      }
+      active[s1] = 1;
+      const a = tri[s1],
+        b = tri[next(s1)],
+        c = tri[prev(s1)],
+        d = tri[prev(s2)];
+      if (revisit[a] < pass && revisit[b] < pass && revisit[c] < pass && revisit[d] < pass)
+        continue;
+      if (c === d || degree[a] <= 3 || degree[b] <= 3) continue;
+      if (!moved(a) || !moved(b) || !moved(c) || !moved(d)) continue;
       const bc = next(s1),
         ca = prev(s1),
         ad = next(s2),
@@ -1405,6 +1560,7 @@ function alignEdges(work: WorkingSet, start: Float64Array, p: Float64Array): Uin
       geometry.set([gc, ga, gd], n1);
       geometry.set([gd, gb, gc], n2);
       const link = (x: number, y: number) => {
+        active[x] = active[y] = 1;
         opposite[x] = y;
         opposite[y] = x;
       };
@@ -1415,6 +1571,7 @@ function alignEdges(work: WorkingSet, start: Float64Array, p: Float64Array): Uin
       link(n1 + 2, n2 + 2);
       normal.set(m1, n1);
       normal.set(m2, n2);
+      revisit[a] = revisit[b] = revisit[c] = revisit[d] = round + 1;
       degree[a]--;
       degree[b]--;
       degree[c]++;

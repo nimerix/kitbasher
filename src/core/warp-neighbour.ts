@@ -2,6 +2,7 @@ import { Box3, Matrix3, Matrix4, Triangle, Vector3 } from 'three';
 import { nearestSurface, type IndexedSurface, type SurfaceHit } from './nearest-surface';
 import { treeOf } from './clipping';
 import { partMatrix } from './geometry';
+import { meshBox } from './mesh-arrays';
 import { readFace } from './surfaces';
 import type { SceneDocument, Vec3 } from './types';
 import { writtenLocalPositions, writtenNodePositions, type WarpOutput } from './warp-evaluate';
@@ -31,8 +32,7 @@ export function warpNeighbours(
   for (const part of scene.parts) {
     if (part.id === partId || !part.visible) continue;
     const matrix = partMatrix(part);
-    if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-    const box = part.geometry.boundingBox;
+    const box = meshBox(part.geometry);
     if (!box || !box.clone().applyMatrix4(matrix).intersectsBox(near)) continue;
     const tree = treeOf(part.geometry);
     if (!tree) {

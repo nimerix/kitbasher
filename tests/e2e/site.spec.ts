@@ -122,6 +122,86 @@ test('keeps malformed and private URLs out of search and preserves old links', a
   }
 });
 
+test('keeps the editor out of public pages and bounds the production startup requests', async ({
+  request,
+}) => {
+  for (const [path, budget] of [
+    ['/', 32 * 1024],
+    ['/docs/', 768 * 1024],
+    ['/workbench/', 2560 * 1024],
+  ] as const) {
+    const page = await request.get(path);
+    const { document } = parseHTML(await page.text());
+    const imports = [
+      ...document.querySelectorAll('script[type="module"][src], link[rel="modulepreload"]'),
+    ].map(
+      (element) =>
+        new URL(element.getAttribute('src') ?? element.getAttribute('href')!, page.url()),
+    );
+    expect(imports.length).toBeGreaterThan(0);
+    if (path !== '/workbench/') {
+      for (const url of imports)
+        expect(url.pathname).not.toMatch(/\/assets\/(?:app|editor|three)-|\/src\/main\.tsx/);
+    }
+    // The development server uses source modules and injects a hot-reload client.
+    if (!imports.some((url) => url.pathname.startsWith('/assets/'))) continue;
+    if (path === '/workbench/') {
+      expect(imports.length).toBeLessThanOrEqual(12);
+      expect(new Set(imports.map((url) => url.href)).size).toBe(imports.length);
+      const entries = [...document.querySelectorAll('script[type="module"][src]')].map((node) =>
+        node.getAttribute('src'),
+      );
+      expect(entries).toEqual([
+        expect.stringMatching(/\/assets\/editor-[\w-]{8}\.js$/),
+        expect.stringMatching(/\/assets\/app-[\w-]{8}\.js$/),
+      ]);
+    }
+    let bytes = 0;
+    for (const url of imports) {
+      const asset = await request.get(url.href);
+      expect(asset.ok(), url.pathname).toBe(true);
+      bytes += (await asset.body()).length;
+    }
+    expect(bytes, path).toBeLessThan(budget);
+  }
+});
+
+test('warms workbench files on intent without launching the editor', async ({ page }) => {
+  await page.goto('/');
+  const launch = page.getByRole('link', { name: 'Open workbench' });
+  const hints = page.locator('link[rel="prefetch"]');
+  await expect(hints).toHaveCount(0);
+  // In development Vite has no hashed bundles. Use a same-origin stand-in for the manifest.
+  const files = await launch.evaluate((element) => {
+    const link = element as HTMLAnchorElement;
+    link.dataset.prefetch ??= '../favicon-96.png';
+    return link.dataset.prefetch.split(' ').map((file) => new URL(file, link.href).href);
+  });
+  await page.clock.install();
+  await page.evaluate(() =>
+    Object.defineProperty(navigator, 'connection', {
+      configurable: true,
+      value: { saveData: true },
+    }),
+  );
+  await launch.focus();
+  await page.clock.fastForward(120);
+  await expect(hints).toHaveCount(0);
+  await page.evaluate(() => Reflect.deleteProperty(navigator, 'connection'));
+  await launch.blur();
+  await launch.focus();
+  await page.clock.fastForward(120);
+  await expect(hints).toHaveCount(files.length);
+  expect(
+    await hints.evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href)),
+  ).toEqual(files);
+  await launch.hover();
+  await page.clock.fastForward(120);
+  await expect(hints).toHaveCount(files.length);
+  await expect(page.locator('canvas')).toHaveCount(0);
+  expect(await page.evaluate(() => indexedDB.databases())).toEqual([]);
+});
+
 test('shows the miniature without the editor and reopens a locally saved pose', async ({
   page,
 }) => {

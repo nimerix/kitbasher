@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Import, LoaderCircle } from 'lucide-react';
 import { activeBrush } from './core/editor-brush';
 import { usePreferences } from './core/preferences';
@@ -9,7 +9,7 @@ import { NotificationToasts } from './components/ActivityCenter';
 import { isEditableTarget } from './core/context-menu';
 import { EditorContextMenu } from './components/EditorContextMenu';
 import { readSceneFile } from './core/scene-file';
-import { useKeyboard, useLiveSession, useRecovery } from './hooks/useWorkbench';
+import { useKeyboard, useLiveSession } from './hooks/useWorkbench';
 import { PreferencesPanel } from './components/PreferencesPanel';
 import { PanelDivider } from './components/PanelDivider';
 import { PartsPanel } from './components/PartsPanel';
@@ -17,19 +17,9 @@ import { Inspector } from './components/Inspector';
 import { Dialogs, ReplaceSceneDialog } from './components/Dialogs';
 import { Header } from './components/Header';
 import { Toolbar } from './components/Toolbar';
+import { Viewport } from './components/Viewport';
 import { StatusBar } from './components/StatusBar';
 import type { SceneDocument } from './core/types';
-
-const Viewport = lazy(() =>
-  import('./components/Viewport').then((module) => ({ default: module.Viewport })),
-);
-
-// Recovery observes every document revision, including each step of a lighting drag.
-// Keep that subscription out of the component that renders the entire workbench.
-function Recovery() {
-  useRecovery();
-  return null;
-}
 
 function BusyOverlay() {
   const busy = useEditor((s) => s.busy);
@@ -259,7 +249,6 @@ export default function App() {
           e.target.value = '';
         }}
       />
-      <Recovery />
       <Header openScene={openScene} />
       <Toolbar
         left={showParts}
@@ -281,16 +270,7 @@ export default function App() {
         <PartsPanel onClose={() => setLeft(false)} />
         <PanelDivider side="left" />
         <div className="canvas-area">
-          <Suspense
-            fallback={
-              <div className="viewport-loading">
-                <LoaderCircle className="spin" size={22} />
-                Opening your workbench…
-              </div>
-            }
-          >
-            <Viewport />
-          </Suspense>
+          <Viewport />
         </div>
         <PanelDivider side="right" />
         <Inspector onClose={() => setRight(false)} />

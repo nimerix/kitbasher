@@ -3,6 +3,7 @@ import type { Camera, Mesh, Scene, WebGLRenderer } from 'three';
 import { treeOf } from '../core/clipping';
 import { sceneBounds, triangleCount } from '../core/geometry';
 import { partDisplay } from '../core/alignment-visibility';
+import { partIds, partLookup } from '../core/part-tree';
 import { canRedo, canUndo, useEditor } from '../core/store';
 import { readFace } from '../core/surfaces';
 import type { Part, Quat, SurfacePoint, Tool, Vec3 } from '../core/types';
@@ -490,8 +491,9 @@ export class XRRuntime {
   /** Frame only the work the headset can actually see, including isolation. */
   private navigationBounds(selection = false) {
     const state = useEditor.getState();
+    const ids = selection ? partIds(state.selected) : null;
     const parts = state.scene.parts.filter(
-      (part) => this.shown(part, state) && (!selection || state.selected.includes(part.id)),
+      (part) => (!ids || ids.has(part.id)) && this.shown(part, state),
     );
     return selection && !parts.length ? new Box3() : sceneBounds(parts);
   }
@@ -611,10 +613,10 @@ export class XRRuntime {
       if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
       const box = part.geometry.boundingBox!;
       const elements = mesh.matrixWorld.elements;
-      const stretch = [0, 4, 8].map((i) =>
-        Math.hypot(elements[i], elements[i + 1], elements[i + 2]),
-      );
-      const smallest = Math.min(...stretch);
+      const x = Math.hypot(elements[0], elements[1], elements[2]),
+        y = Math.hypot(elements[4], elements[5], elements[6]),
+        z = Math.hypot(elements[8], elements[9], elements[10]);
+      const smallest = Math.min(x, y, z);
       local.copy(hand).applyMatrix4(this.inverse.copy(mesh.matrixWorld).invert());
       if (!(smallest > 0) || box.distanceToPoint(local) * smallest > reach) continue;
       const tree = treeOf(part.geometry);
@@ -628,7 +630,7 @@ export class XRRuntime {
       if (!inside && away > reach) continue;
       // A surface under the hand counts for more than being deep inside some other part.
       const distance = Math.min(away, reach);
-      const size = box.getSize(local).length() * Math.max(...stretch);
+      const size = box.getSize(local).length() * Math.max(x, y, z);
       // Deep inside several parts takes the smallest, which the others would otherwise hide.
       if (!best || distance < best.distance || (distance === best.distance && size < best.size))
         best = { id: part.id, point: away > reach ? hand.clone() : point, distance, size };
@@ -642,8 +644,7 @@ export class XRRuntime {
     const meshes: Mesh[] = [];
     for (const part of state.scene.parts) {
       const mesh = partMeshes.get(part.id);
-      if (mesh && this.shown(part, state) && partDisplay(state, part.id) === 'solid')
-        meshes.push(mesh);
+      if (mesh && part.visible && partDisplay(state, part.id) === 'solid') meshes.push(mesh);
     }
     this.raycaster.set(
       toScene(rig, origin),
@@ -753,7 +754,7 @@ export class XRRuntime {
     const part = state.scene.parts.find((candidate) => candidate.id === hover.id);
     if (!part || part.locked || state.view.explode > 0 || state.view.inspection.enabled)
       return false;
-    if (!state.selected.includes(part.id)) {
+    if (!partIds(state.selected).has(part.id)) {
       state.select(part.id);
       state = useEditor.getState();
     }
@@ -763,7 +764,7 @@ export class XRRuntime {
       by,
       start: state.scene.parts.filter(
         (candidate) =>
-          state.selected.includes(candidate.id) &&
+          partIds(state.selected).has(candidate.id) &&
           !candidate.locked &&
           this.shown(candidate, state),
       ),
@@ -833,7 +834,8 @@ export class XRRuntime {
   private carry(pointer: Pointer, action: PartHold) {
     const state = useEditor.getState();
     // Undo, or someone else in a shared scene, may have removed what is being held.
-    if (action.start.some((part) => !state.scene.parts.some((other) => other.id === part.id))) {
+    const find = partLookup(state.scene.parts, action.start.length);
+    if (action.start.some((part) => !find(part.id))) {
       pointer.action = null;
       return;
     }
@@ -939,7 +941,8 @@ export class XRRuntime {
     for (const pointer of this.pointers.values()) {
       const hold = pointer.action;
       if (hold?.kind !== 'part') continue;
-      hold.start = parts.filter((part) => hold.start.some((before) => before.id === part.id));
+      const held = new Set(hold.start.map((part) => part.id));
+      hold.start = parts.filter((part) => held.has(part.id));
       if (!hold.start.length) {
         pointer.action = null;
         continue;
@@ -1395,7 +1398,11 @@ export class XRRuntime {
     } else this.readout.hide();
 
     const held = holding as PartHold | null;
-    const selected = state.scene.parts.find((part) => part.id === state.selected[0]);
+    const selected =
+      state.selected.length === 1
+        ? state.scene.parts.find((part) => part.id === state.selected[0])
+        : undefined;
+    const selection = partIds(state.selected);
     this.wrist.hovered = null;
     this.wrist.pressed = null;
     for (const pointer of this.pointers.values()) {
@@ -1409,7 +1416,11 @@ export class XRRuntime {
     this.panel.pressed = pressed;
     this.panel.update({
       name: state.scene.name,
-      canFocusSelection: !this.navigationBounds(true).isEmpty(),
+      // The panel only needs to know whether focus is available. Compute
+      // transformed bounds when focus or navigation actually starts.
+      canFocusSelection:
+        selection.size > 0 &&
+        state.scene.parts.some((part) => selection.has(part.id) && this.shown(part, state)),
       canRestoreView: !!this.previousView,
       canZoomIn: this.magnification < magnificationLimits.max - 1e-8,
       canZoomOut: this.magnification > magnificationLimits.min + 1e-8,

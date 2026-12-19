@@ -3,6 +3,7 @@ import { BoxGeometry, BufferAttribute, BufferGeometry, Matrix4, SphereGeometry }
 import { bindPoint } from '../../src/core/warp-bind';
 import { weldedPositionIndex, hasClosedEdges } from '../../src/core/mesh-topology';
 import { buildWarpModelJob } from '../../src/core/warp-job';
+import { warpEvaluationKernels } from '../../src/core/warp-kernel';
 import { buildWarpModel, type WarpModel, type WarpModelInput } from '../../src/core/warp-model';
 import {
   createWarpOutput,
@@ -236,6 +237,47 @@ describe('evaluateWarp', () => {
 });
 
 describe('drag frames', () => {
+  it.each([false, true])(
+    'matches the portable path through drags and fold checks (indexed %s)',
+    async (indexed) => {
+      const g = new SphereGeometry(10, 128, 96);
+      const matrix = new Matrix4().makeScale(-1.7, 0.7, 2).setPosition(3, -4, 6);
+      const input = inputOf(
+        indexed ? g : g.toNonIndexed(),
+        Array.from({ length: 16000 }, (_, i) => 1000 + i),
+        matrix,
+      );
+      const model = await buildWarpModel({ ...input, feather: 0.7 });
+      const { compiled, sums, flat } = warpEvaluationKernels(model);
+      expect(compiled).not.toBeNull();
+      expect(indexed ? sums : flat).toBeTypeOf('function');
+      const state = warp(model, [2, 0.1, 0]);
+      const detail = {
+        vertices: model.region.interior.slice(3, 5),
+        delta: Float64Array.of(1.5, -0.2, 1, 0.3, -0.4, 0.1),
+      };
+      const actual = createWarpOutput(model);
+      const reference = { ...model };
+      vi.stubGlobal('WebAssembly', undefined);
+      try {
+        // The first output already owns its compiled kernels. This second
+        // model builds its own scratch space with only the portable path.
+        const expected = createWarpOutput(reference);
+        for (const folds of [false, true, false]) {
+          state.positions[0] += 0.05;
+          const flipped = evaluateWarp(model, state, actual, folds, detail);
+          expect(evaluateWarp(reference, state, expected, folds, detail)).toEqual(flipped);
+          for (const key of ['positions', 'normals', 'moved'] as const)
+            expect(
+              Buffer.from(actual[key]!.buffer).equals(Buffer.from(expected[key]!.buffer)),
+            ).toBe(true);
+        }
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    },
+  );
+
   const sources = () => [
     new SphereGeometry(10, 64, 48),
     new SphereGeometry(10, 64, 48).toNonIndexed(),
@@ -390,7 +432,54 @@ describe('deformPoint', () => {
 });
 
 describe('buildWarpModelJob', () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('reuses a bounded heap, never transfers the live grid, and discards a larger worker', async () => {
+    const input = inputOf(new SphereGeometry(10, 16, 8), null);
+    const model = await buildWarpModel(input);
+    vi.useFakeTimers();
+    const workers: FakeWorker[] = [];
+    class FakeWorker {
+      onmessage?: (event: { data: unknown }) => void;
+      postMessage = vi.fn();
+      terminate = vi.fn();
+      constructor() {
+        workers.push(this);
+      }
+    }
+    vi.stubGlobal('Worker', FakeWorker);
+    const signal = new AbortController().signal;
+    const faces = Array.from({ length: 5000 }, (_, i) => i - 1);
+    const first = buildWarpModelJob({ ...input, faces }, signal);
+    const worker = workers[0];
+    const [request, buffers] = worker.postMessage.mock.calls[0];
+    expect(Array.from(request.faces)).toEqual(faces);
+    expect(buffers).toContain(request.faces.buffer);
+    worker.onmessage!({ data: { model, heapBytes: 32 * 1024 * 1024 } });
+    const previous = await first;
+    expect(worker.terminate).not.toHaveBeenCalled();
+    const next = buildWarpModelJob({ previous, density: 4 }, signal);
+    expect(workers).toHaveLength(1);
+    const [message, transfer] = worker.postMessage.mock.calls[1];
+    expect(transfer).toBeUndefined();
+    expect(Object.keys(message).sort()).toEqual(['density', 'region', 'restWorld']);
+    expect(message.region.weldOf).toBeUndefined();
+    const { grid, binding, restNodes } = model;
+    worker.onmessage!({
+      data: { model: { grid, binding, restNodes }, heapBytes: 33 * 1024 * 1024 },
+    });
+    expect((await next).region).toBe(previous.region);
+    expect(worker.terminate).toHaveBeenCalledOnce();
+
+    const another = buildWarpModelJob(input, signal);
+    workers[1].onmessage!({ data: { model, heapBytes: 1024 } });
+    await another;
+    vi.advanceTimersByTime(15_000);
+    expect(workers[1].terminate).toHaveBeenCalledOnce();
+  });
 
   it('falls back to in-thread when Worker is undefined', async () => {
     vi.stubGlobal('Worker', undefined);
@@ -400,6 +489,24 @@ describe('buildWarpModelJob', () => {
     );
     expect(model.grid.nodes.length).toBeGreaterThan(0);
     expect(model.indexed).toBe(true);
+  });
+
+  it('rebinds exactly like a fresh build for the same whole part or painted region', async () => {
+    const sphere = new SphereGeometry(10, 48, 32);
+    const matrix = new Matrix4().makeScale(1.2, -0.5, 2).setPosition(4, 0, -2);
+    const signal = new AbortController().signal;
+    for (const [geometry, faces] of [
+      [sphere, null],
+      [sphere.toNonIndexed(), cap],
+    ] as const) {
+      const previous = await buildWarpModel(inputOf(geometry, faces, matrix));
+      const next = await buildWarpModelJob({ previous, density: 3 }, signal);
+      const fresh = await buildWarpModel(inputOf(geometry, faces, matrix, 3));
+      expect(next.region).toBe(previous.region);
+      expect(next.restWorld).toBe(previous.restWorld);
+      expect(next.grid).not.toBe(previous.grid);
+      expect(next).toEqual(fresh);
+    }
   });
 
   it('rejects with AbortError when aborted', async () => {

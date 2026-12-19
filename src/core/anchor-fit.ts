@@ -1,5 +1,5 @@
 import { Quaternion } from 'three';
-import { partMatrix, quat, rigidAlignment, vec } from './geometry';
+import { partMatrix, quat, rigidMatrix, vec } from './geometry';
 import { transformAssembly } from './constraints';
 import { solvePlaneConstraints } from './plane-constraints';
 import { placeClear } from './clipping';
@@ -40,7 +40,7 @@ export function fitAnchors(
   if (anchors.some((a) => ![...a.point, ...a.target].every(Number.isFinite)))
     throw new Error('Anchor coordinates must be finite.');
   const matrix = partMatrix(part);
-  const { matrix: delta } = rigidAlignment(
+  const delta = rigidMatrix(
     anchors.map((a) => vec(a.point).applyMatrix4(matrix)),
     anchors.map((a) => vec(a.target)),
     true,

@@ -1,7 +1,8 @@
 import { BufferAttribute, Vector3 } from 'three';
 import type { BufferGeometry, InterleavedBufferAttribute, Matrix4, TypedArray } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
-import type { RefineMesh, RefineTopology } from './refine-mesh';
+import { type RefineMesh, type RefineTopology, refillRefinedGeometry } from './refine-mesh';
+import { refitSpatialIndex } from './spatial-index';
 
 const unused = 0xffffffff;
 
@@ -192,11 +193,9 @@ function fansAround(mesh: RefineMesh, welded: number, triangles: Uint32Array, ow
 
 /**
  * Writes `next` into `preview`, which holds writeRefinedGeometry(source, matrixWorld, shown), so
- * that it equals writeRefinedGeometry(source, matrixWorld, next). Only the vertices that moved and
- * the normals around them are written. Returns false, writing nothing, when the two meshes would
- * be written with different vertices or index: another topology, a first or last moved vertex,
- * or a fan split differently. The bounds grow over what moved rather than shrink, and the
- * preview's picking tree is refitted where triangles moved.
+ * that it equals writeRefinedGeometry(source, matrixWorld, next). Local changes grow the bounds
+ * over what moved and refit only the affected nodes. Whole-surface changes rewrite both arrays
+ * and refit the tree. Returns false without writing if a fresh preview is needed.
  */
 export function patchRefinedGeometry(
   preview: BufferGeometry,
@@ -220,8 +219,22 @@ export function patchRefinedGeometry(
         from[p + 1] !== to[p + 1] ||
         from[p + 2] !== to[p + 2] ||
         wasTouched[v] !== isTouched[v]
-      )
+      ) {
         moved.push(v);
+        // Building neighbourhood sets and walking the tree once per moved vertex
+        // costs more than a full pass when much of the surface has changed.
+        if (moved.length > 256 && moved.length * 5 > count) {
+          if (
+            !plainColor(next.color ? source.getAttribute('color') : undefined) ||
+            !refillRefinedGeometry(preview, source, matrixWorld, next, topology)
+          )
+            return false;
+          const tree = preview.boundsTree;
+          if (tree instanceof MeshBVH) refitSpatialIndex(tree);
+          else tree?.refit();
+          return true;
+        }
+      }
   if (wasCrease !== isCrease)
     for (let v = 0; v < count; v++) if (wasCrease[v] !== isCrease[v]) creased.push(v);
   return writeChanges(preview, source, matrixWorld, shown, next, topology, moved, creased);

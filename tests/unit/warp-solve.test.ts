@@ -1,15 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { BoxGeometry, Euler, Matrix3, Matrix4, Quaternion, SphereGeometry, Vector3 } from 'three';
 import { partMatrix } from '../../src/core/geometry';
 import type { Part, Vec3 } from '../../src/core/types';
 import { bindPoint, bindRegion } from '../../src/core/warp-bind';
 import { buildWarpGrid } from '../../src/core/warp-grid';
+import { warpLinearSystem, warpRotations } from '../../src/core/warp-kernel';
 import { buildWarpRegion } from '../../src/core/warp-region';
 import {
   createWarpState,
   skinMapOf,
   solveWarp,
   warpDragIterations,
+  warpResponse,
   warpSettleIterations,
   warpSettleTolerance,
   type WarpConstraint,
@@ -106,6 +108,97 @@ function expectTranslated(restNodes: Float64Array, state: WarpState) {
 }
 
 describe('solveWarp', () => {
+  it('matches the portable solve on every axis across repeated drags and settling', async () => {
+    const { grid, restNodes, point } = await sphere(null);
+    const count = grid.nodes.length;
+    const kernel = () =>
+      warpLinearSystem(new Float64Array(count), new Uint32Array(count + 1), [], []);
+    expect(kernel().run).toBeTypeOf('function');
+    const pins = [point([-1, 0, 0]), point([0, 0.6, -0.8])];
+    const run = () => {
+      // Each independent grid gets a fresh solver and reuses it on later frames.
+      const independent = { ...grid };
+      const state = createWarpState(restNodes);
+      const handle = point([1, 0, 0]);
+      const changes = [];
+      for (const [i, delta] of [[0, 0, 0], [1, 0, 0], [-0.5, 1.25, 2], offset].entries()) {
+        handle.target = handle.rest.map((x, a) => x + delta[a]) as Vec3;
+        changes.push(
+          solveWarp(
+            independent,
+            restNodes,
+            [handle, ...pins],
+            state,
+            i === 3 ? warpSettleIterations : warpDragIterations,
+          ),
+        );
+      }
+      return { ...state, changes };
+    };
+    const actual = run();
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(kernel().run).toBeNull();
+      expect(run()).toEqual(actual);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('fits an odd final node and preserves an independently settled neighbor', async () => {
+    const { grid, restNodes } = await sphere(null);
+    const n = grid.nodes.length;
+    // The first node is isolated. Its paired neighbor and the odd final
+    // node both have nontrivial rotations.
+    const size = n % 2 ? n : n - 1;
+    const free = Uint32Array.from({ length: size }, (_, i) => i);
+    const edges = grid.edges.slice(grid.edgeStart[1]);
+    const edgeStart = grid.edgeStart.map((e, i) => (i ? e - grid.edgeStart[1] : 0));
+    const vectors = new Float64Array(3 * edges.length);
+    for (let i = 0; i < n; i++)
+      for (let e = edgeStart[i]; e < edgeStart[i + 1]; e++)
+        for (let d = 0; d < 3; d++)
+          vectors[e * 3 + d] = restNodes[i * 3 + d] - restNodes[edges[e] * 3 + d];
+    const weights = new Float64Array(edges.length).fill(1);
+    const kernel = (neighbors: Uint32Array, used = 0) =>
+      warpRotations({ ...grid, edges: neighbors, edgeStart }, free, vectors, weights, used);
+    const local = kernel(edges)!;
+    const { positions, rotations } = createWarpState(restNodes);
+    for (let i = 0; i < n; i++) {
+      positions[3 * i] = -restNodes[3 * i + 1];
+      positions[3 * i + 1] = restNodes[3 * i];
+    }
+    expect(local.fit(positions, rotations, 3)).toBe(true);
+    expect(Array.from(rotations.subarray(0, 4))).toEqual([0, 0, 0, 1]);
+    expect(rotations[7]).toBeLessThan(1);
+    expect(rotations[size * 4 - 1]).toBeLessThan(1);
+    if (n > size) expect(rotations[n * 4 - 1]).toBe(1);
+    expect(local.fit(positions.subarray(3), rotations, 3)).toBe(false);
+    expect(kernel(edges, 128 * 1024 * 1024)).toBeNull();
+    expect(kernel(edges.slice().fill(n, -1))).toBeNull();
+  });
+
+  it('rebuilds the response and rotations when the grid is rebound at another pose', async () => {
+    const { grid, restNodes } = await sphere(null);
+    const transformed = restNodes.map((v, i) => (i % 3 === 0 ? v * 2.5 : v));
+    const guides = { node: [2, 5], stiffness: [10, 40], target: [1, 2, 3, -1, -2, -3] };
+    const solve = (g: typeof grid, rest: Float64Array) => {
+      const state = createWarpState(rest);
+      const response = warpResponse(g, rest, [], guides, [], [1, 0]);
+      const moved = solveWarp(g, rest, [], state, warpDragIterations, guides);
+      return { response, moved, ...state };
+    };
+    const initial = solve(grid, restNodes);
+    const rebound = solve(grid, transformed);
+    expect(rebound.response).not.toEqual(initial.response);
+    vi.stubGlobal('WebAssembly', undefined);
+    try {
+      expect(rebound).toEqual(solve({ ...grid }, transformed));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('keeps fixed nodes exactly at rest', async () => {
     const { grid, restNodes, point, state } = await sphere(cap);
     const constraints = [point([0, 1, 0], [3, 0, 0])];

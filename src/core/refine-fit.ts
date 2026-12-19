@@ -1,5 +1,8 @@
-import { Matrix, SingularValueDecomposition, solve } from 'ml-matrix';
+import { Matrix, SingularValueDecomposition } from 'ml-matrix';
+import { fitEquations, noiseSamples } from './refine-kernel';
+import { solveLinearSystem } from './refine-lu';
 import { type RefineMesh, type RefineTopology, vertexNormal } from './refine-mesh';
+import { selectInPlace } from './refine-select';
 import type { Vec3 } from './types';
 
 export type ShapeKind = 'plane' | 'cylinder' | 'cone' | 'sphere';
@@ -41,18 +44,16 @@ const scoringPoints = 4096;
 /** Share of all points within the noise that ends the seed search before every draw is scored. */
 const settling = 0.9;
 
-/** Eigenvalues ascending and their unit eigenvectors (row i for value i) of a symmetric 3x3. */
-function eigen3(matrix: ArrayLike<number>) {
-  const m = Float64Array.from(matrix);
+/** Eigenvalues ascending and their unit eigenvectors (row i for value i) of a symmetric 3x3, consuming the matrix. */
+function eigen3(m: Float64Array) {
   const v = new Float64Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
   for (let sweep = 0; sweep < 32; sweep++) {
     const off = m[1] * m[1] + m[2] * m[2] + m[5] * m[5];
     if (off <= 1e-30 * (m[0] * m[0] + m[4] * m[4] + m[8] * m[8])) break;
-    for (const [p, q] of [
-      [0, 1],
-      [0, 2],
-      [1, 2],
-    ]) {
+    // Jacobi rotations (0,1), (0,2), (1,2).
+    for (let pair = 0; pair < 3; pair++) {
+      const p = pair === 2 ? 1 : 0,
+        q = pair === 0 ? 1 : 2;
       const apq = m[p * 3 + q];
       if (apq === 0) continue;
       const theta = (m[q * 3 + q] - m[p * 3 + p]) / (2 * apq);
@@ -79,10 +80,16 @@ function eigen3(matrix: ArrayLike<number>) {
       }
     }
   }
-  const order = [0, 1, 2].sort((a, b) => m[a * 4] - m[b * 4]);
+  let lo = 0,
+    mid = 1,
+    hi = 2;
+  if (m[lo * 4] > m[mid * 4]) [lo, mid] = [mid, lo];
+  if (m[mid * 4] > m[hi * 4]) [mid, hi] = [hi, mid];
+  if (m[lo * 4] > m[mid * 4]) [lo, mid] = [mid, lo];
+  const vector = (i: number): Vec3 => [v[i], v[3 + i], v[6 + i]];
   return {
-    values: order.map((i) => m[i * 4]),
-    vectors: order.map((i) => [v[i], v[3 + i], v[6 + i]] as Vec3),
+    values: [m[lo * 4], m[mid * 4], m[hi * 4]],
+    vectors: [vector(lo), vector(mid), vector(hi)],
   };
 }
 
@@ -104,33 +111,9 @@ function perpendiculars(a: ArrayLike<number>): [Vec3, Vec3] {
   return [u, [a[1] * u[2] - a[2] * u[1], a[2] * u[0] - a[0] * u[2], a[0] * u[1] - a[1] * u[0]]];
 }
 
-/** The value a sort would put at index `k`, found by selection; reorders `a`. */
-function selectInPlace(a: Float64Array, k: number) {
-  let low = 0,
-    high = a.length - 1;
-  while (low < high) {
-    const pivot = a[(low + high) >> 1];
-    let i = low,
-      j = high;
-    while (i <= j) {
-      while (a[i] < pivot) i++;
-      while (a[j] > pivot) j--;
-      if (i <= j) {
-        const t = a[i];
-        a[i++] = a[j];
-        a[j--] = t;
-      }
-    }
-    if (k <= j) high = j;
-    else if (k >= i) low = i;
-    else break;
-  }
-  return a[k];
-}
-
-/** The lower median, the value a sort would put at (length - 1) >> 1. */
-function median(values: Float64Array) {
-  return values.length ? selectInPlace(Float64Array.from(values), (values.length - 1) >> 1) : 0;
+/** Reorder the scratch array to find the lower median. */
+function medianInPlace(values: Float64Array) {
+  return values.length ? selectInPlace(values, (values.length - 1) >> 1) : 0;
 }
 
 /**
@@ -176,10 +159,6 @@ function weightedMedianInPlace(values: Float64Array, weights: Float64Array, tota
   return values[Math.min(low, high)];
 }
 
-function weightedMedian(values: Float64Array, weights: Float64Array, total: number) {
-  return weightedMedianInPlace(Float64Array.from(values), Float64Array.from(weights), total);
-}
-
 /** One murmur-style mixing step of a 32-bit hash. */
 function mix(hash: number, word: number) {
   hash = Math.imul(hash ^ word, 0x5bd1e995);
@@ -203,6 +182,23 @@ function samplingOrder(points: Float32Array, normals: Float32Array, limit: numbe
     hash = Math.imul(hash ^ (hash >>> 13), 0xc2b2ae35);
     keys[i] = (hash ^ (hash >>> 16)) >>> 0;
   }
+  // Up to 4096 samples, a 32-bit hash and 12-bit index are exact as
+  // one integer. Numeric sort avoids a comparator for each pair. A hash
+  // collision still needs the geometric tie-breakers below.
+  const slots = 1 << 12;
+  if (count <= limit && count <= slots) {
+    const sorted = new Float64Array(count);
+    for (let i = 0; i < count; i++) sorted[i] = keys[i] * slots + i;
+    sorted.sort();
+    const result = new Uint32Array(count);
+    let j = 0;
+    for (; j < count; j++) {
+      const k = sorted[j] & (slots - 1);
+      if (j && keys[k] === keys[result[j - 1]]) break;
+      result[j] = k;
+    }
+    if (j === count) return result;
+  }
   let indices: number[] = [];
   if (count > limit) {
     // The hashes are uniform, so this bound almost always holds the smallest `limit` of them.
@@ -213,7 +209,7 @@ function samplingOrder(points: Float32Array, normals: Float32Array, limit: numbe
       indices = [];
       for (let i = 0; i < count; i++) if (keys[i] <= threshold) indices.push(i);
     }
-  } else indices = Array.from({ length: count }, (_, i) => i);
+  } else for (let i = 0; i < count; i++) indices.push(i);
   indices.sort((a, b) => {
     if (keys[a] !== keys[b]) return keys[a] - keys[b];
     for (let k = 0; k < 3; k++) {
@@ -272,13 +268,14 @@ function cloudOf(
 
 /**
  * A model in cloud units: `residuals` writes the distance of every point, `gradient` the outward
- * direction of the distance at a point, and `perturb` moves the state by a small parameter step.
+ * direction of the distance at a point, and `perturb` prepares one local frame
+ * for every trial step from the current state.
  */
 interface Model {
   parameters: number;
   residuals(state: Float64Array, out: Float64Array): void;
   gradient(state: Float64Array, i: number): Vec3;
-  perturb(state: Float64Array, step: Float64Array): Float64Array;
+  perturb(state: Float64Array): (step: Float64Array, out?: Float64Array) => Float64Array;
 }
 
 /**
@@ -293,8 +290,10 @@ function reweight(
   absolute: Float64Array,
 ) {
   for (let i = 0; i < residual.length; i++) absolute[i] = Math.abs(residual[i]);
+  // The weight buffer is overwritten below. It can hold the median workspace first.
+  if (cloud.prior) weight.set(cloud.prior);
   const middle = cloud.prior
-    ? weightedMedianInPlace(absolute, Float64Array.from(cloud.prior), cloud.total)
+    ? weightedMedianInPlace(absolute, weight, cloud.total)
     : selectInPlace(absolute, (absolute.length - 1) >> 1);
   const scale = Math.max(1.4826 * middle, noise);
   const cut = tukey * scale;
@@ -304,68 +303,178 @@ function reweight(
   }
 }
 
+/** The sphere and cylinder fits have four or five columns. Read each
+ * sample once to form -J'Wr and the upper triangle of J'WJ, preserving
+ * the original multiplication and summation order in each entry. */
+function roundNormalEquations(
+  jacobian: Float64Array[],
+  weight: Float64Array,
+  residual: Float64Array,
+  normal: Float64Array,
+  gradient: Float64Array,
+) {
+  const [a, b, c, d, e] = jacobian;
+  let ga = 0,
+    gb = 0,
+    gc = 0,
+    gd = 0,
+    ge = 0;
+  let aa = 0,
+    ab = 0,
+    ac = 0,
+    ad = 0,
+    ae = 0;
+  let bb = 0,
+    bc = 0,
+    bd = 0,
+    be = 0;
+  let cc = 0,
+    cd = 0,
+    ce = 0;
+  let dd = 0,
+    de = 0;
+  let ee = 0;
+  for (let i = 0; i < residual.length; i++) {
+    const w = weight[i],
+      r = residual[i];
+    const ai = a[i],
+      wa = w * ai;
+    const bi = b[i],
+      wb = w * bi;
+    const ci = c[i],
+      wc = w * ci;
+    const di = d[i],
+      wd = w * di;
+    ga += wa * r;
+    aa += wa * ai;
+    ab += wa * bi;
+    ac += wa * ci;
+    ad += wa * di;
+    gb += wb * r;
+    bb += wb * bi;
+    bc += wb * ci;
+    bd += wb * di;
+    gc += wc * r;
+    cc += wc * ci;
+    cd += wc * di;
+    gd += wd * r;
+    dd += wd * di;
+    if (e) {
+      const ei = e[i],
+        we = w * ei;
+      ge += we * r;
+      ae += wa * ei;
+      be += wb * ei;
+      ce += wc * ei;
+      de += wd * ei;
+      ee += we * ei;
+    }
+  }
+  if (e) {
+    gradient.set([-ga, -gb, -gc, -gd, -ge]);
+    // prettier-ignore
+    normal.set([
+      aa, ab, ac, ad, ae,
+      ab, bb, bc, bd, be,
+      ac, bc, cc, cd, ce,
+      ad, bd, cd, dd, de,
+      ae, be, ce, de, ee,
+    ]);
+  } else {
+    gradient.set([-ga, -gb, -gc, -gd]);
+    // prettier-ignore
+    normal.set([
+      aa, ab, ac, ad,
+      ab, bb, bc, bd,
+      ac, bc, cc, cd,
+      ad, bd, cd, dd,
+    ]);
+  }
+}
+
 /** Damped Gauss-Newton on the weighted squared residuals, with a forward-difference Jacobian. */
-function refine(model: Model, cloud: Cloud, state: Float64Array, weight: Float64Array) {
+function prepareRefinement(model: Model, cloud: Cloud) {
   const { count } = cloud;
   const size = model.parameters,
     h = 1e-6;
-  let residual = new Float64Array(count),
-    trial = new Float64Array(count);
-  const jacobian = Array.from({ length: size }, () => new Float64Array(count));
-  const cost = (r: Float64Array) => {
-    let sum = 0;
-    for (let i = 0; i < count; i++) sum += weight[i] * r[i] * r[i];
-    return sum;
-  };
-  model.residuals(state, residual);
-  let current = cost(residual),
-    damping = 1e-3;
+  const kernel = fitEquations(cloud.p, size);
+  let residual = kernel?.current ?? new Float64Array(count),
+    trial = kernel?.next ?? new Float64Array(count);
+  const jacobian = kernel ? [] : Array.from({ length: size }, () => new Float64Array(count));
   const step = new Float64Array(size);
-  for (let iteration = 0; iteration < 20; iteration++) {
-    for (let j = 0; j < size; j++) {
-      step.fill(0);
-      step[j] = h;
-      const column = jacobian[j];
-      model.residuals(model.perturb(state, step), column);
-      for (let i = 0; i < count; i++) column[i] = (column[i] - residual[i]) / h;
-    }
-    const normal = new Matrix(size, size),
-      gradient = new Matrix(size, 1);
-    for (let a = 0; a < size; a++) {
-      const ja = jacobian[a];
-      let g = 0;
-      for (let i = 0; i < count; i++) g += weight[i] * ja[i] * residual[i];
-      gradient.set(a, 0, -g);
-      for (let b = a; b < size; b++) {
-        const jb = jacobian[b];
-        let sum = 0;
-        for (let i = 0; i < count; i++) sum += weight[i] * ja[i] * jb[i];
-        normal.set(a, b, sum);
-        normal.set(b, a, sum);
+  const normal = kernel?.normal ?? new Float64Array(size * size),
+    gradient = kernel?.gradient ?? new Float64Array(size);
+  const damped = new Float64Array(size * size),
+    delta = new Float64Array(size);
+  // Perturbations share a destination. An accepted step owns its state.
+  const probeState = new Float64Array(size === 4 ? 4 : 7);
+  function refit(state: Float64Array, weight: Float64Array) {
+    kernel?.weights.set(weight);
+    const cost = (candidate: Float64Array, r: Float64Array) => {
+      if (kernel) return kernel.cost(candidate, r);
+      model.residuals(candidate, r);
+      let sum = 0;
+      for (let i = 0; i < count; i++) sum += weight[i] * r[i] * r[i];
+      return sum;
+    };
+    let current = cost(state, residual),
+      damping = 1e-3;
+    for (let iteration = 0; iteration < 20; iteration++) {
+      const perturb = model.perturb(state);
+      for (let j = 0; j < size; j++) {
+        step.fill(0);
+        step[j] = h;
+        const probe = perturb(step, probeState);
+        if (kernel) {
+          kernel.probe(j, probe);
+          continue;
+        }
+        const column = jacobian[j];
+        model.residuals(probe, column);
+        for (let i = 0; i < count; i++) column[i] = (column[i] - residual[i]) / h;
       }
-    }
-    let improved = false;
-    while (damping < 1e8) {
-      const damped = normal.clone();
-      for (let a = 0; a < size; a++) damped.set(a, a, normal.get(a, a) * (1 + damping) + 1e-12);
-      const delta = Float64Array.from(solve(damped, gradient).getColumn(0));
-      const next = delta.every(Number.isFinite) ? model.perturb(state, delta) : null;
-      if (next) model.residuals(next, trial);
-      const value = next ? cost(trial) : Infinity;
-      if (next && value <= current) {
-        const settled = current - value <= 1e-12 * current;
-        state = next;
-        current = value;
-        [residual, trial] = [trial, residual];
-        damping = Math.max(damping / 10, 1e-9);
-        improved = !settled;
-        break;
+      if (kernel) kernel.solve(h, residual);
+      else if (size === 4 || size === 5) {
+        roundNormalEquations(jacobian, weight, residual, normal, gradient);
+      } else {
+        for (let a = 0; a < size; a++) {
+          const ja = jacobian[a];
+          let g = 0;
+          for (let i = 0; i < count; i++) g += weight[i] * ja[i] * residual[i];
+          gradient[a] = -g;
+          for (let b = a; b < size; b++) {
+            const jb = jacobian[b];
+            let sum = 0;
+            for (let i = 0; i < count; i++) sum += weight[i] * ja[i] * jb[i];
+            normal[a * size + b] = normal[b * size + a] = sum;
+          }
+        }
       }
-      damping *= 10;
+      let improved = false;
+      while (damping < 1e8) {
+        damped.set(normal);
+        for (let i = 0; i < damped.length; i += size + 1)
+          damped[i] = normal[i] * (1 + damping) + 1e-12;
+        delta.set(gradient);
+        if (!solveLinearSystem(damped, delta)) throw new Error('LU matrix is singular');
+        const next = delta.every(Number.isFinite) ? perturb(delta) : null;
+        const value = next ? cost(next, trial) : Infinity;
+        if (next && value <= current) {
+          const settled = current - value <= 1e-12 * current;
+          state = next;
+          current = value;
+          [residual, trial] = [trial, residual];
+          damping = Math.max(damping / 10, 1e-9);
+          improved = !settled;
+          break;
+        }
+        damping *= 10;
+      }
+      if (!improved) break;
     }
-    if (!improved) break;
+    return state;
   }
-  return state;
+  return { refit, release: kernel?.release };
 }
 
 interface Fitted {
@@ -384,7 +493,13 @@ interface Fitter<M extends Scorer> {
   model(cloud: Cloud): M;
   /** Start states from the points with weight, one for each orientation the normals leave open. */
   starts(cloud: Cloud, weight: Float64Array): (Float64Array | null)[];
-  refit(cloud: Cloud, model: M, weight: Float64Array, previous: Float64Array): Float64Array | null;
+  prepare(
+    model: M,
+    cloud: Cloud,
+  ): {
+    refit(state: Float64Array, weight: Float64Array): Float64Array | null;
+    release?(): void;
+  };
 }
 
 /** The points at `indices`, in the cloud's own frame. */
@@ -416,7 +531,7 @@ function subsets(n: number, k: number) {
 
 /**
  * Iteratively reweighted fit started from whichever of the all-point start and minimal samples has
- * the least median absolute residual. Candidates are scored on the points at `order` and samples
+ * the least median absolute residual. Candidates are scored on a fixed subset of the points and samples
  * are drawn from them: enough to find a surface that holds half of them with the chance
  * `confidence`, or every sample when that is fewer, so a minority off the surface cannot move it.
  * Drawing stops early only once a candidate keeps more than `settling` of all points within the
@@ -427,12 +542,11 @@ function robust<M extends Scorer>(
   cloud: Cloud,
   noise: number,
   fitter: Fitter<M>,
-  order: Uint32Array,
-  refused: (cloud: Cloud, candidate: Fitted) => boolean,
+  scored: Cloud,
+  refused: ((cloud: Cloud, candidate: Fitted) => boolean) | null,
 ): Fitted | null {
   const { count, prior } = cloud;
   const model = fitter.model(cloud);
-  const scored = subset(cloud, order);
   const scorer = fitter.model(scored);
   const distance = new Float64Array(scored.count),
     full = scored.count < count ? new Float64Array(count) : null,
@@ -447,6 +561,7 @@ function robust<M extends Scorer>(
     return near > settling * cloud.total;
   };
   const allowed = (candidate: Float64Array) => {
+    if (!refused) return true;
     reweight(scored, distance, noise, scoredWeight, scoredAbsolute);
     return !refused(scored, { state: candidate, inward: false, weight: scoredWeight });
   };
@@ -463,10 +578,11 @@ function robust<M extends Scorer>(
         level = 0;
       for (let i = 0; i < scored.count; i++) {
         const w = scoredPrior ? scoredPrior[i] : 1;
-        distance[i] = Math.abs(distance[i]);
-        if (distance[i] <= noise) near += w;
-        if (distance[i] < least) below += w;
-        if (distance[i] <= least + medianTie) level += w;
+        const d = Math.abs(distance[i]);
+        distance[i] = d;
+        near += Number(d <= noise) * w;
+        below += Number(d < least) * w;
+        level += Number(d <= least + medianTie) * w;
       }
       // The median is below the least so far only when at least half of the weight is.
       const lower = below >= scored.total / 2;
@@ -478,9 +594,12 @@ function robust<M extends Scorer>(
       if (!(better || settles) || !allowed(candidate)) continue;
       if (settles) settled = true;
       if (better) {
+        // Both arrays are disposable after this candidate has passed the
+        // support checks. No fitted state retains the scoring weights.
+        if (scoredPrior) scoredWeight.set(scoredPrior);
         least = scoredPrior
-          ? weightedMedian(distance, scoredPrior, scored.total)
-          : median(distance);
+          ? weightedMedianInPlace(distance, scoredWeight, scored.total)
+          : medianInPlace(distance);
         most = near;
         state = candidate;
       }
@@ -492,7 +611,25 @@ function robust<M extends Scorer>(
     half = Math.ceil(n / 2);
   const ones = new Float64Array(size).fill(1),
     picked = new Uint32Array(size);
-  const sample = () => consider(fitter.starts(subset(scored, picked), ones));
+  // The minimal samples all have unit weights. Refill their coordinates
+  // without rebuilding the point cloud or gathering an unused prior per draw.
+  const drawn: Cloud = {
+    count: size,
+    p: new Float64Array(size * 3),
+    n: new Float64Array(size * 3),
+    centre: cloud.centre,
+    scale: cloud.scale,
+    prior: null,
+    total: size,
+  };
+  const sample = () => {
+    for (let i = 0; i < size; i++)
+      for (let a = 0; a < 3; a++) {
+        drawn.p[3 * i + a] = scored.p[3 * picked[i] + a];
+        drawn.n[3 * i + a] = scored.n[3 * picked[i] + a];
+      }
+    consider(fitter.starts(drawn, ones));
+  };
   // Running sums of the scored weights, so a draw lands on a point in proportion to its weight.
   const cumulative = scoredPrior ? new Float64Array(n) : null;
   let squares = 0;
@@ -539,12 +676,16 @@ function robust<M extends Scorer>(
       for (let draw = 0; !settled && draw < draws; draw++) {
         for (let filled = 0; filled < size;) {
           const i = pick();
-          if (!picked.subarray(0, filled).includes(i)) picked[filled++] = i;
+          let j = 0;
+          while (j < filled && picked[j] !== i) j++;
+          if (j === filled) picked[filled++] = i;
         }
         sample();
       }
     }
   }
+  if (!state) return null;
+  const solver = fitter.prepare(model, cloud);
   const weight = new Float64Array(count),
     residual = new Float64Array(count),
     absolute = new Float64Array(count);
@@ -552,8 +693,12 @@ function robust<M extends Scorer>(
     model.residuals(state, residual);
     reweight(cloud, residual, noise, weight, absolute);
     if (prior) for (let i = 0; i < count; i++) weight[i] *= prior[i];
-    state = fitter.refit(cloud, model, weight, state);
+    const previous: Float64Array = state;
+    state = solver.refit(previous, weight);
+    // The next reweight and fit would have identical inputs.
+    if (state?.every((value, i) => Object.is(value, previous[i]))) break;
   }
+  solver.release?.();
   const final: Float64Array | null = state;
   if (!final || !final.every(Number.isFinite)) return null;
   model.residuals(final, residual);
@@ -564,7 +709,9 @@ function robust<M extends Scorer>(
   for (let i = 0; i < count; i++) {
     if (weight[i] <= 0) continue;
     inliers++;
-    facing += weight[i] * dot(model.gradient(final, i), cloud.n.subarray(i * 3, i * 3 + 3));
+    const g = model.gradient(final, i);
+    facing +=
+      weight[i] * (g[0] * cloud.n[i * 3] + g[1] * cloud.n[i * 3 + 1] + g[2] * cloud.n[i * 3 + 2]);
   }
   if (!inliers) return null;
   return { state: final, inward: facing < 0, weight };
@@ -576,26 +723,47 @@ const at = (cloud: Cloud, i: number): Vec3 => [
   cloud.p[i * 3 + 2],
 ];
 
+/** Add one weighted outer product. Preserve the multiplication order in each entry. */
+function accumulate3(m: Float64Array, x: number, y: number, z: number, w: number) {
+  const wx = w * x,
+    wy = w * y,
+    wz = w * z;
+  m[0] += wx * x;
+  m[1] += wx * y;
+  m[2] += wx * z;
+  m[3] += wy * x;
+  m[4] += wy * y;
+  m[5] += wy * z;
+  m[6] += wz * x;
+  m[7] += wz * y;
+  m[8] += wz * z;
+}
+
 /** Weighted principal plane of the points: point (3), unit normal (3). */
-function planeThrough(cloud: Cloud, weight: Float64Array) {
-  let total = 0;
-  const mean = [0, 0, 0];
-  for (let i = 0; i < cloud.count; i++) {
-    total += weight[i];
-    for (let k = 0; k < 3; k++) mean[k] += weight[i] * cloud.p[i * 3 + k];
+function planeThrough({ p, count }: Cloud, weight: Float64Array) {
+  let total = 0,
+    x = 0,
+    y = 0,
+    z = 0;
+  for (let i = 0; i < count; i++) {
+    const w = weight[i];
+    total += w;
+    x += w * p[i * 3];
+    y += w * p[i * 3 + 1];
+    z += w * p[i * 3 + 2];
   }
   if (!(total > 0)) return null;
-  for (let k = 0; k < 3; k++) mean[k] /= total;
+  x /= total;
+  y /= total;
+  z /= total;
   const covariance = new Float64Array(9);
-  for (let i = 0; i < cloud.count; i++) {
-    if (!weight[i]) continue;
-    const d = at(cloud, i).map((v, k) => v - mean[k]);
-    for (let r = 0; r < 3; r++)
-      for (let c = 0; c < 3; c++) covariance[r * 3 + c] += weight[i] * d[r] * d[c];
-  }
+  for (let i = 0; i < count; i++)
+    if (weight[i])
+      accumulate3(covariance, p[i * 3] - x, p[i * 3 + 1] - y, p[i * 3 + 2] - z, weight[i]);
   const { values, vectors } = eigen3(covariance);
   if (values[1] <= 1e-10 * values[2]) return null;
-  return Float64Array.from([...mean, ...vectors[0]]);
+  const n = vectors[0];
+  return new Float64Array([x, y, z, n[0], n[1], n[2]]);
 }
 
 const planeFitter: Fitter<Scorer> = {
@@ -611,7 +779,7 @@ const planeFitter: Fitter<Scorer> = {
     gradient: (s) => [s[3], s[4], s[5]],
   }),
   starts: (cloud, weight) => [planeThrough(cloud, weight)],
-  refit: (cloud, _, weight) => planeThrough(cloud, weight),
+  prepare: (_, cloud) => ({ refit: (_, weight) => planeThrough(cloud, weight) }),
 };
 
 /** Solves the weighted least squares rows . x = rhs; null when the rows do not fix x. */
@@ -621,21 +789,33 @@ function leastSquares(
   row: (i: number, out: Float64Array) => number,
   weight: Float64Array,
 ) {
-  const normal = new Matrix(size, size),
-    right = new Matrix(size, 1);
+  const normal = new Float64Array(size * size),
+    right = new Float64Array(size);
   const values = new Float64Array(size);
   for (let i = 0; i < count; i++) {
     if (weight[i] <= 0) continue;
     const rhs = row(i, values);
     for (let a = 0; a < size; a++) {
-      right.set(a, 0, right.get(a, 0) + weight[i] * values[a] * rhs);
-      for (let b = 0; b < size; b++)
-        normal.set(a, b, normal.get(a, b) + weight[i] * values[a] * values[b]);
+      const w = weight[i] * values[a];
+      right[a] += w * rhs;
+      for (let b = 0; b < size; b++) normal[a * size + b] += w * values[b];
     }
   }
-  if (!(new SingularValueDecomposition(normal).condition < 1e12)) return null;
-  const x = Float64Array.from(solve(normal, right).getColumn(0));
-  return x.every(Number.isFinite) ? x : null;
+  const lu = normal.slice();
+  if (!solveLinearSystem(lu, right)) return null;
+  // |det A| / ‖A‖_F^n is at most the smallest singular value divided by
+  // the largest. Use the LU pivots to certify well-conditioned 3x3 and
+  // 4x4 starts. Leave four orders of magnitude before the SVD threshold.
+  let squared = 0;
+  for (let i = 0; i < normal.length; i++) squared += normal[i] * normal[i];
+  const norm = Math.sqrt(squared);
+  let bound = 1;
+  for (let i = 0; i < size; i++) bound *= Math.abs(lu[i * size + i]) / norm;
+  if (!(bound > 1e-8 && bound <= 1)) {
+    const matrix = Matrix.from1DArray(size, size, normal);
+    if (!(new SingularValueDecomposition(matrix).condition < 1e12)) return null;
+  }
+  return right.every(Number.isFinite) ? right : null;
 }
 
 /** State: centre (3), radius. */
@@ -643,13 +823,24 @@ const sphereFitter: Fitter<Model> = {
   size: 4,
   model: (cloud) => ({
     parameters: 4,
-    perturb: (state, step) => state.map((v, i) => v + step[i]),
+    perturb:
+      (state) =>
+      (step, out: Float64Array = new Float64Array(4)) => {
+        for (let j = 0; j < 4; j++) out[j] = state[j] + step[j];
+        return out;
+      },
     residuals(s, out) {
-      for (let i = 0; i < cloud.count; i++) {
-        const x = cloud.p[i * 3] - s[0],
-          y = cloud.p[i * 3 + 1] - s[1],
-          z = cloud.p[i * 3 + 2] - s[2];
-        out[i] = Math.sqrt(x * x + y * y + z * z) - s[3];
+      const p = cloud.p,
+        count = cloud.count;
+      const cx = s[0],
+        cy = s[1],
+        cz = s[2];
+      const r = s[3];
+      for (let i = 0; i < count; i++) {
+        const x = p[i * 3] - cx,
+          y = p[i * 3 + 1] - cy,
+          z = p[i * 3 + 2] - cz;
+        out[i] = Math.sqrt(x * x + y * y + z * z) - r;
       }
     },
     gradient: (s, i) => normalize(at(cloud, i).map((v, k) => v - s[k])),
@@ -669,7 +860,7 @@ const sphereFitter: Fitter<Model> = {
     const radius = Math.sqrt(x[3] + x[0] * x[0] + x[1] * x[1] + x[2] * x[2]);
     return Number.isFinite(radius) ? [Float64Array.from([x[0], x[1], x[2], radius])] : [];
   },
-  refit: (cloud, model, weight, previous) => refine(model, cloud, previous, weight),
+  prepare: prepareRefinement,
 };
 
 /**
@@ -693,20 +884,39 @@ function normalAxis(cloud: Cloud, centred: boolean, weight: Float64Array) {
   const covariance = new Float64Array(9);
   for (let i = 0; i < cloud.count; i++) {
     if (!used(i)) continue;
-    const n = cloud.n.subarray(i * 3, i * 3 + 3);
-    for (let r = 0; r < 3; r++)
-      for (let c = 0; c < 3; c++)
-        covariance[r * 3 + c] += weight[i] * (n[r] - mean[r]) * (n[c] - mean[c]);
+    const n = cloud.n;
+    accumulate3(
+      covariance,
+      n[i * 3] - mean[0],
+      n[i * 3 + 1] - mean[1],
+      n[i * 3 + 2] - mean[2],
+      weight[i],
+    );
   }
   const { values, vectors } = eigen3(covariance);
   if (values[1] <= 1e-10 * values[2]) return null;
   return { axis: vectors[0], mean };
 }
 
-/** Unit axis moved by a tilt of (a, b) along its perpendiculars. */
-function tilted(axis: ArrayLike<number>, a: number, b: number) {
+/** Tilt the axis and move the reference point in the same local frame. */
+function moveAxis(s: Float64Array, cone: boolean) {
+  const axis = s.subarray(3, 6);
   const [u, v] = perpendiculars(axis);
-  return normalize([0, 1, 2].map((k) => axis[k] + a * u[k] + b * v[k]));
+  return (step: Float64Array, out: Float64Array = new Float64Array(7)) => {
+    for (let k = 0; k < 3; k++) {
+      out[k] = s[k] + step[2] * u[k] + step[3] * v[k];
+      if (cone) out[k] += step[4] * axis[k];
+      out[3 + k] = axis[k] + step[0] * u[k] + step[1] * v[k];
+    }
+    const length = Math.hypot(out[3], out[4], out[5]);
+    for (let k = 0; k < 3; k++) out[3 + k] /= length;
+    if (!cone) {
+      const along = out[0] * out[3] + out[1] * out[4] + out[2] * out[5];
+      for (let k = 0; k < 3; k++) out[k] -= along * out[3 + k];
+    }
+    out[6] = s[6] + step[cone ? 5 : 4];
+    return out;
+  };
 }
 
 /** State: point on the axis nearest the cloud centre (3), unit axis (3), radius. */
@@ -715,12 +925,21 @@ const cylinderFitter: Fitter<Model> = {
   model: (cloud) => ({
     parameters: 5,
     residuals(s, out) {
-      for (let i = 0; i < cloud.count; i++) {
-        const x = cloud.p[i * 3] - s[0],
-          y = cloud.p[i * 3 + 1] - s[1],
-          z = cloud.p[i * 3 + 2] - s[2];
-        const h = x * s[3] + y * s[4] + z * s[5];
-        out[i] = Math.sqrt(Math.max(0, x * x + y * y + z * z - h * h)) - s[6];
+      const p = cloud.p,
+        count = cloud.count;
+      const cx = s[0],
+        cy = s[1],
+        cz = s[2];
+      const a = s[3],
+        b = s[4],
+        c = s[5],
+        r = s[6];
+      for (let i = 0; i < count; i++) {
+        const x = p[i * 3] - cx,
+          y = p[i * 3 + 1] - cy,
+          z = p[i * 3 + 2] - cz;
+        const h = x * a + y * b + z * c;
+        out[i] = Math.sqrt(Math.max(0, x * x + y * y + z * z - h * h)) - r;
       }
     },
     gradient(s, i) {
@@ -728,17 +947,7 @@ const cylinderFitter: Fitter<Model> = {
       const h = dot(w, s.subarray(3, 6));
       return normalize(w.map((v, k) => v - h * s[3 + k]));
     },
-    perturb(s, step) {
-      const [u, v] = perpendiculars(s.subarray(3, 6));
-      const axis = tilted(s.subarray(3, 6), step[0], step[1]);
-      const point = [0, 1, 2].map((k) => s[k] + step[2] * u[k] + step[3] * v[k]);
-      const along = dot(point, axis);
-      return Float64Array.from([
-        ...point.map((value, k) => value - along * axis[k]),
-        ...axis,
-        s[6] + step[4],
-      ]);
-    },
+    perturb: (s) => moveAxis(s, false),
   }),
   starts(cloud, weight) {
     const start = normalAxis(cloud, false, weight);
@@ -763,7 +972,7 @@ const cylinderFitter: Fitter<Model> = {
     const point = [0, 1, 2].map((k) => x[0] * u[k] + x[1] * v[k]);
     return [Float64Array.from([...point, ...axis, radius])];
   },
-  refit: (cloud, model, weight, previous) => refine(model, cloud, previous, weight),
+  prepare: prepareRefinement,
 };
 
 /** State: apex (3), unit axis (3), angle from the axis. */
@@ -791,15 +1000,7 @@ const coneFitter: Fitter<Model> = {
         return normalize(w.map((v) => (coneDistance(w[0], w[1], w[2], frame) < 0 ? -v : v)));
       return [0, 1, 2].map((k) => frame[3] * radial[k] - frame[4] * frame[k]) as Vec3;
     },
-    perturb(s, step) {
-      const [u, v] = perpendiculars(s.subarray(3, 6));
-      const axis = tilted(s.subarray(3, 6), step[0], step[1]);
-      return Float64Array.from([
-        ...[0, 1, 2].map((k) => s[k] + step[2] * u[k] + step[3] * v[k] + step[4] * s[3 + k]),
-        ...axis,
-        s[6] + step[5],
-      ]);
-    },
+    perturb: (s) => moveAxis(s, true),
   }),
   starts(cloud, weight) {
     const start = normalAxis(cloud, true, weight);
@@ -820,7 +1021,7 @@ const coneFitter: Fitter<Model> = {
     if (!apex || !(angle > 0)) return [];
     return [1, -1].map((k) => Float64Array.from([...apex, ...start.axis.map((v) => k * v), angle]));
   },
-  refit: (cloud, model, weight, previous) => refine(model, cloud, previous, weight),
+  prepare: prepareRefinement,
 };
 
 const world = (cloud: Cloud, p: ArrayLike<number>): Vec3 => [
@@ -881,10 +1082,7 @@ export function fitShape(
   noise: number,
   weights: Float64Array | null = null,
 ): ShapeFit | null {
-  if (!weights) {
-    const order = samplingOrder(points, normals, scoringPoints);
-    return fitKind(points, normals, kind, noise, order);
-  }
+  if (!weights) return fitKind(prepareFit(points, normals), kind, noise);
   const used: number[] = [];
   let largest = 0;
   weights.forEach((w, i) => {
@@ -903,28 +1101,37 @@ export function fitShape(
   }
   // Too small: worth fewer than the kind's minimum of equal points, by (sum w)^2 / sum w^2.
   if (!(sum * sum >= minimumPoints[kind] * squares)) return null;
-  const pick = (values: Float32Array) =>
-    Float32Array.from(
-      { length: used.length * 3 },
-      (_, n) => values[used[(n / 3) | 0] * 3 + (n % 3)],
-    );
-  const [kept, keptNormals] = [pick(points), pick(normals)];
-  const order = samplingOrder(kept, keptNormals, scoringPoints);
-  return fitKind(kept, keptNormals, kind, noise, order, prior);
+  const kept = new Float32Array(used.length * 3),
+    keptNormals = new Float32Array(used.length * 3);
+  for (let j = 0; j < used.length; j++)
+    for (let a = 0; a < 3; a++) {
+      kept[j * 3 + a] = points[used[j] * 3 + a];
+      keptNormals[j * 3 + a] = normals[used[j] * 3 + a];
+    }
+  return fitKind(prepareFit(kept, keptNormals, prior), kind, noise);
 }
 
-/** `fitShape` scoring and sampling the points at `order`, each counting by `prior` when given. */
-function fitKind(
+/** All candidate shapes use the same scale, normalized directions and
+ * deterministic sample. Only the model and its fitting scratch vary. */
+function prepareFit(
   points: Float32Array,
   normals: Float32Array,
-  kind: ShapeKind,
-  noise: number,
-  order: Uint32Array,
   prior: Float64Array | null = null,
-): ShapeFit | null {
-  if (points.length / 3 < minimumPoints[kind]) return null;
+) {
   const cloud = cloudOf(points, normals, prior);
   if (!cloud) return null;
+  const order = samplingOrder(points, normals, scoringPoints);
+  return { points, cloud, scored: subset(cloud, order) };
+}
+
+function fitKind(
+  data: ReturnType<typeof prepareFit>,
+  kind: ShapeKind,
+  noise: number,
+): ShapeFit | null {
+  if (!data || data.cloud.count < minimumPoints[kind]) return null;
+  const { points, cloud, scored } = data;
+  const { prior } = cloud;
   const floor = Math.max(noise, exact);
   const scaled = floor / cloud.scale;
   const fitter: Fitter<Scorer> = {
@@ -937,7 +1144,7 @@ function fitKind(
     kind !== 'plane' &&
     flatness(points, kind, candidate) < scaled &&
     !normalsResolve(points, kind, candidate);
-  const fitted = robust(cloud, scaled, fitter, order, refused);
+  const fitted = robust(cloud, scaled, fitter, scored, kind === 'plane' ? null : refused);
   if (!fitted) return null;
   const shape = shapeOf(kind, cloud, fitted.state, fitted.inward);
   if (!shape || refused(cloud, fitted)) return null;
@@ -976,8 +1183,8 @@ function flatness(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
     count += w;
     for (let r = 0; r < 3; r++) {
       sum[r] += w * projected[r];
-      for (let c = 0; c < 3; c++) products[r * 3 + c] += w * projected[r] * projected[c];
     }
+    accumulate3(products, projected[0], projected[1], projected[2], w);
   }
   const covariance = products.map((v, k) => v - (sum[Math.floor(k / 3)] * sum[k % 3]) / count);
   return Math.sqrt(Math.max(0, eigen3(covariance).values[0]) / count);
@@ -989,40 +1196,33 @@ function flatness(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
  */
 function normalsResolve(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
   const local = shapeOf(kind, { ...cloud, centre: [0, 0, 0], scale: 1 }, fitted.state, false)!;
-  const fittedNormals: Vec3[] = [],
-    measured: Vec3[] = [],
-    weights: number[] = [];
-  const h = 1e-6;
-  for (let i = 0; i < cloud.count; i++) {
-    const n = cloud.n.subarray(i * 3, i * 3 + 3);
-    if (fitted.weight[i] <= 0 || (n[0] === 0 && n[1] === 0 && n[2] === 0)) continue;
-    const p = at(cloud, i);
-    const g = [0, 1, 2].map((k) => {
-      const q = [...p];
-      q[k] += h;
-      const forward = shapeDistance(local, q[0], q[1], q[2]);
-      q[k] -= 2 * h;
-      return forward - shapeDistance(local, q[0], q[1], q[2]);
-    });
-    if (!(Math.hypot(g[0], g[1], g[2]) > 0)) continue;
-    fittedNormals.push(normalize(g));
-    measured.push([n[0], n[1], n[2]]);
-    weights.push(cloud.prior ? cloud.prior[i] : 1);
-  }
-  if (!fittedNormals.length) return false;
+  const fittedNormals = new Float64Array(cloud.count * 4);
   const products = new Float64Array(9);
-  fittedNormals.forEach((g, i) => {
-    for (let r = 0; r < 3; r++)
-      for (let c = 0; c < 3; c++) products[r * 3 + c] += weights[i] * g[r] * g[c];
-  });
-  const principal = eigen3(products).vectors[2];
-  const angle = (a: Vec3, b: Vec3) => Math.acos(Math.min(1, Math.abs(dot(a, b))));
-  let spread = 0,
+  const g = new Float64Array(3);
+  let used = 0,
     error = 0;
-  fittedNormals.forEach((g, i) => {
-    spread += weights[i] * angle(g, principal) ** 2;
-    error += weights[i] * angle(g, measured[i]) ** 2;
-  });
+  for (let i = 0; i < cloud.count; i++) {
+    const j = 3 * i;
+    const nx = cloud.n[j],
+      ny = cloud.n[j + 1],
+      nz = cloud.n[j + 2];
+    if (fitted.weight[i] <= 0 || (nx === 0 && ny === 0 && nz === 0)) continue;
+    if (!(normalAt(local, cloud.p[j], cloud.p[j + 1], cloud.p[j + 2], g, 1e-6) > 0)) continue;
+    const w = cloud.prior ? cloud.prior[i] : 1;
+    accumulate3(products, g[0], g[1], g[2], w);
+    error += w * Math.acos(Math.min(1, Math.abs(g[0] * nx + g[1] * ny + g[2] * nz))) ** 2;
+    fittedNormals[used++] = g[0];
+    fittedNormals[used++] = g[1];
+    fittedNormals[used++] = g[2];
+    fittedNormals[used++] = w;
+  }
+  if (!used) return false;
+  const [x, y, z] = eigen3(products).vectors[2];
+  let spread = 0;
+  for (let i = 0; i < used; i += 4) {
+    const alignment = fittedNormals[i] * x + fittedNormals[i + 1] * y + fittedNormals[i + 2] * z;
+    spread += fittedNormals[i + 3] * Math.acos(Math.min(1, Math.abs(alignment))) ** 2;
+  }
   return error < spread / 4;
 }
 
@@ -1032,13 +1232,31 @@ function normalsResolve(cloud: Cloud, kind: ShapeKind, fitted: Fitted) {
  * under half its rms). With none within, the lowest rms of all.
  */
 export function fitAuto(points: Float32Array, normals: Float32Array, noise: number): ShapeFit {
-  const order = samplingOrder(points, normals, scoringPoints);
-  const fit = (kind: ShapeKind) => fitKind(points, normals, kind, noise, order);
+  const result = chooseFit(points, normals, noise, 'final');
+  if (!result) throw new Error('These points do not define a surface.');
+  return result;
+}
+
+/** Region growth compares three shapes and requires a fit within noise.
+ * Test the more expensive cone once growth stops. */
+export function openFit(points: Float32Array, normals: Float32Array, noise: number) {
+  return chooseFit(points, normals, noise, 'growing');
+}
+
+function chooseFit(
+  points: Float32Array,
+  normals: Float32Array,
+  noise: number,
+  stage: 'growing' | 'final',
+) {
+  const open = stage === 'growing';
+  const data = prepareFit(points, normals);
+  const fit = (kind: ShapeKind) => fitKind(data, kind, noise);
   const plane = fit('plane');
   // No fit keeps more than every point, so a plane keeping over 0.9 of them always wins.
   if (plane?.within && plane.support > 0.9) return plane;
   const cylinder = fit('cylinder');
-  const cone = fit('cone');
+  const cone = open ? null : fit('cone');
   const sphere = fit('sphere');
   const all = [plane, cylinder, cone, sphere];
   const best = (fits: (ShapeFit | null)[]) =>
@@ -1048,9 +1266,12 @@ export function fitAuto(points: Float32Array, normals: Float32Array, noise: numb
   if (near(plane)) return plane!;
   const [tube, taper] = [near(cylinder), near(cone)];
   const round = taper && (!tube || taper.rms < tube.rms / 2) ? taper : tube;
-  const result = best([round, near(sphere)]) ?? best(all);
-  if (!result) throw new Error('These points do not define a surface.');
-  return result;
+  return best([round, near(sphere)]) ?? (open ? null : best(all));
+}
+
+function cylinderRadius(x: number, y: number, z: number, axis: Vec3) {
+  const along = x * axis[0] + y * axis[1] + z * axis[2];
+  return Math.sqrt(Math.max(0, x * x + y * y + z * z - along * along));
 }
 
 /** Signed distance, positive on the side the fitted points' normals face. */
@@ -1069,9 +1290,10 @@ export function shapeDistance(shape: Shape, x: number, y: number, z: number): nu
     }
     case 'cylinder': {
       const { point: p, axis: a } = shape;
-      const w = [x - p[0], y - p[1], z - p[2]];
-      const h = dot(w, a);
-      const rho = Math.sqrt(Math.max(0, dot(w, w) - h * h));
+      const dx = x - p[0],
+        dy = y - p[1],
+        dz = z - p[2];
+      const rho = cylinderRadius(dx, dy, dz, a);
       return Math.sign(shape.radius) * (rho - Math.abs(shape.radius));
     }
     case 'cone': {
@@ -1135,17 +1357,21 @@ export function projectToShape(
     }
     case 'cylinder': {
       const { point: p, axis: a } = shape;
-      const w = [x - p[0], y - p[1], z - p[2]];
-      const h = dot(w, a);
-      const radial = w.map((v, k) => v - h * a[k]);
-      const rho = Math.hypot(radial[0], radial[1], radial[2]);
-      const direction = rho > 0 ? radial.map((v) => v / rho) : perpendiculars(a)[0];
+      const dx = x - p[0],
+        dy = y - p[1],
+        dz = z - p[2];
+      const h = dx * a[0] + dy * a[1] + dz * a[2];
+      let rx = dx - h * a[0],
+        ry = dy - h * a[1],
+        rz = dz - h * a[2];
+      const rho = Math.hypot(rx, ry, rz);
+      if (rho > 0) {
+        rx /= rho;
+        ry /= rho;
+        rz /= rho;
+      } else [rx, ry, rz] = perpendiculars(a)[0];
       const r = Math.abs(shape.radius);
-      return write(
-        p[0] + h * a[0] + r * direction[0],
-        p[1] + h * a[1] + r * direction[1],
-        p[2] + h * a[2] + r * direction[2],
-      );
+      return write(p[0] + h * a[0] + r * rx, p[1] + h * a[1] + r * ry, p[2] + h * a[2] + r * rz);
     }
     case 'cone': {
       const { apex: p, axis: a, angle } = shape;
@@ -1236,13 +1462,22 @@ export function estimateNoise(
 ): number {
   const eligible = vertices ? vertices.length : mesh.weldedCount;
   const samples = Math.min(eligible, maximumSamples);
+  const fitted = vertices ? null : noiseSamples(mesh, topology, samples, rings, pivotTolerance);
+  if (fitted) return medianInPlace(fitted);
   const stride = eligible / Math.max(samples, 1);
   const { position, weldedCount } = mesh;
   const { neighbourStart, neighbours } = topology;
+  // Neighbourhoods can overlap heavily. A normal depends only on this
+  // immutable input and uses the same float32 rounding in every sample.
+  const reuse =
+    weldedCount <= samples * (3 * rings * (rings + 1) + 1) && weldedCount * 13 <= 32 * 1024 * 1024;
+  const normals = new Float32Array(reuse ? weldedCount * 3 : 0);
+  const known = new Uint8Array(reuse ? weldedCount : 0);
   const residuals = new Float64Array(samples);
   const stamp = new Uint32Array(weldedCount);
   let gathered = new Uint32Array(256);
-  const normal = new Float32Array(3);
+  const normal = new Float32Array(3),
+    cross = new Float64Array(3);
   let design = new Float64Array(256 * 6),
     heights = new Float64Array(256);
   let used = 0;
@@ -1282,10 +1517,22 @@ export function estimateNoise(
       cz = 0;
     for (let g = 0; g < count; g++) {
       const v = gathered[g];
-      vertexNormal(mesh, topology, v, normal);
-      nx += normal[0];
-      ny += normal[1];
-      nz += normal[2];
+      if (reuse && known[v]) {
+        nx += normals[v * 3];
+        ny += normals[v * 3 + 1];
+        nz += normals[v * 3 + 2];
+      } else {
+        vertexNormal(mesh, topology, v, normal, cross);
+        nx += normal[0];
+        ny += normal[1];
+        nz += normal[2];
+        if (reuse) {
+          known[v] = 1;
+          normals[v * 3] = normal[0];
+          normals[v * 3 + 1] = normal[1];
+          normals[v * 3 + 2] = normal[2];
+        }
+      }
       cx += position[v * 3];
       cy += position[v * 3 + 1];
       cz += position[v * 3 + 2];
@@ -1327,7 +1574,7 @@ export function estimateNoise(
     if (!Number.isFinite(squared)) continue;
     residuals[used++] = Math.sqrt(squared / count) * scale;
   }
-  return median(residuals.subarray(0, used));
+  return medianInPlace(residuals.subarray(0, used));
 }
 
 /** Unit normal of `shape` where the point projects, on the side `shapeDistance` counts positive. */
@@ -1338,14 +1585,47 @@ export function shapeNormal(
   z: number,
   out: Float64Array,
 ): void {
-  const h = 1e-5;
-  for (let k = 0; k < 3; k++) {
-    const q = [x, y, z];
-    q[k] += h;
-    const forward = shapeDistance(shape, q[0], q[1], q[2]);
-    q[k] -= 2 * h;
-    out[k] = forward - shapeDistance(shape, q[0], q[1], q[2]);
+  normalAt(shape, x, y, z, out, 1e-5);
+}
+
+/** The two callers differentiate at different scales. Subtract twice the step from the
+ * forward sample to retain the exact rounding of the original central difference. */
+function normalAt(shape: Shape, x: number, y: number, z: number, out: Float64Array, h: number) {
+  const a = x + h,
+    b = y + h,
+    c = z + h;
+  // A round surface needs six distances in the same frame. Share the
+  // unperturbed coordinates, but add each offset before subtracting the origin.
+  if (shape.kind === 'sphere') {
+    const p = shape.center;
+    const dx = x - p[0],
+      dy = y - p[1],
+      dz = z - p[2];
+    const sign = Math.sign(shape.radius),
+      radius = Math.abs(shape.radius);
+    const distance = (x: number, y: number, z: number) => sign * (Math.hypot(x, y, z) - radius);
+    out[0] = distance(a - p[0], dy, dz) - distance(a - 2 * h - p[0], dy, dz);
+    out[1] = distance(dx, b - p[1], dz) - distance(dx, b - 2 * h - p[1], dz);
+    out[2] = distance(dx, dy, c - p[2]) - distance(dx, dy, c - 2 * h - p[2]);
+  } else if (shape.kind === 'cylinder') {
+    const p = shape.point,
+      axis = shape.axis;
+    const dx = x - p[0],
+      dy = y - p[1],
+      dz = z - p[2];
+    const sign = Math.sign(shape.radius),
+      radius = Math.abs(shape.radius);
+    const distance = (x: number, y: number, z: number) =>
+      sign * (cylinderRadius(x, y, z, axis) - radius);
+    out[0] = distance(a - p[0], dy, dz) - distance(a - 2 * h - p[0], dy, dz);
+    out[1] = distance(dx, b - p[1], dz) - distance(dx, b - 2 * h - p[1], dz);
+    out[2] = distance(dx, dy, c - p[2]) - distance(dx, dy, c - 2 * h - p[2]);
+  } else {
+    out[0] = shapeDistance(shape, a, y, z) - shapeDistance(shape, a - 2 * h, y, z);
+    out[1] = shapeDistance(shape, x, b, z) - shapeDistance(shape, x, b - 2 * h, z);
+    out[2] = shapeDistance(shape, x, y, c) - shapeDistance(shape, x, y, c - 2 * h);
   }
   const length = Math.hypot(out[0], out[1], out[2]);
   if (length > 0) for (let k = 0; k < 3; k++) out[k] /= length;
+  return length;
 }

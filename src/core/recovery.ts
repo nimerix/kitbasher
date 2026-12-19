@@ -20,10 +20,16 @@ interface RecoverySnapshot {
 
 const meshes = 'geometries';
 
+// Store small sections directly to avoid separate Blob reads for tiny
+// parts. Larger records keep a Blob handle until their batch is decoded.
+const batchBytes = 8 * 1024 * 1024;
+let inlineBytes = 16 * 1024;
 interface StoredMesh {
   layout: GeometryLayout;
-  data: Blob;
+  data: Blob | ArrayBuffer;
 }
+const byteLength = ({ data }: StoredMesh) =>
+  data instanceof ArrayBuffer ? data.byteLength : data.size;
 type StoredPart = Omit<Part, 'geometry'> & { geometry: string };
 
 function openDatabase(): Promise<IDBDatabase> {
@@ -48,7 +54,9 @@ const requested = <T>(request: IDBRequest<T>) =>
 function finished(transaction: IDBTransaction) {
   const done = new Promise<void>((resolve, reject) => {
     transaction.oncomplete = () => resolve();
-    transaction.onerror = () => reject(transaction.error);
+    // A request's error bubbles before the transaction has finished aborting.
+    transaction.onerror = (event) =>
+      reject(event.target instanceof IDBRequest ? event.target.error : transaction.error);
     transaction.onabort = () => reject(transaction.error);
   });
   // A failed request can reject first, leaving nothing awaiting this promise.
@@ -56,14 +64,92 @@ function finished(transaction: IDBTransaction) {
   return done;
 }
 
-async function storeMesh(db: IDBDatabase, key: string, geometry: BufferGeometry) {
-  const body: BlobPart[] = [];
-  const { layout } = appendGeometry(geometry, body, 0);
-  const data = new Blob(body);
-  await assertReadable(data);
+type MeshRecord = [string, StoredMesh];
+
+// Amortize transaction and Blob read latency across small parts. A scan over
+// the byte budget still travels alone and is read in bounded sections.
+function* batches(records: Iterable<MeshRecord>) {
+  let batch: MeshRecord[] = [];
+  let bytes = 0;
+  for (const record of records) {
+    const size = byteLength(record[1]);
+    if (batch.length && bytes + size > batchBytes) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+    batch.push(record);
+    bytes += size;
+    if (bytes >= batchBytes || batch.length === 32) {
+      yield batch;
+      batch = [];
+      bytes = 0;
+    }
+  }
+  if (batch.length) yield batch;
+}
+
+function* missingMeshes(
+  geometries: Map<string, BufferGeometry>,
+  stored: Set<IDBValidKey>,
+): Generator<MeshRecord> {
+  for (const [key, geometry] of geometries) {
+    if (stored.has(key)) continue;
+    const body: Uint8Array<ArrayBuffer>[] = [];
+    const { layout, end } = appendGeometry(geometry, body, 0);
+    if (end > inlineBytes) {
+      yield [key, { layout, data: new Blob(body) }];
+      continue;
+    }
+    const bytes = new Uint8Array(end);
+    let offset = 0;
+    for (const chunk of body) {
+      bytes.set(chunk, offset);
+      offset += chunk.length;
+    }
+    yield [key, { layout, data: bytes.buffer }];
+  }
+}
+
+async function storeMeshes(db: IDBDatabase, batch: MeshRecord[]) {
+  // Do all asynchronous checks before starting the transaction so it stays active.
+  const checks = [];
+  for (const [, { data }] of batch) if (data instanceof Blob) checks.push(assertReadable(data));
+  if (checks.length) await Promise.all(checks);
+  try {
+    await writeBatch(db, batch);
+  } catch (error) {
+    // Ephemeral WebKit stores can reject Blobs while accepting the same
+    // bytes inline. Retry the aborted batch once, within its memory budget.
+    if (
+      !checks.length ||
+      !(error instanceof DOMException) ||
+      error.name !== 'UnknownError' ||
+      !/blob/i.test(error.message) ||
+      batch.some(([, record]) => byteLength(record) > batchBytes)
+    )
+      throw error;
+    for (const [, record] of batch) {
+      if (!(record.data instanceof Blob)) continue;
+      const bytes = await record.data.arrayBuffer();
+      if (bytes.byteLength !== record.data.size) throw error;
+      record.data = bytes;
+    }
+    await writeBatch(db, batch);
+    inlineBytes = batchBytes;
+  }
+}
+
+async function writeBatch(db: IDBDatabase, batch: MeshRecord[]) {
   const transaction = db.transaction(meshes, 'readwrite');
   const done = finished(transaction);
-  transaction.objectStore(meshes).put({ layout, data } satisfies StoredMesh, key);
+  const store = transaction.objectStore(meshes);
+  try {
+    for (const [key, record] of batch) store.put(record, key);
+  } catch (error) {
+    transaction.abort();
+    throw error;
+  }
   await done;
 }
 
@@ -79,7 +165,7 @@ async function commitScene(db: IDBDatabase, file: object, keys: Set<string>) {
     for (const key of stored) if (!keys.has(key as string)) store.delete(key);
   }
   await done;
-  return complete;
+  return complete ? null : stored;
 }
 
 /** A failed write must not leave partial meshes holding the storage quota. */
@@ -111,16 +197,15 @@ async function writeRecovery({ scene, driveFile, driveSaved }: RecoverySnapshot)
   const keys = new Set(geometries.keys());
   const db = await openDatabase();
   try {
-    // Another window sharing this save can remove meshes between these steps.
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const stored = new Set(
-        await requested(db.transaction(meshes).objectStore(meshes).getAllKeys()),
-      );
-      for (const [key, geometry] of geometries)
-        if (!stored.has(key)) await storeMesh(db, key, geometry);
-      if (await commitScene(db, file, keys)) return;
+    // Most edits can publish the metadata in this first transaction.
+    // Otherwise use its key snapshot to find missing meshes, then check
+    // again atomically in case another window replaced the save.
+    let stored = await commitScene(db, file, keys);
+    for (let attempt = 0; stored && attempt < 3; attempt++) {
+      for (const batch of batches(missingMeshes(geometries, stored))) await storeMeshes(db, batch);
+      stored = await commitScene(db, file, keys);
     }
-    throw new Error('Another window keeps replacing the local save.');
+    if (stored) throw new Error('Another window keeps replacing the local save.');
   } catch (error) {
     await removeOrphanMeshes(db).catch(() => {});
     throw error;
@@ -169,14 +254,20 @@ export async function readRecovery(): Promise<RecoverySnapshot | null> {
       keys.map((key) => requested<StoredMesh | undefined>(store.get(key))),
     );
     const geometries = new Map<string, BufferGeometry>();
-    for (const [i, key] of keys.entries()) {
-      const record = records[i];
+    const validated = records.map((record, i): MeshRecord => {
       if (!record) throw new Error('The local save is missing a mesh.');
-      validateLayout(record.layout, 0, record.data.size);
-      const geometry = await readGeometry(record.data, record.layout);
-      // Keeping the stored key means this mesh is not written again.
-      geometry.uuid = key;
-      geometries.set(key, geometry);
+      validateLayout(record.layout, 0, byteLength(record));
+      return [keys[i], record];
+    });
+    for (const batch of batches(validated)) {
+      await Promise.all(
+        batch.map(async ([key, record]) => {
+          const geometry = await readGeometry(record.data, record.layout);
+          // Keeping the stored key means this mesh is not written again.
+          geometry.uuid = key;
+          geometries.set(key, geometry);
+        }),
+      );
     }
     const scene = parseSceneDocument(data, 2, (reference) => {
       const geometry = geometries.get(reference as string);

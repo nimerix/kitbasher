@@ -11,6 +11,16 @@ import {
 } from 'three';
 import { Matrix, SingularValueDecomposition } from 'ml-matrix';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { indicesInRange } from './topology-kernel';
+import {
+  computedNormals,
+  directAttribute,
+  finiteVectors,
+  meshBox,
+  packedVectors,
+  positionBounds,
+  setMeshBounds,
+} from './mesh-arrays';
 import type {
   AssemblyOperation,
   BinaryGeometry,
@@ -52,8 +62,7 @@ export function transformFromMatrix<T extends Pick<Part, 'position' | 'quaternio
 
 /** The part's largest side in world units, from its own box and scale, whichever way it is turned. */
 export function partSize(part: Pick<Part, 'geometry' | 'scale'>) {
-  if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-  const size = part.geometry.boundingBox!.getSize(new Vector3());
+  const size = meshBox(part.geometry).getSize(new Vector3());
   return Math.max(
     size.x * Math.abs(part.scale[0]),
     size.y * Math.abs(part.scale[1]),
@@ -71,8 +80,7 @@ export const fittedSizeRange = (size: number) => ({
 export function partPivot(part: Part, localAnchor?: Vec3): Vector3 {
   const localPivot = localAnchor ?? part.pivot;
   if (localPivot) return vec(localPivot).applyMatrix4(partMatrix(part));
-  if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-  return part.geometry.boundingBox!.getCenter(new Vector3()).applyMatrix4(partMatrix(part));
+  return meshBox(part.geometry).getCenter(new Vector3()).applyMatrix4(partMatrix(part));
 }
 
 export function poseAtPivot(
@@ -117,8 +125,7 @@ export function triangleCount(geometry: BufferGeometry) {
 export function sceneBounds(parts: Part[]): Box3 {
   const bounds = new Box3();
   for (const part of parts.filter((p) => p.visible)) {
-    if (!part.geometry.boundingBox) part.geometry.computeBoundingBox();
-    bounds.union(part.geometry.boundingBox!.clone().applyMatrix4(partMatrix(part)));
+    bounds.union(meshBox(part.geometry).clone().applyMatrix4(partMatrix(part)));
   }
   return bounds.isEmpty() ? new Box3(new Vector3(-30, 0, -30), new Vector3(30, 80, 30)) : bounds;
 }
@@ -166,22 +173,22 @@ function vectorArray(geometry: BufferGeometry, name: string) {
 }
 
 /** Shares the live buffers, which never change once a mesh is in a scene. */
-export function binaryGeometry(geometry: BufferGeometry): BinaryGeometry {
+export function binarySurface(geometry: BufferGeometry): BinaryGeometry {
   return {
     positions: vectorArray(geometry, 'position')!,
     indices: geometry.index?.array as BinaryGeometry['indices'],
     colors: vectorArray(geometry, 'color'),
-    normals: vectorArray(geometry, 'normal'),
   };
+}
+
+export function binaryGeometry(geometry: BufferGeometry): BinaryGeometry {
+  const mesh = binarySurface(geometry);
+  mesh.normals = vectorArray(geometry, 'normal');
+  return mesh;
 }
 
 const isNumberList = (value: unknown): value is ArrayLike<number> =>
   Array.isArray(value) || (ArrayBuffer.isView(value) && !(value instanceof DataView));
-
-function allFinite(values: ArrayLike<number>) {
-  for (let i = 0; i < values.length; i++) if (!Number.isFinite(values[i])) return false;
-  return true;
-}
 
 const floatAttribute = (values: ArrayLike<number>) =>
   new BufferAttribute(values instanceof Float32Array ? values : new Float32Array(values), 3);
@@ -191,23 +198,22 @@ export function deserializeGeometry(
   prepare = true,
 ): BufferGeometry {
   const positions = data?.positions as ArrayLike<number> | undefined;
-  if (
-    !isNumberList(positions) ||
-    positions.length < 9 ||
-    positions.length % 3 !== 0 ||
-    !allFinite(positions)
-  ) {
+  if (!isNumberList(positions) || positions.length < 9 || positions.length % 3 !== 0)
+    throw new Error('The mesh has invalid vertex positions.');
+  // A non-finite coordinate propagates to an extremum. On the normal
+  // binary path this validates the input while finding its bounds.
+  const box = prepare && positions instanceof Float32Array ? positionBounds(positions) : undefined;
+  if (box ? !Number.isFinite(box.min.lengthSq() + box.max.lengthSq()) : !finiteVectors(positions)) {
     throw new Error('The mesh has invalid vertex positions.');
   }
   const geometry = new BufferGeometry();
-  geometry.setAttribute('position', floatAttribute(positions));
+  const points = positions instanceof Float32Array ? positions : new Float32Array(positions);
+  geometry.setAttribute('position', new BufferAttribute(points, 3));
   const vertexCount = positions.length / 3;
   if (data.indices) {
     const indices: ArrayLike<number> = data.indices;
-    let valid = isNumberList(indices) && indices.length % 3 === 0;
-    for (let i = 0; valid && i < indices.length; i++)
-      valid = Number.isInteger(indices[i]) && indices[i] >= 0 && indices[i] < vertexCount;
-    if (!valid) throw new Error('The mesh has invalid triangle indices.');
+    if (!isNumberList(indices) || indices.length % 3 !== 0 || !indicesInRange(indices, vertexCount))
+      throw new Error('The mesh has invalid triangle indices.');
     geometry.setIndex(
       new BufferAttribute(
         indices instanceof Uint16Array || indices instanceof Uint32Array
@@ -224,49 +230,95 @@ export function deserializeGeometry(
     ['normal', data.normals],
   ] as const) {
     if (!values) continue;
-    if (!isNumberList(values) || values.length !== positions.length || !allFinite(values))
+    if (!isNumberList(values) || values.length !== positions.length || !finiteVectors(values))
       throw new Error(`The mesh has invalid vertex ${name}s.`);
     geometry.setAttribute(name, floatAttribute(values));
   }
   // Scenes saved before normals were stored fall back to computed shading.
   if (prepare) {
-    if (!data.normals) geometry.computeVertexNormals();
-    geometry.computeBoundingSphere();
+    if (!data.normals)
+      geometry.setAttribute(
+        'normal',
+        new BufferAttribute(computedNormals(points, geometry.index?.array), 3),
+      );
+    setMeshBounds(geometry, points, box);
   }
   return geometry;
 }
 
+type RegistrationOptions = { weights?: number[]; centers?: [Vector3, Vector3] };
+
+function centroid(points: Vector3[], total: number, weights?: number[]) {
+  const sum = new Vector3();
+  for (let i = 0; i < points.length; i++) sum.addScaledVector(points[i], weights?.[i] ?? 1);
+  return sum.multiplyScalar(1 / total);
+}
+
+function crossCovariance(
+  source: Vector3[],
+  target: Vector3[],
+  aCenter: Vector3,
+  bCenter: Vector3,
+  weights?: number[],
+) {
+  // Accumulate the weighted outer products in input order. A surface fit
+  // solves this repeatedly with thousands of points at every iteration.
+  let xx = 0,
+    xy = 0,
+    xz = 0,
+    yx = 0,
+    yy = 0,
+    yz = 0,
+    zx = 0,
+    zy = 0,
+    zz = 0;
+  for (let i = 0; i < source.length; i++) {
+    const a = source[i],
+      b = target[i],
+      weight = weights?.[i] ?? 1;
+    const ax = weight * (a.x - aCenter.x),
+      ay = weight * (a.y - aCenter.y),
+      az = weight * (a.z - aCenter.z);
+    const bx = b.x - bCenter.x,
+      by = b.y - bCenter.y,
+      bz = b.z - bCenter.z;
+    xx += ax * bx;
+    xy += ax * by;
+    xz += ax * bz;
+    yx += ay * bx;
+    yy += ay * by;
+    yz += ay * bz;
+    zx += az * bx;
+    zy += az * by;
+    zz += az * bz;
+  }
+  return new Matrix([
+    [xx, xy, xz],
+    [yx, yy, yz],
+    [zx, zy, zz],
+  ]);
+}
+
 /** Least-squares rigid registration (Kabsch); reflects neither shape nor scale. */
-export function rigidAlignment(
+export function rigidMatrix(
   source: Vector3[],
   target: Vector3[],
   stabilize = false,
-  options: { weights?: number[]; centers?: [Vector3, Vector3] } = {},
+  options: RegistrationOptions = {},
 ) {
   if (source.length !== target.length || source.length < (stabilize ? 1 : 3))
     throw new Error('Pick at least three matching point pairs.');
-  const weights = options.weights ?? source.map(() => 1);
-  const total = weights.reduce((sum, weight) => sum + weight, 0);
+  const weights = options.weights;
+  const total = weights?.reduce((sum, weight) => sum + weight, 0) ?? source.length;
   if (
-    weights.length !== source.length ||
-    !weights.every((w) => Number.isFinite(w) && w >= 0) ||
+    (weights &&
+      (weights.length !== source.length || !weights.every((w) => Number.isFinite(w) && w >= 0))) ||
     !(total > 0)
   )
     throw new Error('Alignment weights must be finite, nonnegative, and have a positive sum.');
-  const centroid = (points: Vector3[]) =>
-    points
-      .reduce((sum, p, i) => sum.addScaledVector(p, weights[i]), new Vector3())
-      .multiplyScalar(1 / total);
-  const aCenter = options.centers?.[0] ?? centroid(source),
-    bCenter = options.centers?.[1] ?? centroid(target);
-  const a = source.map((p) => p.clone().sub(aCenter)),
-    b = target.map((p) => p.clone().sub(bCenter));
-  const h = new Matrix(3, 3);
-  for (let i = 0; i < a.length; i++)
-    for (let r = 0; r < 3; r++)
-      for (let c = 0; c < 3; c++) {
-        h.set(r, c, h.get(r, c) + weights[i] * a[i].getComponent(r) * b[i].getComponent(c));
-      }
+  const aCenter = options.centers?.[0] ?? centroid(source, total, weights);
+  const bCenter = options.centers?.[1] ?? centroid(target, total, weights);
+  const h = crossCovariance(source, target, aCenter, bCenter, weights);
   // A tiny preference for the current orientation resolves free twist for one,
   // two, or collinear anchors without introducing arbitrary SVD rotations.
   if (stabilize) {
@@ -304,12 +356,24 @@ export function rigidAlignment(
   }
   const matrix = asMatrix4(rotation);
   matrix.setPosition(bCenter.clone().sub(aCenter.clone().applyMatrix4(matrix)));
-  const rms = Math.sqrt(
-    source.reduce(
-      (sum, p, i) => sum + weights[i] * p.clone().applyMatrix4(matrix).distanceToSquared(target[i]),
-      0,
-    ) / total,
-  );
+  return matrix;
+}
+
+export function rigidAlignment(
+  source: Vector3[],
+  target: Vector3[],
+  stabilize = false,
+  options: RegistrationOptions = {},
+) {
+  const matrix = rigidMatrix(source, target, stabilize, options);
+  const { weights } = options;
+  const total = weights?.reduce((sum, weight) => sum + weight, 0) ?? source.length;
+  const moved = new Vector3();
+  let squared = 0;
+  for (let i = 0; i < source.length; i++)
+    squared +=
+      (weights?.[i] ?? 1) * moved.copy(source[i]).applyMatrix4(matrix).distanceToSquared(target[i]);
+  const rms = Math.sqrt(squared / total);
   return { matrix, rms };
 }
 
@@ -348,18 +412,137 @@ function canKeepIndex(geometry: BufferGeometry) {
   // Expanding used to discard unreferenced vertices. Keeping outliers would change
   // the merged bounds/pivot, and generating indexed normals would smooth flat faces.
   const used = new Uint8Array(geometry.getAttribute('position').count);
-  let remaining = used.length;
-  for (let i = 0; i < geometry.index.count && remaining; i++) {
-    const vertex = geometry.index.getX(i);
-    if (!used[vertex]) {
-      used[vertex] = 1;
-      remaining--;
-    }
+  const index = geometry.index;
+  if (directAttribute(index) && index.itemSize === 1) {
+    const ids = index.array;
+    for (let i = 0; i < ids.length; i++) used[ids[i]] = 1;
+  } else {
+    for (let i = 0; i < index.count; i++) used[index.getX(i)] = 1;
   }
-  return remaining === 0;
+  return !used.includes(0);
+}
+
+/** Bake the common worker input directly into its final buffers. Keep the
+ * general Three path for unusual attribute storage and flat normal generation. */
+function bakePacked(parts: Part[]) {
+  let vertices = 0,
+    corners = 0,
+    indexed = false;
+  const inputs = [];
+  // Copies in this merge share an index scan. Don't retain it across edits.
+  const coverage = parts.length > 1 ? new Map<BufferGeometry, boolean>() : undefined;
+  for (const part of parts) {
+    const geometry = part.geometry;
+    const points = packedVectors(geometry, 'position');
+    const normals = packedVectors(geometry, 'normal');
+    const colors = packedVectors(geometry, 'color');
+    const index = geometry.index;
+    if (
+      !points ||
+      !normals ||
+      normals.length !== points.length ||
+      (geometry.hasAttribute('color') && colors?.length !== points.length) ||
+      Object.keys(geometry.morphAttributes).length ||
+      (index && (index.normalized || index.itemSize !== 1))
+    )
+      return;
+    // Unreferenced vertices must stay out of the merged bounds. Expand the
+    // referenced corners directly, without materializing all source attributes.
+    let keep = coverage?.get(geometry);
+    if (index && keep === undefined) {
+      keep = canKeepIndex(geometry);
+      coverage?.set(geometry, keep);
+    }
+    const expand = index && !keep ? index.array : null;
+    const count = expand?.length ?? points.length / 3;
+    vertices += count;
+    corners += index?.count ?? count;
+    indexed ||= !!index && !expand;
+    inputs.push({
+      part,
+      points,
+      normals,
+      colors,
+      index: expand ? undefined : index?.array,
+      expand,
+      count,
+    });
+  }
+  if (!inputs.length) return;
+  const positions = new Float32Array(vertices * 3);
+  const normals = new Float32Array(vertices * 3);
+  const colors = new Float32Array(vertices * 3);
+  const indices = indexed
+    ? vertices > 65535
+      ? new Uint32Array(corners)
+      : new Uint16Array(corners)
+    : null;
+  let base = 0,
+    offset = 0;
+  for (const input of inputs) {
+    const { part, index, count } = input;
+    const matrix = partMatrix(part);
+    const m = matrix.elements,
+      n = new Matrix3().getNormalMatrix(matrix).elements;
+    const tint = new Color(part.color);
+    const mirrored = isMirrored(part);
+    const reverse = mirrored && !index;
+    for (let i = 0; i < count; i++) {
+      // Reflect either the order of the expanded corners or the indices, once.
+      const vertex = reverse ? i + (i % 3 === 1 ? 1 : i % 3 === 2 ? -1 : 0) : i;
+      const from = (input.expand ? input.expand[vertex] : vertex) * 3,
+        to = (base + i) * 3;
+      // Part matrices are affine. Match Vector3's operation order, including
+      // normalization after applying the inverse transpose.
+      const x = input.points[from],
+        y = input.points[from + 1],
+        z = input.points[from + 2];
+      positions[to] = m[0] * x + m[4] * y + m[8] * z + m[12];
+      positions[to + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
+      positions[to + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
+      const a = input.normals[from],
+        b = input.normals[from + 1],
+        c = input.normals[from + 2];
+      const nx = n[0] * a + n[3] * b + n[6] * c;
+      const ny = n[1] * a + n[4] * b + n[7] * c;
+      const nz = n[2] * a + n[5] * b + n[8] * c;
+      const inv = 1 / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+      normals[to] = nx * inv;
+      normals[to + 1] = ny * inv;
+      normals[to + 2] = nz * inv;
+      colors[to] = (input.colors?.[from] ?? 1) * tint.r;
+      colors[to + 1] = (input.colors?.[from + 1] ?? 1) * tint.g;
+      colors[to + 2] = (input.colors?.[from + 2] ?? 1) * tint.b;
+    }
+    if (indices) {
+      if (index && !mirrored && !base) {
+        indices.set(index, offset);
+        offset += index.length;
+      } else if (index) {
+        for (let i = 0; i < index.length; i += 3) {
+          indices[offset++] = base + index[i];
+          indices[offset++] = base + index[i + (mirrored ? 2 : 1)];
+          indices[offset++] = base + index[i + (mirrored ? 1 : 2)];
+        }
+      } else {
+        for (let i = 0; i < count; i++) indices[offset++] = base + i;
+      }
+    }
+    base += count;
+  }
+  const geometry = new BufferGeometry()
+    .setAttribute('position', new BufferAttribute(positions, 3))
+    .setAttribute('normal', new BufferAttribute(normals, 3))
+    .setAttribute('color', new BufferAttribute(colors, 3));
+  if (indices) geometry.setIndex(new BufferAttribute(indices, 1));
+  return geometry;
 }
 
 export function bakedPartGeometry(part: Part, preserveIndex = false) {
+  if (preserveIndex) {
+    const packed = bakePacked([part]);
+    if (packed) return packed;
+  }
   const indexed = preserveIndex && canKeepIndex(part.geometry);
   const geometry = (
     part.geometry.index && !indexed ? part.geometry.toNonIndexed() : part.geometry.clone()
@@ -401,6 +584,8 @@ export function bakedPartGeometry(part: Part, preserveIndex = false) {
 }
 
 export function combineParts(parts: Part[]): BufferGeometry {
+  const packed = bakePacked(parts);
+  if (packed) return packed;
   const geometries: BufferGeometry[] = [];
   // Use a shared index format when mixing scans and indexed meshes. This preserves
   // every triangle, including its order, without duplicating indexed vertex data.

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowDownToLine,
   ArrowRight,
@@ -31,11 +31,11 @@ import {
   arrangeForPrint,
   download,
   downloadScene,
-  export3mf,
+  export3mfAsync,
   exportBlenderPackage,
   exportGlb,
   exportStl,
-  exportStlArchive,
+  exportStlArchiveAsync,
   importModels,
   modelDimensions,
   printSpacing,
@@ -48,9 +48,40 @@ import { sceneSubset } from '../core/scene-file';
 import { Modal } from './ui';
 import { MeshProcessingDialog } from './MeshProcessingDialog';
 
-const CutModelDialog = lazy(() =>
-  import('./CutModelDialog').then((module) => ({ default: module.CutModelDialog })),
-);
+// Keep the cutter out of startup and show it as soon as its module arrives.
+// Suspense held this loading modal for about 300 ms on first use.
+let loadedCutDialog: typeof import('./CutModelDialog').CutModelDialog | undefined;
+
+function CutModelDialog() {
+  const [Dialog, setDialog] = useState(() => loadedCutDialog);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (Dialog) return;
+    let active = true;
+    import('./CutModelDialog').then(
+      (module) => {
+        loadedCutDialog = module.CutModelDialog;
+        if (active) setDialog(() => module.CutModelDialog);
+      },
+      () => {
+        if (active) setFailed(true);
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [Dialog]);
+  if (Dialog) return <Dialog />;
+  return (
+    <Modal title="Cut model" onClose={() => useEditor.getState().setModal(null)}>
+      {failed ? (
+        <p role="alert">Could not load the cut preview. Close this dialog and try again.</p>
+      ) : (
+        'Loading preview…'
+      )}
+    </Modal>
+  );
+}
 
 export type ExportFormat = 'glb' | '3mf' | 'stl' | 'kitbash' | 'blender';
 
@@ -65,19 +96,23 @@ function ExportDialog() {
     [name, setName] = useState(scene.name),
     [busy, setBusy] = useState(false),
     [error, setError] = useState('');
-  const selection = useMemo(
-    () =>
-      scene.parts.filter((p) =>
-        scope === 'selected' ? selected.includes(p.id) : scope === 'visible' ? p.visible : true,
-      ),
-    [scene.parts, scope, selected],
-  );
+  // Load the default codec while the user chooses a format and filename.
+  // The export action reports a load failure if the module is unavailable.
+  useEffect(() => {
+    void import('../core/glb').catch(() => {});
+  }, []);
+  const selection = useMemo(() => {
+    if (scope === 'visible') return scene.parts.filter((p) => p.visible);
+    if (scope !== 'selected') return scene.parts;
+    const ids = new Set(selected);
+    return scene.parts.filter((p) => ids.has(p.id));
+  }, [scene.parts, scope, selected]);
   const layout = useMemo(
     () => (format === '3mf' && arrange && selection.length > 1 ? arrangeForPrint(selection) : null),
     [format, arrange, selection],
   );
   const parts = layout?.parts ?? selection;
-  const dimensions = layout?.dimensions ?? modelDimensions(parts);
+  const dimensions = useMemo(() => layout?.dimensions ?? modelDimensions(parts), [layout, parts]);
   const archive = format === 'stl' && parts.length > 1 && separate;
   const options: {
     id: ExportFormat;
@@ -149,8 +184,9 @@ function ExportDialog() {
           'application/zip',
         );
       if (format === '3mf')
-        await download(export3mf(document, parts), `${filename}.3mf`, 'model/3mf');
-      if (archive) await download(exportStlArchive(parts), `${filename}.zip`, 'application/zip');
+        await download(await export3mfAsync(document, parts), `${filename}.3mf`, 'model/3mf');
+      if (archive)
+        await download(await exportStlArchiveAsync(parts), `${filename}.zip`, 'application/zip');
       else if (format === 'stl') await download(exportStl(parts), `${filename}.stl`, 'model/stl');
       if (format === 'kitbash') await downloadScene(document, name);
       notify(`Exported ${parts.length} ${parts.length === 1 ? 'part' : 'parts'} · ${option.ext}`);
@@ -437,7 +473,10 @@ export function ImportDialog({ initialFiles = [] }: { initialFiles?: File[] }) {
 function MergeDialog() {
   const scene = useEditor((s) => s.scene),
     selected = useEditor((s) => s.selected),
-    parts = scene.parts.filter((p) => selected.includes(p.id));
+    parts = useMemo(() => {
+      const ids = new Set(selected);
+      return scene.parts.filter((p) => ids.has(p.id));
+    }, [scene.parts, selected]);
   const [mode, setMode] = useState<'combine' | 'union'>('combine'),
     [name, setName] = useState('Merged assembly'),
     [busy, setBusy] = useState(false),
@@ -953,18 +992,7 @@ export function Dialogs({ importFiles }: { importFiles: File[] }) {
   if (modal === 'export') return <ExportDialog />;
   if (modal === 'import') return <ImportDialog initialFiles={importFiles} />;
   if (modal === 'merge') return <MergeDialog />;
-  if (modal === 'cutModel')
-    return (
-      <Suspense
-        fallback={
-          <Modal title="Cut model" onClose={() => useEditor.getState().setModal(null)}>
-            Loading preview…
-          </Modal>
-        }
-      >
-        <CutModelDialog />
-      </Suspense>
-    );
+  if (modal === 'cutModel') return <CutModelDialog />;
   if (modal === 'mesh') return <MeshProcessingDialog />;
   if (modal === 'help') return <HelpDialog />;
   if (modal === 'new')

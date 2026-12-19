@@ -1,7 +1,7 @@
 import { EigenvalueDecomposition, Matrix } from 'ml-matrix';
 import { Matrix3, Triangle, Vector3 } from 'three';
-import { partMatrix, triangleCount, vec } from './geometry';
-import { readFace } from './surfaces';
+import { partMatrix, vec } from './geometry';
+import { patchFaceOrder, readFace } from './surfaces';
 import type { Part, PlaneFrame, SurfacePatch } from './types';
 
 export function worldPlane(part: Part, plane: PlaneFrame) {
@@ -18,44 +18,63 @@ export function fitPatchPlane(part: Part, patch: SurfacePatch) {
     triangle = new Triangle(),
     center = new Vector3(),
     normal = new Vector3();
-  const triangles: { vertices: Vector3[]; area: number }[] = [];
+  const faces = patchFaceOrder(
+    part.geometry,
+    patch.faces,
+    'A painted plane contains a missing triangle. Repaint this patch.',
+  );
+  const normalMatrix = new Matrix3().getNormalMatrix(matrix);
+  const orientation = new Vector3(),
+    midpoint = new Vector3();
+  const transform = () => {
+    triangle.a.applyMatrix4(matrix);
+    triangle.b.applyMatrix4(matrix);
+    triangle.c.applyMatrix4(matrix);
+    return triangle.getArea();
+  };
   let area = 0;
-  for (const face of new Set(patch.faces)) {
-    if (!Number.isInteger(face) || face < 0 || face >= triangleCount(part.geometry))
-      throw new Error('A painted plane contains a missing triangle. Repaint this patch.');
+  for (const face of faces) {
     readFace(part.geometry, face, triangle);
-    const orientation = triangle
-      .getNormal(new Vector3())
-      .applyMatrix3(new Matrix3().getNormalMatrix(matrix))
-      .normalize();
-    const vertices = [triangle.a, triangle.b, triangle.c].map((v) =>
-      v.clone().applyMatrix4(matrix),
-    );
-    const world = new Triangle(...(vertices as [Vector3, Vector3, Vector3])),
-      weight = world.getArea();
+    triangle.getNormal(orientation).applyMatrix3(normalMatrix).normalize();
+    const weight = transform();
     if (weight < 1e-12) continue;
-    center.addScaledVector(world.getMidpoint(new Vector3()), weight);
+    center.addScaledVector(triangle.getMidpoint(midpoint), weight);
     normal.addScaledVector(orientation, weight);
-    triangles.push({ vertices, area: weight });
     area += weight;
   }
   if (!area) throw new Error('Paint a patch with measurable area to define a plane.');
   center.divideScalar(area);
   // Center before accumulating covariance to avoid cancellation on distant scan origins.
-  const covariance = Matrix.zeros(3, 3);
-  for (const triangle of triangles) {
-    const values = triangle.vertices.map((v) => v.clone().sub(center).toArray());
-    const sum = values[0].map((_, i) => values.reduce((total, v) => total + v[i], 0));
-    for (let row = 0; row < 3; row++)
-      for (let col = 0; col < 3; col++)
-        covariance.set(
-          row,
-          col,
-          covariance.get(row, col) +
-            (triangle.area / (12 * area)) *
-              (sum[row] * sum[col] + values.reduce((total, v) => total + v[row] * v[col], 0)),
-        );
+  // Revisit the faces instead of retaining three vectors per triangle.
+  let xx = 0,
+    xy = 0,
+    xz = 0,
+    yy = 0,
+    yz = 0,
+    zz = 0;
+  for (const face of faces) {
+    readFace(part.geometry, face, triangle);
+    const weight = transform();
+    if (weight < 1e-12) continue;
+    const a = triangle.a.sub(center),
+      b = triangle.b.sub(center),
+      c = triangle.c.sub(center);
+    const x = a.x + b.x + c.x,
+      y = a.y + b.y + c.y,
+      z = a.z + b.z + c.z;
+    const fraction = weight / (12 * area);
+    xx += fraction * (x * x + (a.x * a.x + b.x * b.x + c.x * c.x));
+    xy += fraction * (x * y + (a.x * a.y + b.x * b.y + c.x * c.y));
+    xz += fraction * (x * z + (a.x * a.z + b.x * b.z + c.x * c.z));
+    yy += fraction * (y * y + (a.y * a.y + b.y * b.y + c.y * c.y));
+    yz += fraction * (y * z + (a.y * a.z + b.y * b.z + c.y * c.z));
+    zz += fraction * (z * z + (a.z * a.z + b.z * b.z + c.z * c.z));
   }
+  const covariance = new Matrix([
+    [xx, xy, xz],
+    [xy, yy, yz],
+    [xz, yz, zz],
+  ]);
   const eigen = new EigenvalueDecomposition(covariance, { assumeSymmetric: true });
   const order = eigen.realEigenvalues
     .map((value, i) => ({ value: Math.max(0, value), i }))

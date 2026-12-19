@@ -140,6 +140,64 @@ const puts = (page: Page) =>
 const saved = (page: Page) =>
   expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
 
+test('a slow startup read leaves the workbench visible and respects newer edits', async ({
+  page,
+}) => {
+  await page.addInitScript(countPuts);
+  await page.goto('/workbench/');
+  await expect.poll(async () => (await puts(page)).geometries).toBe(15);
+  await saved(page);
+  await page.addInitScript(() => {
+    const original = Blob.prototype.arrayBuffer;
+    const release = new Promise<void>((resolve) =>
+      window.addEventListener('allow-reads', () => resolve(), { once: true }),
+    );
+    Blob.prototype.arrayBuffer = async function () {
+      await release;
+      return original.call(this);
+    };
+  });
+  await page.reload();
+  await expect(page.getByText('Restoring your local assembly…')).toBeVisible();
+  await expect(page.locator('.viewport canvas')).toBeVisible();
+  expect(await puts(page)).toEqual({ scenes: 0, geometries: 0 });
+  await page.evaluate(async () => {
+    const storePath = '/src/core/store.ts';
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    useEditor.getState().renameScene('Edited while opening');
+    window.dispatchEvent(new Event('allow-reads'));
+  });
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  await expect(page.getByTitle('Rename assembly')).toHaveText('Edited while opening');
+  await expect.poll(async () => (await storedRecovery(page)).name).toBe('Edited while opening');
+});
+
+test('a failed startup read preserves the previous save until another edit', async ({ page }) => {
+  await page.addInitScript(countPuts);
+  await page.goto('/workbench/');
+  await expect.poll(async () => (await puts(page)).geometries).toBe(15);
+  await saved(page);
+  const before = await storedRecovery(page);
+  await page.addInitScript(() => {
+    const original = Blob.prototype.arrayBuffer;
+    Blob.prototype.arrayBuffer = function () {
+      Blob.prototype.arrayBuffer = original;
+      return Promise.reject(new DOMException('Unavailable', 'NotReadableError'));
+    };
+  });
+  await page.reload();
+  await expect(page.getByText('Recovery unavailable · save a scene file')).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  expect(await puts(page)).toEqual({ scenes: 0, geometries: 0 });
+  expect(await storedRecovery(page)).toEqual(before);
+  await page.getByTitle('Rename assembly').click();
+  const name = page.getByRole('textbox', { name: 'Assembly name' });
+  await name.fill('New local save');
+  await name.press('Enter');
+  await saved(page);
+  expect((await storedRecovery(page)).name).toBe('New local save');
+});
+
 test('autosave writes each mesh once, however many edits follow', async ({ page }) => {
   await page.addInitScript(countPuts);
   await page.goto('/workbench/');
@@ -176,6 +234,225 @@ test('autosave writes each mesh once, however many edits follow', async ({ page 
   await page.locator('.part-select[title="Left foot"]').click();
   await page.keyboard.press('Delete');
   await expect.poll(async () => (await storedRecovery(page)).meshes).toBe(14);
+});
+
+test('pose edits publish in one transaction and recover mixed mesh storage', async ({ page }) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const result = await page.evaluate(async () => {
+    const recoveryPath = '/src/core/recovery.ts';
+    const storePath = '/src/core/store.ts';
+    const geometryPath = '/src/core/geometry.ts';
+    const { saveRecovery, readRecovery }: typeof import('../../src/core/recovery') = await import(
+      recoveryPath
+    );
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    const { deserializeGeometry }: typeof import('../../src/core/geometry') = await import(
+      geometryPath
+    );
+    const base = useEditor.getState().scene.parts[0];
+    const small = deserializeGeometry({
+      positions: new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]),
+      indices: new Uint16Array([0, 1, 2]),
+      colors: new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]),
+    });
+    const scene = {
+      name: 'Both storage types',
+      joints: [],
+      parts: [small, small.clone(), small].map((geometry, i) => ({
+        ...base,
+        id: 'part' + i,
+        geometry,
+      })),
+    };
+    await saveRecovery(scene);
+    // Simulate an older save that stored even a single triangle in a Blob.
+    await new Promise<void>((resolve, reject) => {
+      const open = indexedDB.open('kitbasher-workbench');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const tx = db.transaction('geometries', 'readwrite');
+        const store = tx.objectStore('geometries');
+        const key = scene.parts[1].geometry.uuid;
+        const get = store.get(key);
+        get.onsuccess = () => {
+          const record = get.result;
+          if (!(record.data instanceof ArrayBuffer)) return tx.abort();
+          store.put({ ...record, data: new Blob([record.data]) }, key);
+        };
+        tx.oncomplete = () => resolve();
+        tx.onabort = () => reject(tx.error ?? new Error('Expected inline bytes'));
+        db.close();
+      };
+    });
+    const original = IDBDatabase.prototype.transaction;
+    let transactions = 0;
+    try {
+      IDBDatabase.prototype.transaction = function (...args) {
+        transactions++;
+        return original.apply(this, args);
+      };
+      scene.parts[0].position = [7, 2, 3];
+      await saveRecovery(scene);
+    } finally {
+      IDBDatabase.prototype.transaction = original;
+    }
+    const parts = (await readRecovery())!.scene.parts;
+    return {
+      transactions,
+      moved: parts[0].position,
+      shared: parts[0].geometry === parts[2].geometry,
+      distinct: parts[0].geometry !== parts[1].geometry,
+      values: parts.map(({ geometry }) => [
+        geometry.index!.getX(2),
+        geometry.getAttribute('color').getY(1),
+      ]),
+    };
+  });
+  expect(result).toEqual({
+    transactions: 1,
+    moved: [7, 2, 3],
+    shared: true,
+    distinct: true,
+    values: [
+      [2, 1],
+      [2, 1],
+      [2, 1],
+    ],
+  });
+});
+
+test('recovers after IndexedDB rejects Blobs and keeps later batches inline in this tab', async ({
+  page,
+}) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const result = await page.evaluate(async () => {
+    const recoveryPath = '/src/core/recovery.ts';
+    const storePath = '/src/core/store.ts';
+    const { saveRecovery, readRecovery }: typeof import('../../src/core/recovery') = await import(
+      recoveryPath
+    );
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    const source = useEditor.getState().scene.parts.find((part) => part.id === 'head')!;
+    const parts = ['first', 'second', 'third'].map((id) => ({
+      ...source,
+      id,
+      geometry: source.geometry.clone(),
+    }));
+    const put = IDBObjectStore.prototype.put;
+    const writes: string[] = [];
+    IDBObjectStore.prototype.put = function (...args: [unknown, IDBValidKey?]) {
+      const request = put.apply(this, args);
+      if (this.name !== 'geometries') return request;
+      const { data } = args[0] as { data: Blob | ArrayBuffer };
+      writes.push(data.constructor.name);
+      if (writes.length !== 1) return request;
+      // Fail a queued request and abort the whole transaction, as in an
+      // ephemeral WebKit store. The transaction error is still null when
+      // the request error bubbles.
+      const duplicate = this.add(...args);
+      Object.defineProperty(duplicate, 'error', {
+        value: new DOMException('Error preparing Blob/File data to be stored', 'UnknownError'),
+      });
+      return duplicate;
+    };
+    try {
+      await saveRecovery({ name: 'First', parts: parts.slice(0, 2), joints: [] });
+      await saveRecovery({ name: 'Next', parts, joints: [] });
+      const restored = (await readRecovery())!.scene;
+      const expected = source.geometry.getAttribute('position').array;
+      return {
+        writes,
+        ids: restored.parts.map((part) => part.id),
+        same: restored.parts.every(({ geometry }) =>
+          geometry.getAttribute('position').array.every((v, i) => v === expected[i]),
+        ),
+      };
+    } finally {
+      IDBObjectStore.prototype.put = put;
+    }
+  });
+  expect(result).toEqual({
+    writes: ['Blob', 'Blob', 'ArrayBuffer', 'ArrayBuffer', 'ArrayBuffer'],
+    ids: ['first', 'second', 'third'],
+    same: true,
+  });
+});
+
+test('a failed inline retry and an oversized Blob both preserve the preceding save', async ({
+  page,
+}) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const before = await storedRecovery(page);
+  await page.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    const writes = ((window as unknown as { writes: string[] }).writes = [] as string[]);
+    IDBObjectStore.prototype.put = function (...args: [unknown, IDBValidKey?]) {
+      if (this.name !== 'geometries') return put.apply(this, args);
+      const { data } = args[0] as { data: Blob | ArrayBuffer };
+      writes.push(data.constructor.name);
+      if (data instanceof Blob)
+        throw new DOMException('Error preparing Blob/File data', 'UnknownError');
+      throw new DOMException('No space', 'QuotaExceededError');
+    };
+  });
+  const writes = () => page.evaluate(() => (window as unknown as { writes: string[] }).writes);
+  await addDensePart(page, 1000);
+  await expect.poll(writes).toEqual(['Blob', 'ArrayBuffer']);
+  const failed = page.getByText('Recovery unavailable · save a scene file');
+  await expect(failed).toBeVisible();
+  expect(await storedRecovery(page)).toEqual(before);
+  await page.keyboard.press('ControlOrMeta+z');
+  await saved(page);
+  await addDensePart(page, 140000);
+  await expect(failed).toBeVisible();
+  expect(await writes()).toEqual(['Blob', 'ArrayBuffer', 'Blob']);
+  expect(await storedRecovery(page)).toEqual(before);
+});
+
+test('a failed batch discards earlier orphan meshes and keeps the last complete save', async ({
+  page,
+}) => {
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await saved(page);
+  const before = await storedRecovery(page);
+  await page.evaluate(async () => {
+    const path = '/src/core/store.ts';
+    const { useEditor }: typeof import('../../src/core/store') = await import(path);
+    const editor = useEditor.getState();
+    const source = editor.scene.parts.find((p) => p.id === 'head')!;
+    const original = IDBObjectStore.prototype.put;
+    let written = 0;
+    IDBObjectStore.prototype.put = function (...args: [unknown, IDBValidKey?]) {
+      if (this.name === 'geometries' && ++written === 35) {
+        IDBObjectStore.prototype.put = original;
+        throw new DOMException('No space', 'QuotaExceededError');
+      }
+      return original.apply(this, args);
+    };
+    editor.setScene({
+      name: 'Pending',
+      joints: [],
+      parts: Array.from({ length: 40 }, (_, i) => ({
+        ...source,
+        id: String(i),
+        geometry: source.geometry.clone(),
+        visible: false,
+      })),
+    });
+  });
+  await expect(page.getByText('Recovery unavailable · save a scene file')).toBeVisible();
+  expect(await storedRecovery(page)).toEqual(before);
+  await page.reload();
+  await expect(page.getByText('Recovered your local assembly')).toBeVisible();
+  await expect(page.locator('.part-select[title="Torso shell"]')).toBeVisible();
 });
 
 test('a failed mesh write keeps the previous save and recovers later', async ({ page }) => {

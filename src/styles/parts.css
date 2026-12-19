@@ -156,11 +156,17 @@
 .tree-count {
   margin-left: auto;
 }
+.part-rows {
+  --row-height: clamp(30px, calc((100dvh - 477px) / 15), 36px);
+  content-visibility: auto;
+  contain-intrinsic-block-size: calc(var(--rows) * (var(--row-height) + 1px));
+  overflow-clip-margin: 5px;
+}
 .part-row {
   display: flex;
   align-items: center;
   position: relative;
-  height: clamp(30px, calc((100dvh - 477px) / 15), 36px);
+  height: var(--row-height);
   margin: 0 7px 1px;
   border-radius: 6px;
   transition: background 0.12s;
@@ -220,7 +226,7 @@
   height: calc(100% + 1px);
   border-left: 1px solid #3a3e46;
 }
-.part-row:last-child .tree-branch {
+.part-rows:last-child .part-row:last-child .tree-branch {
   height: 50%;
 }
 .part-joint-icon,
@@ -415,8 +421,8 @@
   margin: 0 3px;
 }
 @media (max-height: 900px) {
-  .part-row {
-    height: 30px;
+  .part-rows {
+    --row-height: 30px;
   }
   .import-zone {
     padding-block: 9px;
@@ -443,8 +449,8 @@
   .panel-tabs {
     height: 42px;
   }
-  .part-row {
-    height: 38px;
+  .part-rows {
+    --row-height: 38px;
   }
   .parts-search {
     margin-block: 8px;

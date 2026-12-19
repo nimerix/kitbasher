@@ -27,12 +27,27 @@ function peaks(scan: Scan, { k1, k2, tangent, across }: Field) {
       sum = 0,
       moment = 0,
       total = 0;
-    for (const u of query(v, span)) {
-      const j = u * 3;
-      const x = along(p, j, p, i, across, i),
-        y = along(p, j, p, i, tangent, i);
+    const patch = query(v, span);
+    // Reuse one displacement for the two tangent projections and radial falloff.
+    const px = p[i],
+      py = p[i + 1],
+      pz = p[i + 2],
+      tx = tangent[i],
+      ty = tangent[i + 1],
+      tz = tangent[i + 2],
+      ax = across[i],
+      ay = across[i + 1],
+      az = across[i + 2];
+    for (let k = 0; k < patch.length; k++) {
+      const u = patch[k],
+        j = u * 3;
+      const dx = p[j] - px,
+        dy = p[j + 1] - py,
+        dz = p[j + 2] - pz;
+      const y = dx * tx + dy * ty + dz * tz;
       if (Math.abs(y) > span * 0.76) continue;
-      const radial = Math.max(0, 1 - dist2(p, i, p, j) / (span * span));
+      const x = dx * ax + dy * ay + dz * az;
+      const radial = Math.max(0, 1 - (dx * dx + dy * dy + dz * dz) / (span * span));
       if (Math.abs(x) > 0.58 * span) {
         const w = radial * Math.max(0, 1 - (y * y) / (span * span * 0.52));
         if (x < 0) {
@@ -45,7 +60,7 @@ function peaks(scan: Scan, { k1, k2, tangent, across }: Field) {
       }
       if (k1[u] * peak <= 0) continue;
       const bend = Math.abs(k1[u]) - 0.43 * Math.abs(k2[u]);
-      const alignment = dot(tangent, j, tangent, i);
+      const alignment = tangent[j] * tx + tangent[j + 1] * ty + tangent[j + 2] * tz;
       const weight = (radial * alignment * Math.max(0, bend * h - 0.023)) ** 2;
       moment += weight * x;
       total += weight;

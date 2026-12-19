@@ -1,10 +1,15 @@
 import { BufferAttribute, BufferGeometry, Mesh } from 'three';
 import type { Intersection, Raycaster } from 'three';
-import { acceleratedRaycast, computeBoundsTree, MeshBVH } from 'three-mesh-bvh';
+import { acceleratedRaycast, MeshBVH } from 'three-mesh-bvh';
 import { triangleCount } from './geometry';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
 import { useEditor } from './store';
-import { spatialIndexOptions as bvhOptions, workerIndexTriangles } from './spatial-index';
+import {
+  buildSpatialIndex,
+  refitSpatialIndex,
+  spatialIndexOptions as bvhOptions,
+  workerIndexTriangles,
+} from './spatial-index';
 import { backgroundWork, meshWorkBytes } from './work-queue';
 import { geometryKey } from './geometry-transfer';
 
@@ -65,7 +70,7 @@ function buildInWorker(geometry: BufferGeometry, signal: AbortSignal, taskId: st
             throw new Error('The mesh changed while preparing its surface index.');
           const tree = MeshBVH.deserialize(data.bvh, geometry, { setIndex: false });
           // Its triangles are unchanged, so the tree stands once its bounds follow the edits.
-          if (moved) tree.refit();
+          if (moved) refitSpatialIndex(tree);
           geometry.boundsTree = tree;
           finish();
         } catch (error) {
@@ -140,7 +145,7 @@ export function prepareForPicking(geometry: BufferGeometry) {
   const triangles = triangleCount(geometry);
   if (triangles <= indexedTriangles || geometry.boundsTree || building.has(geometry)) return;
   if (triangles <= workerIndexTriangles) {
-    computeBoundsTree.call(geometry, bvhOptions);
+    geometry.boundsTree = buildSpatialIndex(geometry);
     return;
   }
   building.add(geometry);

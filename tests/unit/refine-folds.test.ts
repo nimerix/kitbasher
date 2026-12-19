@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { PlaneGeometry } from 'three';
+import { BufferGeometry, Float32BufferAttribute, PlaneGeometry } from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { ExtendedTriangle } from 'three-mesh-bvh';
 import { cleanSurface } from '../../src/core/refine-clean';
 import { reconstructionDefaults } from '../../src/core/refine-clean-settings';
-import { weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
+import { foldedFanTest } from '../../src/core/refine-folds';
+import { sharedNormalAxes, weldedCorner, type RefineMesh } from '../../src/core/refine-mesh';
 import { modelOf } from '../helpers/refine';
 
 function foldedPatch(extra?: PlaneGeometry, secondX = 0.2) {
@@ -43,6 +44,30 @@ function crossings(mesh: RefineMesh) {
 }
 
 describe('local scan folds', () => {
+  it('only skips fans safely inside the 120 degree fold threshold', () => {
+    for (const angle of [50, 59.999, 60.001, 85]) {
+      const c = Math.cos((angle * Math.PI) / 180),
+        s = Math.sin((angle * Math.PI) / 180);
+      const geometry = new BufferGeometry();
+      geometry.setAttribute(
+        'position',
+        new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, c, s, 0, -c, s], 3),
+      );
+      geometry.setIndex([0, 1, 2, 1, 0, 3]);
+      const { mesh, topology } = modelOf(geometry);
+      const v = mesh.weldOf[0];
+      for (const flipped of [true, false]) {
+        mesh.flipped = flipped;
+        expect(foldedFanTest(mesh, topology)(v)).toBe(angle > 60);
+        expect(Boolean(sharedNormalAxes(mesh)[v])).toBe(angle === 50);
+      }
+      for (const scale of [0, 1e-75, 1e80, Infinity]) {
+        const position = mesh.position.map((x) => x * scale);
+        expect(sharedNormalAxes({ ...mesh, position })[v]).toBe(0);
+      }
+    }
+  });
+
   it('untangles a folded patch without changing vertices away from its crossings', () => {
     const { mesh, topology, step, noise } = foldedPatch();
     const before = mesh.position.slice();

@@ -1,6 +1,7 @@
-import type { CrossSection, Manifold, ManifoldToplevel, Mat4 } from 'manifold-3d';
-import { Matrix4 } from 'three';
+import type { CrossSection, Manifold, ManifoldToplevel, Mat4, Mesh64 } from 'manifold-3d';
+import { Matrix4, type BufferGeometry } from 'three';
 import {
+  canPrepareCut,
   faceBounds,
   faceDistance,
   keyOutline,
@@ -8,7 +9,9 @@ import {
   type CutOptions,
   type CutSection,
 } from './cut';
-import { deserializeGeometry, exceedsDrawLimit } from './geometry';
+import { mergeSoup } from './cut-merge';
+import { binaryGeometry, deserializeGeometry, exceedsDrawLimit } from './geometry';
+import { prepareBytes, prepareTriangles, workerMeshBytes } from './worker-mesh';
 import type { BinaryGeometry } from './types';
 
 type Progress = (detail: string) => void;
@@ -51,8 +54,9 @@ function readSolid(api: ManifoldToplevel, data: BinaryGeometry) {
   try {
     // STL and hard edges duplicate vertices. Merge just the topology, keeping
     // discontinuous vertex colors on the same physical point.
-    const mesh = new api.Mesh({ numProp, vertProperties, triVerts });
-    return new api.Manifold(mesh.merge());
+    const merge = indices ? null : mergeSoup(positions);
+    const mesh = new api.Mesh({ numProp, vertProperties, triVerts, ...merge });
+    return new api.Manifold(merge ? mesh : mesh.merge());
   } catch (err) {
     if (err instanceof api.ManifoldError) {
       throw new Error(
@@ -88,13 +92,57 @@ function outputGeometry(solid: Manifold, toLocal: Mat4, colored: boolean) {
     geometry.dispose();
     throw new Error('The cut mesh is too large to display. Reduce the mesh before cutting.');
   }
-  geometry.computeBoundingBox();
   return geometry;
+}
+
+function sameKeys(a: CutOptions, b: CutOptions) {
+  return (
+    a.section === b.section &&
+    a.profile === b.profile &&
+    a.diameter === b.diameter &&
+    a.depth === b.depth &&
+    a.clearance === b.clearance &&
+    a.reverse === b.reverse &&
+    a.centers.length === b.centers.length &&
+    a.centers.every(([x, y], i) => x === b.centers[i][0] && y === b.centers[i][1])
+  );
 }
 
 const missedCut = 'The plane must pass through solid material. Move it farther into the model.';
 
-/** One plane per worker. The solid and both capped sides stay in cut coordinates
+/** A validated solid in the part's own coordinates, shared by planes in one dialog. */
+export class CutSource {
+  readonly solid: Manifold;
+  readonly colored: boolean;
+
+  constructor(api: ManifoldToplevel, data: BinaryGeometry) {
+    this.colored = !!data.colors;
+    let solid = readSolid(api, data);
+    try {
+      temporary((own) => {
+        // Fuse overlapping shells, but keep the inward shells that bound cavities.
+        const shells = solid.decompose().map(own);
+        if (shells.length > 1 && shells.every((s) => s.volume() > 0)) {
+          const joined = api.Manifold.union(shells);
+          solid.delete();
+          solid = joined;
+        }
+      });
+      if (!(solid.volume() > 0))
+        throw new Error('The model must enclose a positive volume. Check the face directions.');
+      this.solid = solid;
+    } catch (error) {
+      solid.delete();
+      throw error;
+    }
+  }
+
+  dispose() {
+    this.solid.delete();
+  }
+}
+
+/** One plane at a time. The solid and both capped sides stay in cut coordinates
  * between previews, so changing a key never cuts an already keyed result. */
 export class CutMesh {
   private readonly source: Manifold;
@@ -102,6 +150,8 @@ export class CutMesh {
   private readonly toLocal: Mat4;
   private readonly colored: boolean;
   readonly face: CutFace;
+  private tentative?: { keys: CutOptions; pieces: readonly [BufferGeometry, BufferGeometry] };
+  private surface?: Pick<Mesh64, 'triVerts' | 'vertProperties' | 'numProp'>;
   private readonly components: Manifold[][] = [[], []];
   private readonly targets: (CutSection & { part: Manifold })[] = [];
 
@@ -111,7 +161,7 @@ export class CutMesh {
 
   constructor(
     private readonly api: ManifoldToplevel,
-    data: BinaryGeometry,
+    data: BinaryGeometry | CutSource,
     localToCut: Mat4,
     progress?: Progress,
   ) {
@@ -119,21 +169,14 @@ export class CutMesh {
     if (!localToCut.every(Number.isFinite) || !transform.determinant())
       throw new Error('Choose a valid cut plane and a part with nonzero scale.');
     this.toLocal = transform.invert().toArray();
-    this.colored = !!data.colors;
-    progress?.('Checking the solid');
-    this.source = temporary((own) => {
-      const input = own(readSolid(api, data));
-      const shells = input.decompose().map(own);
-      // Many imported parts contain overlapping closed shells. Join them before
-      // cutting. Inward shells bound cavities and must stay with their outer shell.
-      const solid =
-        shells.length > 1 && shells.every((s) => s.volume() > 0)
-          ? own(api.Manifold.union(shells))
-          : input;
-      if (!(solid.volume() > 0))
-        throw new Error('The model must enclose a positive volume. Check the face directions.');
-      return solid.transform(localToCut);
-    });
+    if (!(data instanceof CutSource)) progress?.('Checking the solid');
+    const source = data instanceof CutSource ? data : new CutSource(api, data);
+    this.colored = source.colored;
+    try {
+      this.source = source.solid.transform(localToCut);
+    } finally {
+      if (source !== data) source.dispose();
+    }
     try {
       progress?.('Cutting and closing both faces');
       const [positive, negative] = this.source.splitByPlane([0, 0, 1], 0);
@@ -186,12 +229,70 @@ export class CutMesh {
   }
 
   dispose() {
+    this.tentative?.pieces.forEach((geometry) => geometry.dispose());
+    this.tentative = undefined;
+    this.surface = undefined;
     this.components.forEach((parts) => parts.forEach((p) => p.delete()));
     this.sides?.forEach((s) => s.delete());
     this.source.delete();
   }
 
+  /** With no surface in the entire guard box, winding is constant throughout
+   * the box. Any possible contact, even with an enclosed void, still takes
+   * the full solid subtraction. Use the merged solid in cut coordinates. */
+  private insideSolid(guard: Manifold) {
+    const solid = this.source;
+    if (!this.surface) {
+      const count = solid.numTri();
+      // Keep small cuts cheap and bound the extra vertex and index storage.
+      const bytes = solid.numPropVert() * (solid.numProp() + 3) * 8 + count * 12;
+      if (count < 4096 || count > prepareTriangles || bytes > prepareBytes) return false;
+      const { triVerts, vertProperties, numProp } = solid.getMesh64();
+      this.surface = { triVerts, vertProperties, numProp };
+    }
+    const { min, max } = guard.boundingBox();
+    const bounds = solid.boundingBox();
+    const scale = Math.max(1, ...bounds.min.map(Math.abs), ...bounds.max.map(Math.abs));
+    const pad = 32 * solid.getPrecision() * scale;
+    const [left, bottom, back] = min.map((v) => v - pad);
+    const [right, top, front] = max.map((v) => v + pad);
+    const { triVerts: tri, vertProperties: p, numProp: stride } = this.surface;
+    for (let i = 0; i < tri.length; i += 3) {
+      const a = tri[i] * stride,
+        b = tri[i + 1] * stride,
+        c = tri[i + 2] * stride;
+      if (p[a + 2] < back && p[b + 2] < back && p[c + 2] < back) continue;
+      if (p[a + 2] > front && p[b + 2] > front && p[c + 2] > front) continue;
+      if (p[a] < left && p[b] < left && p[c] < left) continue;
+      if (p[a] > right && p[b] > right && p[c] > right) continue;
+      if (p[a + 1] < bottom && p[b + 1] < bottom && p[c + 1] < bottom) continue;
+      if (p[a + 1] > top && p[b + 1] > top && p[c + 1] > top) continue;
+      return false;
+    }
+    return (
+      solid.windingNumber([
+        [(min[0] + max[0]) / 2, (min[1] + max[1]) / 2, (min[2] + max[2]) / 2],
+      ])[0] === 1
+    );
+  }
+
+  /** Keep a single small tentative result with its plane. */
+  preparePreview(keys: CutOptions) {
+    if (this.tentative || !canPrepareCut(this.source.numTri(), keys)) return;
+    const copy = structuredClone(keys);
+    const pieces = this.preview(copy);
+    const bytes = pieces.reduce((sum, part) => sum + workerMeshBytes(binaryGeometry(part)), 0);
+    if (bytes > prepareBytes) pieces.forEach((part) => part.dispose());
+    else this.tentative = { keys: copy, pieces };
+  }
+
   preview(keys?: CutOptions, progress?: Progress) {
+    const ready = this.tentative;
+    if (ready) {
+      this.tentative = undefined;
+      if (keys && sameKeys(ready.keys, keys)) return ready.pieces;
+      ready.pieces.forEach((geometry) => geometry.dispose());
+    }
     return temporary((own) => {
       let [a, b] = this.sides;
       const section = keys?.section === undefined ? undefined : this.targets[keys.section];
@@ -236,7 +337,7 @@ export class CutMesh {
             throw new Error(`Key ${i + 1} overlaps another socket. Space the keys farther apart.`);
           // A center ray or the 2D face alone misses thin walls, enclosed voids
           // and tapered surfaces. Check the whole expanded socket against the source.
-          if (!own(guard.subtract(this.source)).isEmpty())
+          if (!this.insideSolid(guard) && !own(guard.subtract(this.source)).isEmpty())
             throw new Error(
               `Key ${i + 1} would break through the surface. Move it inward, reduce its size or switch sides.`,
             );

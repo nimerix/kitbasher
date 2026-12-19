@@ -1,6 +1,6 @@
 import type { BufferGeometry } from 'three';
 import { binaryGeometry, deserializeGeometry, triangleCount } from './geometry';
-import { validateJoint, validSnapReferences } from './constraints';
+import { JointForest, validSnapReferences } from './constraints';
 import { hexColor } from './appearance';
 import { sanitizeLighting } from './lighting';
 import { meshCodecs, packedMesh, unpackMesh, validatePacked } from './mesh-pack';
@@ -26,7 +26,9 @@ const fileVersion = 3;
 // Autosave and shared sessions pass meshes as version 2 sections, which take no time to encode.
 const sectionVersion = 2;
 // How long packing may hold the page before it gives way to drawing and input.
-const packingSliceMs = 50;
+const packingSliceMs = 20;
+const yieldToPage = () =>
+  globalThis.scheduler?.yield?.() ?? new Promise<void>((resolve) => setTimeout(resolve));
 const fileMagic = new Uint8Array([0x4b, 0x49, 0x54, 0x42, 0x41, 0x53, 0x48, 0x1a]);
 const prefixLength = 24;
 const sectionAlignment = 4;
@@ -61,6 +63,19 @@ export function blobParts(values: ArrayBufferView) {
       ),
     );
   return parts;
+}
+
+/** Bytes for the upload budget before converting attributes to the wire format. */
+export function rawGeometryLength(geometry: BufferGeometry) {
+  let bytes = 0;
+  for (const name of ['position', 'normal', 'color'])
+    bytes += (geometry.getAttribute(name)?.count ?? 0) * 12;
+  const index = geometry.index?.array;
+  if (index) {
+    const width = index instanceof Uint16Array ? 2 : 4;
+    bytes += Math.ceil((index.length * width) / sectionAlignment) * sectionAlignment;
+  }
+  return bytes;
 }
 
 /** Queues a mesh's buffers as Blob parts, so no single allocation holds the whole scene. */
@@ -98,12 +113,34 @@ export function appendGeometry(geometry: BufferGeometry, body: BlobPart[], start
   return { layout, end };
 }
 
+// A new file needs a new header, but saves close together can share each
+// immutable mesh's Blob. Keep only a weak handle so a large raw attribute
+// need not stay resident twice. Keep tiny meshes and multi-chunk files on
+// the direct path.
+let meshBlobs = new WeakMap<Uint8Array[], WeakRef<Blob>>();
+
+function appendPackedMesh(body: BlobPart[], data: Uint8Array[], bytes: number) {
+  if (bytes < 256 * 1024 || bytes > blobChunkBytes || typeof WeakRef === 'undefined') {
+    for (const block of data) {
+      if (block.byteLength <= blobChunkBytes) body.push(block as Uint8Array<ArrayBuffer>);
+      else body.push(...blobParts(block));
+    }
+    return;
+  }
+  let chunk = meshBlobs.get(data)?.deref();
+  if (!chunk) {
+    chunk = new Blob(data.flatMap(blobParts));
+    meshBlobs.set(data, new WeakRef(chunk));
+  }
+  body.push(chunk);
+}
+
 export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
   await meshCodecs();
   let paused = performance.now();
   const pause = async () => {
     if (performance.now() - paused < packingSliceMs) return;
-    await new Promise((resolve) => setTimeout(resolve));
+    await yieldToPage();
     paused = performance.now();
   };
   const body: BlobPart[] = [];
@@ -118,7 +155,7 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
       const mesh = await packedMesh(part.geometry, pause);
       index = geometries.push({ offset: bodyLength, ...mesh.layout }) - 1;
       indexes.set(part.geometry, index);
-      for (const block of mesh.data) body.push(...blobParts(block));
+      appendPackedMesh(body, mesh.data, mesh.layout.length);
       bodyLength += mesh.layout.length;
     }
     parts.push({ ...part, geometry: index });
@@ -143,6 +180,22 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
   prefix.setUint32(12, 0, true);
   prefix.setBigUint64(16, BigInt(headerLength - prefixLength), true);
   headerBytes.set(encoded, prefixLength);
+  // Copying thousands of tiny sections into a bounded buffer is cheaper
+  // than passing each one to the browser. Don't flatten larger files or
+  // materialize cached Blobs.
+  if (
+    body.length >= 128 &&
+    bodyLength <= 8 * 1024 * 1024 &&
+    body.every((part) => part instanceof Uint8Array)
+  ) {
+    const packed = new Uint8Array(bodyLength);
+    let offset = 0;
+    for (const part of body) {
+      packed.set(part, offset);
+      offset += part.byteLength;
+    }
+    return new Blob([headerBytes, packed], { type: 'application/octet-stream' });
+  }
   return new Blob([headerBytes, ...body], { type: 'application/octet-stream' });
 }
 
@@ -151,7 +204,13 @@ export async function sceneFileBlob(scene: SceneDocument): Promise<Blob> {
  * creates it and only fails on use. Download and IndexedDB can then accept it silently.
  */
 export async function assertReadable(blob: Blob) {
-  await blob.slice(Math.max(0, blob.size - 1)).arrayBuffer();
+  try {
+    await blob.slice(Math.max(0, blob.size - 1)).arrayBuffer();
+  } catch (error) {
+    // A failed backing store must never be used for a retry.
+    meshBlobs = new WeakMap();
+    throw error;
+  }
 }
 
 /** Rejects layouts that could overlap or read past the data, then returns where they end. */
@@ -184,6 +243,14 @@ export function validateLayout(value: unknown, start: number, end: number) {
   return cursor;
 }
 
+/** Length including the trailing padding written by appendGeometry. */
+export function geometryLength(layout: GeometryLayout) {
+  return (
+    Math.ceil(validateLayout(layout, 0, Number.MAX_SAFE_INTEGER) / sectionAlignment) *
+    sectionAlignment
+  );
+}
+
 /** Chrome fails to read 2.2 GiB in one call, and can read any size in pieces. */
 export async function readBytes(
   source: Blob,
@@ -191,23 +258,91 @@ export async function readBytes(
   length = source.size,
   onBytes?: (length: number) => void,
 ) {
+  if (length && length <= blobChunkBytes) {
+    const buffer = await source.slice(start, start + length).arrayBuffer();
+    if (buffer.byteLength !== length) throw new Error(incomplete);
+    onBytes?.(length);
+    return buffer;
+  }
   const data = new Uint8Array(length);
   for (let done = 0; done < length; done += blobChunkBytes) {
     const end = Math.min(done + blobChunkBytes, length);
-    data.set(new Uint8Array(await source.slice(start + done, start + end).arrayBuffer()), done);
+    const chunk = await source.slice(start + done, start + end).arrayBuffer();
+    if (chunk.byteLength !== end - done) throw new Error(incomplete);
+    data.set(new Uint8Array(chunk), done);
     onBytes?.(end - done);
   }
   return data.buffer;
 }
 
-export async function readGeometry(
-  source: Blob,
+// A scene can contain thousands of tiny attributes. Read neighboring sections
+// together, keeping the buffers independently transferable to workers. Large
+// sections go directly to their final buffers and retain chunked progress.
+function sectionReader(source: Blob, base: number, progress?: (length: number) => void) {
+  const windowBytes = 1024 * 1024;
+  let buffer: ArrayBuffer | undefined;
+  let from = 0;
+  let paused = performance.now();
+  return async (offset: number, length: number) => {
+    const start = base + offset;
+    if (!buffer || start < from || start + length > from + buffer.byteLength) {
+      if (length >= windowBytes / 4 || start + length === source.size)
+        return readBytes(source, start, length, progress);
+      from = start;
+      buffer = await readBytes(source, start, Math.min(windowBytes, source.size - start));
+      paused = performance.now();
+    } else if (performance.now() - paused >= packingSliceMs) {
+      // Decoding many buffered meshes no longer yields on every attribute.
+      await yieldToPage();
+      paused = performance.now();
+    }
+    const result = buffer.slice(start - from, start - from + length);
+    progress?.(length);
+    return result;
+  };
+}
+
+export function readGeometry(
+  source: Blob | ArrayBuffer,
   layout: GeometryLayout,
   base = 0,
   onBytes?: (length: number) => void,
 ) {
-  const bytes = ({ offset, length }: GeometrySection) =>
-    readBytes(source, base + offset, length, onBytes);
+  if (source instanceof ArrayBuffer) {
+    return decodeGeometry(layout, async (offset, length) => {
+      const start = base + offset;
+      const buffer = source.slice(start, start + length);
+      if (buffer.byteLength !== length) throw new Error(incomplete);
+      onBytes?.(length);
+      return buffer;
+    });
+  }
+  return decodeGeometry(layout, sectionReader(source, base, onBytes));
+}
+
+/** One raw mesh or a concatenation of separately aligned mesh bodies.
+ * Validate every section first and share one bounded read window. */
+export async function readMeshGroup(source: Blob, layouts: GeometryLayout[]) {
+  if (layouts.length === 1) {
+    validateLayout(layouts[0], 0, source.size);
+    return [await readGeometry(source, layouts[0])];
+  }
+  let length = 0;
+  const offsets = layouts.map((layout) => {
+    const offset = length;
+    length += geometryLength(layout);
+    return offset;
+  });
+  if (!length || length !== source.size) throw new Error(incomplete);
+  const read = sectionReader(source, 0);
+  const geometries: BufferGeometry[] = [];
+  for (const [i, layout] of layouts.entries())
+    geometries.push(await decodeGeometry(layout, (at, bytes) => read(offsets[i] + at, bytes)));
+  return geometries;
+}
+
+async function decodeGeometry(layout: GeometryLayout, read: ReturnType<typeof sectionReader>) {
+  const bytes = ({ offset, length }: GeometrySection) => read(offset, length);
   const data: BinaryGeometry = { positions: new Float32Array(await bytes(layout.positions)) };
   if (layout.normals) data.normals = new Float32Array(await bytes(layout.normals));
   if (layout.colors) data.colors = new Float32Array(await bytes(layout.colors));
@@ -266,17 +401,16 @@ export async function readSceneFile(
     onProgress?.(header.bodyLength ? read / header.bodyLength : 1);
   };
   const geometries: BufferGeometry[] = [];
+  const readSection = sectionReader(file, bodyStart, progress);
   if (packed) {
     await meshCodecs();
     for (const layout of header.geometries as PackedLayout[])
       geometries.push(
-        await unpackMesh(layout, (start, length) =>
-          readBytes(file, bodyStart + layout.offset + start, length, progress),
-        ),
+        await unpackMesh(layout, (start, length) => readSection(layout.offset + start, length)),
       );
   } else
     for (const layout of header.geometries as GeometryLayout[])
-      geometries.push(await readGeometry(file, layout, bodyStart, progress));
+      geometries.push(await decodeGeometry(layout, readSection));
   return parseSceneDocument(header, version, (reference) => {
     const geometry = Number.isInteger(reference) ? geometries[reference as number] : undefined;
     if (!geometry) throw new Error('The scene contains invalid part data.');
@@ -325,22 +459,24 @@ export function parseSceneDocument(
   }
   // Groups only organize the editor, so a bad one is dropped rather than refusing the scene.
   const groups: PartGroup[] = [];
+  const groupIds = new Set<string>();
   for (const group of Array.isArray(data.groups) ? data.groups : [])
     if (
       group &&
       typeof group.id === 'string' &&
       group.id &&
       typeof group.name === 'string' &&
-      !groups.some((known) => known.id === group.id)
-    )
+      !groupIds.has(group.id)
+    ) {
       groups.push({ id: group.id, name: group.name });
-  const groupIds = new Set(groups.map((group) => group.id));
-  const ids = new Set<string>();
+      groupIds.add(group.id);
+    }
+  const byId = new Map<string, Part>();
   const parts = data.parts.map((p) => {
     if (
       !p ||
       typeof p.id !== 'string' ||
-      ids.has(p.id) ||
+      byId.has(p.id) ||
       typeof p.name !== 'string' ||
       !finiteTuple(p.position, 3) ||
       !finiteTuple(p.quaternion, 4) ||
@@ -425,9 +561,8 @@ export function parseSceneDocument(
         } else throw invalid();
       }
     }
-    ids.add(p.id);
     const { displayColor, groupId, ...rest } = p;
-    return {
+    const part = {
       ...rest,
       // Editor-only, so a bad value is dropped rather than refusing the scene.
       ...(typeof displayColor === 'string' && hexColor.test(displayColor) ? { displayColor } : {}),
@@ -435,17 +570,20 @@ export function parseSceneDocument(
       source: typeof p.source === 'string' ? p.source : 'Scene',
       geometry,
     };
+    byId.set(p.id, part);
+    return part;
   });
   const jointIds = new Set<string>(),
-    joints: Joint[] = [];
+    joints: Joint[] = [],
+    forest = new JointForest();
   for (const j of data.joints) {
     if (
       !j ||
       typeof j.id !== 'string' ||
       jointIds.has(j.id) ||
       typeof j.name !== 'string' ||
-      !ids.has(j.parentId) ||
-      !ids.has(j.childId) ||
+      !byId.has(j.parentId) ||
+      !byId.has(j.childId) ||
       !finiteTuple(j.parentAnchor, 3) ||
       !finiteTuple(j.childAnchor, 3) ||
       !finiteTuple(j.restRotation, 4) ||
@@ -458,12 +596,12 @@ export function parseSceneDocument(
       throw new Error('The scene contains an invalid joint.');
     }
     if (j.snap !== undefined) {
-      const child = parts.find((p) => p.id === j.childId)!;
-      const parent = parts.find((p) => p.id === j.parentId)!;
+      const child = byId.get(j.childId)!;
+      const parent = byId.get(j.parentId)!;
       if (!validSnapReferences(j, parent, child))
         throw new Error('The scene contains an invalid snap connection.');
     }
-    validateJoint(joints, j.parentId, j.childId);
+    forest.add(j.parentId, j.childId);
     joints.push({ ...j, keepConnected: j.keepConnected ?? true });
     jointIds.add(j.id);
   }
@@ -506,6 +644,6 @@ export function parseSceneDocument(
   };
   const live = liveGroups({ parts, groups });
   if (live.length) scene.groups = live;
-  validatePlaneConstraints(scene);
+  if (constraints.length) validatePlaneConstraints(scene);
   return scene;
 }

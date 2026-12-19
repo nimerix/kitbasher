@@ -109,6 +109,23 @@ test('decimates in a worker, keeps the original, saves both, and restores with u
   await page.getByRole('button', { name: 'Decimate or remesh…' }).click();
   await page.getByRole('button', { name: 'Prepare mesh' }).click();
   await expect(page.getByRole('button', { name: 'Add processed copy' })).toBeEnabled();
+  const ready = page.getByRole('dialog').getByText(/^Ready:/);
+  const first = await ready.innerText();
+  const percentage = page.getByLabel('Triangles to keep (%)');
+  await percentage.fill('80');
+  await page.getByRole('button', { name: 'Prepare mesh' }).click();
+  await expect(ready).toBeVisible();
+  await expect(ready).not.toHaveText(first);
+  await percentage.fill('25');
+  const jobCount = () =>
+    page.evaluate(async () => {
+      const url = '/src/core/activity.ts';
+      return (await import(url)).useActivity.getState().tasks.length;
+    });
+  const count = await jobCount();
+  await page.getByRole('button', { name: 'Prepare mesh' }).click();
+  await expect(ready).toHaveText(first);
+  expect(await jobCount()).toBe(count);
   await page.getByRole('button', { name: 'Add processed copy' }).click();
   const result = await parts(page);
   expect(result).toHaveLength(2);
@@ -146,6 +163,31 @@ test('remeshes and cancels without modifying the scene', async ({ page }) => {
   await expect(page.getByRole('button', { name: 'Add processed copy' })).toBeEnabled();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   expect(await parts(page)).toEqual(original);
+});
+
+test('allows picking before generating a motion mesh on a single worker queue', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'hardwareConcurrency', { value: 2 });
+  });
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  const launches = await page.evaluateHandle(async () => {
+    const url = '/src/core/store.ts';
+    const { useEditor } = await import(url);
+    const indexed: boolean[] = [];
+    window.Worker = class extends Worker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (String(url).includes('mesh-processing.worker'))
+          indexed.push(!!useEditor.getState().scene.parts[0].geometry.boundsTree);
+      }
+    };
+    return indexed;
+  });
+  await seed(page, true);
+  await expect.poll(() => launches.jsonValue()).toEqual([true]);
 });
 
 test('draws a proxy in Fast mode while retaining full geometry for tools and scene data', async ({

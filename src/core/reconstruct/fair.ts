@@ -1,7 +1,18 @@
 import { VertexNormals } from '../refine-curvature';
+import { bendKernel, fairKernel, relaxKernel } from '../refine-kernel';
 import type { Forms } from './forms';
 import type { Profiles } from './profiles';
-import { along, dist2, dot, ease, rings, withPositions, type Field, type Scan } from './scan';
+import {
+  along,
+  dot,
+  ease,
+  fieldBlur,
+  project,
+  rings,
+  withPositions,
+  type Field,
+  type Scan,
+} from './scan';
 
 /** First extend the displacement of the fitted curves. Smoothing positions
  * before this step would pull the scan back over the edges we just recovered.
@@ -16,9 +27,10 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
   const fixed: number[] = [];
   for (let v = 0; v < n; v++) if (pin[v] > 0.2) fixed.push(v);
   const near = rings(scan, fixed, 6);
-  let a = p.slice(),
-    b = a.slice();
-  const delta = new Float64Array(n * 3);
+  const prepared = fairKernel(scan.topology, p, goal, pin, near);
+  let a = prepared?.from ?? p.slice(),
+    b = prepared?.to ?? new Float64Array(a.length);
+  const delta = prepared?.delta ?? new Float64Array(n * 3);
   const extend = 24,
     settle = 10,
     polish = 10;
@@ -26,6 +38,15 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
     if (it % 4 === 0) report((0.45 * (it + extend)) / (extend + settle + polish));
     const spread = it < 0,
       rolling = it >= settle;
+    if (prepared) {
+      prepared.move(a, b, spread, rolling);
+      [a, b] = [b, a];
+      continue;
+    }
+    // During extension every incident vertex reads the same displacement.
+    // Reuse the output buffer until the Laplacian is complete.
+    const field = spread ? b : a;
+    if (spread) for (let i = 0; i < 3 * n; i++) b[i] = a[i] - p[i];
     for (let v = 0; v < n; v++) {
       const count = start[v + 1] - start[v];
       if (!count || pin[v] > 0.45) continue;
@@ -35,9 +56,9 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
         z = 0;
       for (let k = start[v]; k < start[v + 1]; k++) {
         const j = nb[k] * 3;
-        x += a[j] - (spread ? p[j] : 0);
-        y += a[j + 1] - (spread ? p[j + 1] : 0);
-        z += a[j + 2] - (spread ? p[j + 2] : 0);
+        x += field[j];
+        y += field[j + 1];
+        z += field[j + 2];
       }
       delta[i] = x / count - a[i] + (spread ? p[i] : 0);
       delta[i + 1] = y / count - a[i + 1] + (spread ? p[i + 1] : 0);
@@ -68,8 +89,8 @@ export function fair(scan: Scan, profiles: Profiles, report: (fraction: number) 
     }
     [a, b] = [b, a];
   }
-  const result = withPositions(scan, a);
-  smoothBends(result, profiles, report);
+  const result = withPositions(scan, prepared ? a.slice() : a);
+  smoothBends(result, profiles, report, b, prepared);
   return result;
 }
 
@@ -80,54 +101,67 @@ function smoothBends(
   { mesh, step: h, topology }: Scan,
   { pin, goal }: Profiles,
   report: (fraction: number) => void,
+  scratch: Float64Array<ArrayBuffer>,
+  prepared: ReturnType<typeof fairKernel>,
 ) {
   const { position: p, weldedCount: n } = mesh,
     { neighbourStart: start, neighbours: nb } = topology;
   const vn = new VertexNormals(mesh, topology),
     ns = vn.normals;
+  // Reuse the other position buffer from the displacement solve.
+  scratch.fill(0);
   let bend = new Float64Array(n),
-    next = bend.slice(),
-    weight = bend.slice(),
-    nextWeight = bend.slice();
-  const fixed = 0.3;
+    next = scratch.subarray(0, n),
+    weight = new Float64Array(n),
+    nextWeight = scratch.subarray(n, 2 * n);
+  // Pinned samples have zero bend and weight in both buffers. Count
+  // free neighbours once so the 48 passes can sum entire rows directly.
+  const fixed = 0.3,
+    share = scratch.subarray(2 * n, 3 * n);
   for (let v = 0; v < n; v++) {
     if (pin[v] > fixed) continue;
     const i = 3 * v;
     vn.of(v);
     let delta = 0,
       length = 0,
+      count = 0,
       confidence = 1;
     for (let j = start[v]; j < start[v + 1]; j++) {
       const u = nb[j];
-      delta += along(p, 3 * u, p, i, ns, i);
-      length += dist2(p, 3 * u, p, i);
+      const dx = p[3 * u] - p[i],
+        dy = p[3 * u + 1] - p[i + 1],
+        dz = p[3 * u + 2] - p[i + 2];
+      delta += dx * ns[i] + dy * ns[i + 1] + dz * ns[i + 2];
+      length += dx * dx + dy * dy + dz * dz;
       if (pin[u] > fixed) confidence = 0.65;
+      else count++;
     }
+    if (count) share[v] = 0.75 / count;
     if (length < h * h * 0.1) continue;
     const curvature = delta / length;
     weight[v] = confidence / (1 + ((curvature * h) / 0.15) ** 2);
     bend[v] = curvature * weight[v];
   }
-  for (let t = 0; t < 48; t++) {
-    if (t % 8 === 0) report(0.45 + (0.28 * t) / 48);
-    for (let v = 0; v < n; v++) {
-      if (pin[v] > fixed) continue;
-      let a = 0,
-        b = 0,
-        count = 0;
-      for (let j = start[v]; j < start[v + 1]; j++) {
-        const u = nb[j];
-        if (pin[u] > fixed) continue;
-        a += bend[u];
-        b += weight[u];
-        count++;
+  const progress = (t: number) => report(0.45 + (0.28 * t) / 48);
+  if (!bendKernel(topology, bend, weight, share, 48, progress, prepared)) {
+    for (let t = 0; t < 48; t++) {
+      if (t % 8 === 0) progress(t);
+      for (let v = 0; v < n; v++) {
+        const mix = share[v];
+        if (!mix) continue;
+        let a = 0,
+          b = 0;
+        for (let j = start[v]; j < start[v + 1]; j++) {
+          const u = nb[j];
+          a += bend[u];
+          b += weight[u];
+        }
+        next[v] = bend[v] * 0.25 + mix * a;
+        nextWeight[v] = weight[v] * 0.25 + mix * b;
       }
-      if (!count) continue;
-      next[v] = bend[v] * 0.25 + (0.75 / count) * a;
-      nextWeight[v] = weight[v] * 0.25 + (0.75 / count) * b;
+      [bend, next] = [next, bend];
+      [weight, nextWeight] = [nextWeight, weight];
     }
-    [bend, next] = [next, bend];
-    [weight, nextWeight] = [nextWeight, weight];
   }
   for (let v = 0; v < n; v++) bend[v] = weight[v] > 0 ? (0.97 * bend[v]) / weight[v] : 0;
   const base = p.slice();
@@ -146,21 +180,21 @@ function smoothBends(
         x += p[b];
         y += p[b + 1];
         z += p[b + 2];
-        length += dist2(p, i, p, b);
+        length += (p[i] - p[b]) ** 2 + (p[i + 1] - p[b + 1]) ** 2 + (p[i + 2] - p[b + 2]) ** 2;
       }
       // Damp tangential drift, which otherwise bunches samples up at a crease.
-      const normal = along(base, i, p, i, ns, i),
+      const normal = project(base[i] - p[i], base[i + 1] - p[i + 1], base[i + 2] - p[i + 2], ns, i),
         damp = 0.08 * degree;
       const correction = bend[v] * Math.min(length, h * h * degree * 1.6) + damp * normal;
       const free = (1 - pin[v]) ** 2,
         gain = (free * 1.05) / degree;
-      const step = (k: number, sum: number) =>
-        free * p[k] +
-        (1 - free) * goal[k] +
-        gain * (sum - degree * p[k] + damp * (base[k] - p[k]) - ns[k] * correction);
-      p[i] = step(i, x);
-      p[i + 1] = step(i + 1, y);
-      p[i + 2] = step(i + 2, z);
+      for (let k = i; k < i + 3; k++) {
+        const sum = k === i ? x : k === i + 1 ? y : z;
+        p[k] =
+          free * p[k] +
+          (1 - free) * goal[k] +
+          gain * (sum - degree * p[k] + damp * (base[k] - p[k]) - ns[k] * correction);
+      }
     }
   }
 }
@@ -204,22 +238,30 @@ export function settlePatchBorders(
  * violations from uneven sampling. The correction vanishes on a plane,
  * sphere or cylinder with exact normals. Stop at supported edges. */
 function relaxNormals(
-  { mesh, topology, check }: Scan,
+  { mesh, topology, check, index }: Scan,
   pin: Float32Array,
   influence: (v: number) => number,
 ) {
   const { position: p, weldedCount: n } = mesh;
   const { neighbourStart: start, neighbours: nb } = topology;
-  const offset = new Float64Array(n);
+  const rounds = 7;
   const gain = new Float64Array(n);
-  const free: number[] = [];
+  let active = 0;
   for (let v = 0; v < n; v++) {
     if (pin[v] > 0.46) continue;
-    gain[v] = influence(v);
-    if (gain[v] > 0.001) free.push(v);
+    const strength = influence(v);
+    if (strength > 0.001) {
+      gain[v] = 0.66 * strength * (1 - pin[v]);
+      active++;
+    }
   }
-  if (!free.length) return;
-  for (let t = 0; t < 7; t++) {
+  if (!active) return;
+  // Small patches touch only a few rows. Keep their normals lazy.
+  if (active > n / 4 && relaxKernel(mesh, topology, index, gain, pin, rounds, check)) return;
+  const free: number[] = [];
+  for (let v = 0; v < n; v++) if (gain[v]) free.push(v);
+  const offset = new Float64Array(n);
+  for (let t = 0; t < rounds; t++) {
     check();
     const field = new VertexNormals(mesh, topology);
     for (const v of free) {
@@ -237,30 +279,11 @@ function relaxNormals(
         sum += (w * (along(p, j, p, i, ns, j) + along(p, j, p, i, ns, i))) / (1 + cosine);
         total += w;
       }
-      offset[v] = (0.66 * gain[v] * (1 - pin[v]) * sum) / Math.max(3, total);
+      offset[v] = (gain[v] * sum) / Math.max(3, total);
     }
     for (const v of free)
       for (let i = 3 * v; i < 3 * v + 3; i++) p[i] += offset[v] * field.normals[i];
   }
-}
-
-function blur(
-  { mesh: { weldedCount: n }, topology: { neighbourStart: start, neighbours: nb } }: Scan,
-  values: Float32Array,
-  steps: number,
-) {
-  let spare: Float32Array = new Float32Array(n);
-  for (let i = 0; i < steps; i++) {
-    for (let v = 0; v < n; v++) {
-      let sum = 0;
-      const from = start[v],
-        to = start[v + 1];
-      for (let j = from; j < to; j++) sum += values[nb[j]];
-      spare[v] = 0.3 * values[v] + (0.7 * sum) / Math.max(1, to - from);
-    }
-    [values, spare] = [spare, values];
-  }
-  return values;
 }
 
 /** Retain small relief only where the smooth reconstruction has actually
@@ -300,12 +323,13 @@ export function keepDetail(
   }
   for (const patch of seats) for (const v of patch) fixed.push(v);
   const depth = rings(source, fixed, 6);
-  const density = blur(source, activity, 13);
+  const blur = fieldBlur(source.topology, 0.3);
+  const density = blur(activity, 13);
   check();
   for (let v = 0; v < n; v++) density[v] = ease((density[v] - 0.56) / 0.48) * ease(depth[v] / 4);
-  const weight = blur(source, density, 3),
-    base = blur(source, slope.slice(), 10),
-    signal = blur(source, slope, 1);
+  const weight = blur(density, 3),
+    base = blur(slope.slice(), 10),
+    signal = blur(slope, 1);
   for (let v = 0; v < n; v++) {
     const i = 3 * v;
     const amount = Math.min(1, weight[v] * 1.13) * ease((depth[v] - 0.75) / 3.5) * detail;
@@ -320,7 +344,7 @@ export function keepDetail(
   // XYZ residual would also undo the tangential spacing around a tight
   // bend, pulling adjacent samples back into spikes and folds.
   if (detail) {
-    const rise = blur(source, weight, 2);
+    const rise = blur(weight, 2);
     const normals = new VertexNormals(result.mesh, result.topology);
     for (let v = 0; v < n; v++) if (rise[v]) normals.of(v);
     for (let v = 0; v < n; v++) {
@@ -376,16 +400,17 @@ export function retainRecesses(
   const loss = new Float32Array(n);
   const variance = new Float32Array(n);
   for (let v = 0; v < n; v++) loss[v] = along(a, 3 * v, p, 3 * v, normals.normals, 3 * v) / h;
-  const rise = blur(source, loss, 2);
+  const blur = fieldBlur(source.topology, 0.3);
+  const rise = blur(loss, 2);
   // For unit vectors the variance is one minus the squared length of their mean.
   const component = new Float32Array(n),
     other = new Float32Array(n);
   for (let k = 0; k < 3; k++) {
     source.check();
     for (let v = 0; v < n; v++) component[v] = field.ns[3 * v + k];
-    const before = blur(source, component, 5);
+    const before = blur(component, 5);
     for (let v = 0; v < n; v++) other[v] = normals.normals[3 * v + k];
-    const after = blur(source, other, 5);
+    const after = blur(other, 5);
     for (let v = 0; v < n; v++) variance[v] += after[v] ** 2 - before[v] ** 2;
   }
   for (let v = 0; v < n; v++)
@@ -398,15 +423,15 @@ export function retainRecesses(
   const depth = rings(source, [...reserved], 10);
   const pocket = new Float32Array(n);
   for (let v = 0; v < n; v++) if (depth[v] >= 6) pocket[v] = ease((-field.k1[v] * h - 0.22) / 0.15);
-  const near = blur(source, pocket, 3);
+  const near = blur(pocket, 3);
   const seeds: number[] = [];
   for (let v = 0; v < n; v++) if (near[v] > 0.29) seeds.push(v);
   const distance = rings(source, seeds, 12);
-  const lost = blur(source, variance, 4);
+  const lost = blur(variance, 4);
   for (let v = 0; v < n; v++) lost[v] = ease((lost[v] - 0.07) * 5);
   // Feather once more after thresholding so the edge of a restored
   // pocket doesn't leave a ridge around a fitted tab.
-  const weight = blur(source, lost, 4);
+  const weight = blur(lost, 4);
   for (let v = 0; v < n; v++)
     weight[v] = Math.max(
       Math.min(1, 1.35 * weight[v]),

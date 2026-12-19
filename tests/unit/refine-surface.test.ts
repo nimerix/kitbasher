@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Matrix4, PlaneGeometry, Triangle, Vector3 } from 'three';
 import { detectDefaults, detectFeatures } from '../../src/core/refine-detect';
-import { pickSurfaceJob, releaseIdlePicker } from '../../src/core/refine-job';
+import {
+  finishRefineSession,
+  pickSurfaceJob,
+  releaseIdleRefineWorker,
+} from '../../src/core/refine-job';
 import { cloneRefineMesh, foldedTriangles } from '../../src/core/refine-mesh';
 import { applyRegion, solveRegion } from '../../src/core/refine-region';
 import {
@@ -303,10 +307,23 @@ describe('surface picking', () => {
       const last = pick();
       workers[1].reply();
       await last;
-      vi.advanceTimersByTime(15_000);
+      vi.advanceTimersByTime(10_000);
+      finishRefineSession();
+      expect(workers[1].postMessage).toHaveBeenLastCalledWith({ type: 'release' });
+      expect(workers[1].terminate).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(5_000);
       expect(workers[1].terminate).toHaveBeenCalledOnce();
+
+      const final = pick();
+      workers[2].reply();
+      await final;
+      workers[2].postMessage.mockImplementationOnce(() => {
+        throw new Error('worker closed');
+      });
+      finishRefineSession();
+      expect(workers[2].terminate).toHaveBeenCalledOnce();
     } finally {
-      releaseIdlePicker();
+      releaseIdleRefineWorker();
       vi.unstubAllGlobals();
       vi.useRealTimers();
     }

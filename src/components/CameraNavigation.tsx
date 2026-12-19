@@ -20,7 +20,6 @@ import { activeBrush } from '../core/editor-brush';
 import { sceneBounds } from '../core/geometry';
 import { hasAlignmentView, partDisplay } from '../core/alignment-visibility';
 import {
-  fitViewDepth,
   rotateOrbitOffset,
   selectionOrbitCenter,
   setOrbitCenter,
@@ -29,11 +28,11 @@ import {
   viewDirections,
 } from '../core/navigation';
 import type { CameraDirection, CameraStep } from '../core/navigation';
+import { partIds } from '../core/part-tree';
 import { useEditor } from '../core/store';
 import { usePreferences, useShortcut, withShortcut } from '../core/preferences';
 import { clampPendingZoom, wheelZoom, zoomGlideStep } from '../core/zoom';
 import { IconButton } from './ui';
-import { partMeshes } from '../xr/part-meshes';
 import { markInteraction } from '../core/display-performance';
 
 const cameraStepEvent = 'kitbasher:camera-step';
@@ -120,15 +119,10 @@ export function CameraRig() {
     if (glide.pending) invalidate();
   }, -2);
 
-  useFrame(() => {
-    if (!gl.xr.isPresenting && 'isPerspectiveCamera' in camera)
-      fitViewDepth(camera, partMeshes.values());
-  });
-
   const orbitPivot = useCallback(() => {
     const state = useEditor.getState();
     return state.view.orbitSelection ||
-      state.scene.parts.some((part) => state.selected.includes(part.id) && part.pivot)
+      state.scene.parts.some((part) => part.pivot && partIds(state.selected).has(part.id))
       ? selectionOrbitCenter(state.scene.parts, drawnSelection(state), state.view.explode)
       : null;
   }, []);
@@ -187,13 +181,13 @@ export function CameraRig() {
     if (framedRequest.current === focusRequest && !cameraChanged) return;
     framedRequest.current = focusRequest;
     const state = useEditor.getState();
-    const aimed = drawnSelection(state);
-    const selected = state.scene.parts.filter((part) => part.visible && aimed.includes(part.id));
+    const aimed = new Set(drawnSelection(state));
+    const selected = state.scene.parts.filter((part) => part.visible && aimed.has(part.id));
     // Framing everything means everything drawn in full, which isolation narrows.
     const drawn = hasAlignmentView(state.tool, state.operation)
       ? state.scene.parts.filter((part) => partDisplay(state, part.id) !== 'hidden')
       : state.isolated
-        ? state.scene.parts.filter((part) => state.isolated!.includes(part.id))
+        ? state.scene.parts.filter((part) => partIds(state.isolated!).has(part.id))
         : state.scene.parts;
     const bounds = sceneBounds(focusRequest.all || !selected.length ? drawn : selected);
     const center = bounds.getCenter(new Vector3());
@@ -343,7 +337,7 @@ export function CameraNavigation() {
   );
   const orbitSelection = useEditor((state) => state.view.orbitSelection);
   const canCenter = useEditor((state) =>
-    state.scene.parts.some((part) => part.visible && state.selected.includes(part.id)),
+    state.scene.parts.some((part) => part.visible && partIds(state.selected).has(part.id)),
   );
   const keys = {
     orbit: useShortcut('orbitTool'),

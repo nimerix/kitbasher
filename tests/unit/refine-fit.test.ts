@@ -8,8 +8,10 @@ import {
   estimateNoise,
   fitAuto,
   fitShape,
+  openFit,
   projectToShape,
   shapeDistance,
+  shapeNormal,
   noiseRings,
 } from '../../src/core/refine-fit';
 import {
@@ -111,6 +113,16 @@ describe('fitShape against one-sided outliers and edge cases', () => {
     const auto = fitAuto(points, normals, 0);
     expect(auto.shape.kind).toBe('plane');
     expect(auto.within).toBe(true);
+  });
+
+  it('checks nearly coplanar sphere starts on both sides of the condition limit', () => {
+    const fit = (height: number) => {
+      const p = new Float32Array([1, 0, 0, -1, 0, 0, 0, 1, 0, 0, -1, height]);
+      return fitShape(p, p, 'sphere', 0);
+    };
+    expect(fit(0)).toBeNull();
+    expect(fit(1e-6)).toBeNull();
+    expect(fit(3e-6)?.shape.kind).toBe('sphere');
   });
 
   it('measures a cone with points behind its apex by the distance it reports', () => {
@@ -270,7 +282,19 @@ describe('fitAuto', () => {
       .filter((fit) => fit !== null);
     const auto = fitAuto(...sample, 0.004);
     expect(fits.every((fit) => !fit.within)).toBe(true);
+    expect(openFit(...sample, 0.004)).toBeNull();
     expect(auto.rms).toBe(Math.min(...fits.map((fit) => fit.rms)));
+  });
+
+  it('matches individual fits during growth, including repeated samples', () => {
+    const sample = tangentPatch(1020, 0);
+    for (const count of [4095, 4096, 4097]) {
+      const order = Array.from({ length: count }, (_, i) => i % (sample[0].length / 3));
+      const repeated = reordered(sample, order);
+      const fixed = fitShape(...repeated, 'cylinder', 0.004);
+      expect(fixed?.within).toBe(true);
+      expect(openFit(...repeated, 0.004)).toEqual(fixed);
+    }
   });
 
   it('names the right shape automatically', () => {
@@ -357,6 +381,7 @@ describe('shapeDistance and projectToShape', () => {
     { kind: 'sphere', center: [1, 0, -1], radius: -2 },
     { kind: 'cylinder', point: [0, 1, 0], axis: [0, 0, 1], radius: 0.7 },
     { kind: 'cylinder', point: [0, 1, 0], axis: [0, 0, 1], radius: -0.7 },
+    { kind: 'cylinder', point: [2, -1.5, 0.1], axis: [0.6, 0.8, 0], radius: -2.5 },
     { kind: 'cone', apex: [0, 2, 0], axis: [0, -1, 0], angle: 0.4 },
     { kind: 'cone', apex: [0, 2, 0], axis: [0, 1, 0], angle: Math.PI - 0.4 },
   ];
@@ -386,6 +411,27 @@ describe('shapeDistance and projectToShape', () => {
       }
     },
   );
+
+  it('retains the signed central difference for outward and inward faces', () => {
+    const h = 1e-5;
+    const actual = new Float64Array(3);
+    for (const shape of shapes)
+      for (const probe of [...probes, [0, 1, 0], [1, 0, -1]]) {
+        const sample = probe.slice();
+        const distance = () => shapeDistance(shape, sample[0], sample[1], sample[2]);
+        const gradient = probe.map((value, i) => {
+          sample[i] += h;
+          const forward = distance();
+          sample[i] -= 2 * h;
+          const difference = forward - distance();
+          sample[i] = value;
+          return difference;
+        });
+        const l = Math.hypot(...gradient);
+        shapeNormal(shape, probe[0], probe[1], probe[2], actual);
+        expect(Array.from(actual)).toEqual(l > 0 ? gradient.map((v) => v / l) : gradient);
+      }
+  });
 
   it('measures positive on the side the fitted normals face', () => {
     const outward = patch(rippledSphere(3));

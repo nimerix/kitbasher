@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BoxGeometry,
   BufferAttribute,
@@ -10,9 +10,11 @@ import {
   Vector3,
 } from 'three';
 import {
+  connectedFaces,
   facesUnderBrush,
   faceAdjacency,
   contiguousRemainder,
+  paintFaces,
   readFace,
 } from '../../src/core/surfaces';
 import { fitPatchPlane, worldPlane } from '../../src/core/planes';
@@ -146,6 +148,69 @@ describe('AC-2: continuous gizmo precision', () => {
 });
 
 describe('AC-3/4: connected plane paint', () => {
+  it('indexes only the requested triangles and never crosses an earlier stroke', () => {
+    const geometry = strip();
+    geometry.computeBoundingBox();
+    const read = vi.spyOn(geometry.getAttribute('position'), 'getX');
+    const first = new Set([1, 0]);
+    expect(connectedFaces(geometry, first, 1)).toEqual([0, 1]);
+    expect([...first]).toEqual([1, 0]);
+    // A vertex hash hit can reread the representative to confirm its coordinates.
+    expect(new Set(read.mock.calls.map(([i]) => i))).toEqual(new Set([0, 1, 2, 3, 4, 5]));
+    read.mockClear();
+    expect(connectedFaces(geometry, first, 0)).toEqual([0, 1]);
+    expect(read).not.toHaveBeenCalled();
+    expect(connectedFaces(geometry, new Set([0, 1, 2, 3, 4, 5]), 0)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(connectedFaces(geometry, new Set([0, 1, 4, 5]), 1)).toEqual([0, 1]);
+    expect(contiguousRemainder(geometry, [4, 5, 0, 1])).toEqual([4, 5]);
+  });
+  it('keeps distinct corners in the same hash bucket separate across pages', () => {
+    // The triples (152,269,0) and (325,198,0) collide after quantization at 1e-7.
+    const a = [152e-7, 269e-7, 0],
+      b = [325e-7, 198e-7, 0];
+    const data = new Float32Array(9 * 2050);
+    data.set([0, 0, 0, ...a, 0, 1, 0]);
+    data.set([0, 0, 0, ...b, 0, 0, 1], 9 * 2048);
+    data.set([...b, 0, 0, 0, 0, -1, 0], 9 * 2049);
+    const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(data, 3));
+    const all = new Set([0, 2048, 2049]);
+    expect(connectedFaces(geometry, all, 0)).toEqual([0]);
+    expect(connectedFaces(geometry, all, 2048)).toEqual([2048, 2049]);
+  });
+  it('grows a restored patch across an edge but not a single vertex', () => {
+    const source = part('restored', strip());
+    const hit = { partId: source.id, point: [0.75, 0.25, 0] as Vec3, normal: [0, 0, 1] as Vec3 };
+    const apply = (face: number) =>
+      facesUnderBrush(source, hit, 0.05, 0, {
+        patch: { partId: source.id, faces: [face] },
+      });
+    expect(apply(3)).toEqual([0]);
+    expect(apply(2)).toEqual([]);
+    expect(apply(0)).toEqual([0]);
+  });
+  it('uses the entire scan tolerance and keeps every incident face on a non-manifold edge', () => {
+    const geometry = new BufferGeometry().setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float32Array([
+          0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0.0001, 0, 1, 0.0001, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 0, 0,
+          1, 100000, 0, 0, 100000, 1, 0, 100000, 0, 1,
+        ]),
+        3,
+      ),
+    );
+    expect(connectedFaces(geometry, new Set([1, 0, 2]), 1)).toEqual([0, 1, 2]);
+    expect(connectedFaces(geometry, new Set([2, 1]), 1)).toEqual([1, 2]);
+  });
+  it('combines sorted dabs with ordered or imported masks without modifying history', () => {
+    const previous = [6, 0, 1, 5];
+    expect(paintFaces(previous, [1, 2, 5, 9], false)).toEqual([0, 1, 2, 5, 6, 9]);
+    expect(paintFaces(previous, [1, 2, 5, 9], true)).toEqual([0, 6]);
+    expect(previous).toEqual([6, 0, 1, 5]);
+    const ordered = [0, 1, 5, 6];
+    expect(paintFaces(ordered, [1, 5], false)).toBe(ordered);
+    expect(paintFaces(ordered, [3, 4], true)).toBe(ordered);
+  });
   it('welds duplicate nonindexed edges, caches adjacency, and excludes disconnected coplanar surfaces', () => {
     const source = part('source', strip(false, true));
     const hit = { partId: source.id, point: [0.5, 0.5, 0] as Vec3, normal: [0, 0, 1] as Vec3 };
@@ -304,6 +369,13 @@ describe('AC-6/7: persistent plane relationships', () => {
     const parts = solvePlaneConstraints(document, document.parts);
     expect(parts[0].position[2]).toBeCloseTo(4);
     expect(parts[1].position[2]).toBeCloseTo(2);
+    expect(parts[2]).toBe(root);
+    expect(document.parts.map((p) => p.position[2])).toEqual([0, 0, 0]);
+    expect(solvePlaneConstraints({ ...document, parts }, parts)).toBe(parts);
+    expect(() => solvePlaneConstraints(document, document.parts, ['source'])).toThrow(
+      'Cannot satisfy',
+    );
+    expect(document.parts.map((p) => p.position[2])).toEqual([0, 0, 0]);
     const twoPlanes = scene();
     twoPlanes.constraints!.push({
       ...constraint(),
@@ -389,6 +461,23 @@ describe('AC-6/7: persistent plane relationships', () => {
     expect(useEditor.getState().toast?.message).toContain('Cannot satisfy');
     useEditor.getState().updateConstraint('c', { angle: NaN });
     expect(useEditor.getState().scene).toBe(before);
+  });
+  it('respects a hard pin while projecting successive independent plane mates', () => {
+    const parts = [part('a'), part('b'), part('c')];
+    parts[2].pins = [{ id: 'pin', point: [0, 0, 0], target: [0, 0, 0], kind: 'hard', priority: 0 }];
+    const document = {
+      name: 'Pinned',
+      parts,
+      joints: [],
+      constraints: [
+        constraint('mate', 'b', 'a'),
+        { ...constraint('mate', 'c', 'b'), id: 'second' },
+      ],
+    };
+    expect(() => solvePlaneConstraints(document, parts)).toThrow('Cannot satisfy');
+    expect(parts.map((p) => p.position[2])).toEqual([0, 0, 0]);
+    parts[2].pins[0].kind = 'soft';
+    expect(solvePlaneConstraints(document, parts).map((p) => p.position[2])).toEqual([0, 2, 4]);
   });
   it('coexists with a free joint axis and refuses to break a fixed joint', () => {
     const document = scene();

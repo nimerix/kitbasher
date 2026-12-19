@@ -11,13 +11,9 @@ import {
   Sphere,
   Vector3,
 } from 'three';
-import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
-import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
-import { STLExporter } from 'three/addons/exporters/STLExporter.js';
-import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { packedVectors, positionBounds } from './mesh-arrays';
+import { strToU8, zipSync } from 'fflate';
 import {
-  bakedPartGeometry,
   drawLimit,
   exceedsDrawLimit,
   isMirrored,
@@ -78,65 +74,40 @@ export interface ImportOptions {
 
 // Chrome returns an empty string from TextDecoder past this length, rather than failing.
 const maxTextBytes = 0x1fffffe8;
-const threeMfUnits: Record<string, number> = {
-  micron: 0.001,
-  millimeter: 1,
-  centimeter: 10,
-  inch: 25.4,
-  foot: 304.8,
-  meter: 1000,
-};
-
-/** Lets a status show before work that holds the main thread. */
-const nextPaint = () => new Promise((resolve) => setTimeout(resolve, 30));
+const modelRelationships =
+  '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>';
 
 const failedAllocation = (error: unknown) =>
   error instanceof RangeError &&
   /allocation failed|invalid (typed )?array( buffer)? length/i.test(error.message);
 
 async function read3mf(file: File, onBytes: (length: number) => void) {
-  const buffer = await readBytes(file, 0, file.size, onBytes);
-  await nextPaint();
-  let unit = 'millimeter';
-  const models = unzipSync(new Uint8Array(buffer), {
-    filter: ({ name, originalSize }) => {
-      if (!name.toLowerCase().endsWith('.model')) return false;
-      if (originalSize > maxTextBytes)
-        throw new ImportLimit(
-          `holds ${Math.round(originalSize / 2 ** 20)} MB of model text, more than a browser can parse as 3MF. Export it as STL, OBJ, or GLB instead.`,
-        );
-      return true;
-    },
-  });
-  const model = Object.values(models)[0];
-  if (model) {
-    // The attribute is on the root element, so this need not decode the whole model.
-    unit =
-      strFromU8(model.subarray(0, 4096)).match(
-        /<model\b[^>]*\bunit\s*=\s*["']([^"']+)["']/i,
-      )?.[1] ?? unit;
-  }
-  return { root: new ThreeMFLoader().parse(buffer), factor: threeMfUnits[unit] ?? 1 };
+  const [{ readThreeMf }, buffer] = await Promise.all([
+    import('./three-mf-reader'),
+    readBytes(file, 0, file.size, onBytes),
+  ]);
+  return readThreeMf(buffer, maxTextBytes, modelRelationships);
 }
 
 async function readGltf(file: File, onBytes: (length: number) => void) {
-  if (file.name.toLowerCase().endsWith('.glb')) {
-    const buffer = await readBytes(file, 0, file.size, onBytes);
-    return (await new GLTFLoader().parseAsync(buffer, '')).scene;
-  }
-  if (file.size > maxTextBytes)
+  const binary = file.name.toLowerCase().endsWith('.glb');
+  if (!binary && file.size > maxTextBytes)
     throw new ImportLimit(
       'is too large for a browser to read as text. Convert it to GLB, which has no such limit.',
     );
-  const text = new TextDecoder().decode(await readBytes(file, 0, file.size, onBytes));
-  return (await new GLTFLoader().parseAsync(text, '')).scene;
+  const [{ GLTFLoader }, buffer] = await Promise.all([
+    import('three/addons/loaders/GLTFLoader.js'),
+    readBytes(file, 0, file.size, onBytes),
+  ]);
+  return (await new GLTFLoader().parseAsync(binary ? buffer : new TextDecoder().decode(buffer), ''))
+    .scene;
 }
 
 /**
  * Moves a mesh's center to its origin, so large scanner coordinates baked into vertices do not
  * make its local transforms useless, and returns where the center was.
  */
-function rebaseGeometry(geometry: BufferGeometry, fileName: string) {
+function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBounds: Box3 | null) {
   const invalid = () => new Error(`${fileName} contains invalid vertices.`);
   const position = geometry.getAttribute('position');
   if (!(position instanceof BufferAttribute) || !(position.array instanceof Float32Array)) {
@@ -149,37 +120,38 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string) {
   }
   // Three's per-vertex accessors and bounds took 4 s here on 48 million triangles.
   const values = position.array;
-  let minX = Infinity;
-  let minY = Infinity;
-  let minZ = Infinity;
-  let maxX = -Infinity;
-  let maxY = -Infinity;
-  let maxZ = -Infinity;
-  for (let i = 0; i < values.length; i += 3) {
-    const x = values[i];
-    const y = values[i + 1];
-    const z = values[i + 2];
-    if (!Number.isFinite(x + y + z)) throw invalid();
-    if (x < minX) minX = x;
-    if (x > maxX) maxX = x;
-    if (y < minY) minY = y;
-    if (y > maxY) maxY = y;
-    if (z < minZ) minZ = z;
-    if (z > maxZ) maxZ = z;
-  }
-  const center = new Vector3((minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2);
+  const box = decodedBounds ?? positionBounds(values);
+  const { min, max } = box;
+  // A nonfinite coordinate propagates to an extremum. A Float32 can't
+  // overflow a double when squared.
+  if (!Number.isFinite(min.lengthSq() + max.lengthSq())) throw invalid();
+  // The original strict comparisons took the sign of the first zero
+  // on a flat axis. This matters when subtracting a center of -0.
+  if (min.x === 0 && max.x === 0) min.x = max.x = values[0];
+  if (min.y === 0 && max.y === 0) min.y = max.y = values[1];
+  if (min.z === 0 && max.z === 0) min.z = max.z = values[2];
+  const center = box.getCenter(new Vector3());
   let radiusSquared = 0;
-  for (let i = 0; i < values.length; i += 3) {
-    const x = (values[i] -= center.x);
-    const y = (values[i + 1] -= center.y);
-    const z = (values[i + 2] -= center.z);
-    const distance = x * x + y * y + z * z;
-    if (distance > radiusSquared) radiusSquared = distance;
+  // Subtracting positive zero preserves every bit, including -0.
+  if (Object.is(center.x, 0) && Object.is(center.y, 0) && Object.is(center.z, 0)) {
+    for (let i = 0; i < values.length; i += 3) {
+      const x = values[i],
+        y = values[i + 1],
+        z = values[i + 2];
+      radiusSquared = Math.max(radiusSquared, x * x + y * y + z * z);
+    }
+  } else {
+    for (let i = 0; i < values.length; i += 3) {
+      const x = (values[i] -= center.x);
+      const y = (values[i + 1] -= center.y);
+      const z = (values[i + 2] -= center.z);
+      const distance = x * x + y * y + z * z;
+      if (distance > radiusSquared) radiusSquared = distance;
+    }
   }
-  geometry.boundingBox = new Box3(
-    new Vector3(minX, minY, minZ).sub(center),
-    new Vector3(maxX, maxY, maxZ).sub(center),
-  );
+  min.sub(center);
+  max.sub(center);
+  geometry.boundingBox = box;
   geometry.boundingSphere = new Sphere(new Vector3(), Math.sqrt(radiusSquared));
   return center;
 }
@@ -192,6 +164,14 @@ export async function importModels(
   const results: Part[] = [];
   const totalBytes = files.reduce((total, file) => total + file.size, 0);
   let doneBytes = 0;
+  // Blob reads already yield to the browser. Give rendering and input an
+  // extra turn on long tasks without charging two frames for every file.
+  let lastYield = performance.now();
+  const yieldIfDue = async () => {
+    if (!onStatus || performance.now() - lastYield < 12) return;
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    lastYield = performance.now();
+  };
   for (const file of files) {
     const ext = file.name.split('.').pop()?.toLowerCase();
     if (!['stl', 'obj', 'glb', 'gltf', '3mf'].includes(ext ?? ''))
@@ -201,11 +181,11 @@ export async function importModels(
       onStatus?.(`Importing ${file.name}… ${Math.round((doneBytes / totalBytes) * 100)}%`);
     };
     onStatus?.(`Importing ${file.name}…`);
-    await nextPaint();
+    await yieldIfDue();
     let root: Object3D;
     let declaredFactor: number | undefined;
-    // Only these formats can share one buffer across meshes, which the rebasing below edits.
-    const ownsBuffers = ext === 'stl' || ext === 'obj';
+    // Only rebase in place if the reader guarantees independent, writable buffers.
+    let ownsBuffers = ext === 'stl' || ext === 'obj';
     try {
       if (ext === 'stl') {
         root = new Mesh(
@@ -216,6 +196,7 @@ export async function importModels(
       else if (ext === '3mf') {
         const model = await read3mf(file, onBytes);
         root = model.root;
+        ownsBuffers = model.ownsBuffers;
         declaredFactor = model.factor;
       } else root = await readGltf(file, onBytes);
     } catch (error) {
@@ -230,7 +211,7 @@ export async function importModels(
       );
     }
     onStatus?.(`Preparing ${file.name}…`);
-    await nextPaint();
+    await yieldIfDue();
     const unit =
       options.units === 'auto' ? (ext === 'glb' || ext === 'gltf' ? 'm' : 'mm') : options.units;
     const up = options.up === 'auto' ? (ext === 'glb' || ext === 'gltf' ? 'y' : 'z') : options.up;
@@ -256,7 +237,10 @@ export async function importModels(
           );
         const geometry: BufferGeometry = ownsBuffers ? object.geometry : object.geometry.clone();
         if (!geometry.getAttribute('normal')) geometry.computeVertexNormals();
-        prepared = { geometry, center: rebaseGeometry(geometry, file.name) };
+        // Only the binary STL reader computes bounds from the retained
+        // triangles. Ignore metadata from other file formats.
+        const bounds = ext === 'stl' ? geometry.boundingBox : null;
+        prepared = { geometry, center: rebaseGeometry(geometry, file.name, bounds) };
         rebased.set(object.geometry, prepared);
       }
       const { geometry, center } = prepared;
@@ -340,6 +324,7 @@ function assertGlbFits(parts: Part[]) {
 
 export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<ArrayBuffer> {
   assertGlbFits(parts);
+  const { writeGlb } = await import('./glb');
   const root = meshGroup(parts);
   const included = sceneSubset(scene, parts);
   root.name = scene.name;
@@ -350,10 +335,7 @@ export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<Ar
     kitbasherPlaneConstraints: included.constraints ?? [],
   };
   try {
-    const result = await new GLTFExporter().parseAsync(root, { binary: true, onlyVisible: false });
-    if (!(result instanceof ArrayBuffer))
-      throw new Error('GLB export did not produce a binary file.');
-    return result;
+    return await writeGlb(root);
   } finally {
     root.traverse((o) => {
       if (o instanceof Mesh) (o.material as MeshStandardMaterial).dispose();
@@ -362,32 +344,123 @@ export async function exportGlb(scene: SceneDocument, parts: Part[]): Promise<Ar
 }
 
 export function exportStl(parts: Part[]): ArrayBuffer {
-  // STL facet normals follow triangle winding, which a mirrored transform reverses.
-  const baked: BufferGeometry[] = [];
-  const root = meshGroup(
-    parts.map((part): Part => {
-      if (!isMirrored(part)) return part;
-      const geometry = bakedPartGeometry(part);
-      baked.push(geometry);
-      return { ...part, geometry, position: [0, 0, 0], quaternion: [0, 0, 0, 1], scale: [1, 1, 1] };
-    }),
-  );
+  const count = parts.reduce((sum, p) => sum + triangleCount(p.geometry), 0);
+  const buffer = new ArrayBuffer(84 + 50 * count);
+  const view = new DataView(buffer);
+  view.setUint32(80, count, true);
+  let offset = 84;
+  const root = new Group();
   root.rotation.x = Math.PI / 2;
-  root.updateMatrixWorld(true);
-  try {
-    const data = new STLExporter().parse(root, { binary: true });
-    return data.buffer as ArrayBuffer;
-  } finally {
-    baked.forEach((geometry) => geometry.dispose());
-    root.traverse((o) => {
-      if (o instanceof Mesh) (o.material as MeshStandardMaterial).dispose();
-    });
+  root.updateMatrix();
+  const triangle = new Float64Array(9);
+  for (const part of parts) {
+    const mirrored = isMirrored(part);
+    const transform = partMatrix(part);
+    const matrix = mirrored ? root.matrix : new Matrix4().multiplyMatrices(root.matrix, transform);
+    const points = packedVectors(part.geometry, 'position');
+    let source = part.geometry;
+    if (mirrored && !points) {
+      // Preserve the original storage conversion for normalized integers,
+      // interleaved arrays and other formats when baking a reflection.
+      source = part.geometry.index ? part.geometry.toNonIndexed() : part.geometry.clone();
+      source.applyMatrix4(transform);
+    }
+    const position = source.getAttribute('position'),
+      index = source.index;
+    const corners = index?.count ?? position.count;
+    const m = matrix.elements,
+      t = transform.elements;
+
+    // Read packed triangles in place. Reflections and other attribute
+    // layouts still use a single scratch triangle in the original order.
+    const direct = points && !mirrored;
+    const p = direct ? points : triangle;
+    for (let i = 0; i < corners; i += 3) {
+      let a = 0,
+        b = 3,
+        c = 6;
+      if (direct) {
+        a = index ? index.getX(i) * 3 : i * 3;
+        b = index ? index.getX(i + 1) * 3 : a + 3;
+        c = index ? index.getX(i + 2) * 3 : a + 6;
+      } else {
+        for (let k = 0; k < 3; k++) {
+          const corner = i + (mirrored && k ? 3 - k : k);
+          const v = index ? index.getX(corner) : corner;
+          let x = points ? points[v * 3] : position.getX(v);
+          let y = points ? points[v * 3 + 1] : position.getY(v);
+          let z = points ? points[v * 3 + 2] : position.getZ(v);
+          if (mirrored && points) {
+            // A reflected mesh was baked to float32 before the print-axis
+            // rotation. Preserve that rounding without a mesh copy.
+            const ax = Math.fround(t[0] * x + t[4] * y + t[8] * z + t[12]);
+            const ay = Math.fround(t[1] * x + t[5] * y + t[9] * z + t[13]);
+            z = Math.fround(t[2] * x + t[6] * y + t[10] * z + t[14]);
+            x = ax;
+            y = ay;
+          }
+          triangle[k * 3] = x;
+          triangle[k * 3 + 1] = y;
+          triangle[k * 3 + 2] = z;
+        }
+      }
+      // Keep the transformed positions in double precision. Normals use
+      // the coordinates before rounding to the three float32s in the file.
+      const ax = p[a],
+        ay = p[a + 1],
+        az = p[a + 2];
+      const x0 = m[0] * ax + m[4] * ay + m[8] * az + m[12],
+        y0 = m[1] * ax + m[5] * ay + m[9] * az + m[13],
+        z0 = m[2] * ax + m[6] * ay + m[10] * az + m[14];
+      const bx = p[b],
+        by = p[b + 1],
+        bz = p[b + 2];
+      const x1 = m[0] * bx + m[4] * by + m[8] * bz + m[12],
+        y1 = m[1] * bx + m[5] * by + m[9] * bz + m[13],
+        z1 = m[2] * bx + m[6] * by + m[10] * bz + m[14];
+      const cx = p[c],
+        cy = p[c + 1],
+        cz = p[c + 2];
+      const x2 = m[0] * cx + m[4] * cy + m[8] * cz + m[12],
+        y2 = m[1] * cx + m[5] * cy + m[9] * cz + m[13],
+        z2 = m[2] * cx + m[6] * cy + m[10] * cz + m[14];
+      const abx = x0 - x1,
+        aby = y0 - y1,
+        abz = z0 - z1;
+      const cbx = x2 - x1,
+        cby = y2 - y1,
+        cbz = z2 - z1;
+      let x = cby * abz - cbz * aby,
+        y = cbz * abx - cbx * abz,
+        z = cbx * aby - cby * abx;
+      // Match STLExporter, including its second normalization for sliver faces.
+      const inv = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      x *= inv;
+      y *= inv;
+      z *= inv;
+      const scale = 1 / (Math.sqrt(x * x + y * y + z * z) || 1);
+      view.setFloat32(offset, x * scale, true);
+      view.setFloat32(offset + 4, y * scale, true);
+      view.setFloat32(offset + 8, z * scale, true);
+      view.setFloat32(offset + 12, x0, true);
+      view.setFloat32(offset + 16, y0, true);
+      view.setFloat32(offset + 20, z0, true);
+      view.setFloat32(offset + 24, x1, true);
+      view.setFloat32(offset + 28, y1, true);
+      view.setFloat32(offset + 32, z1, true);
+      view.setFloat32(offset + 36, x2, true);
+      view.setFloat32(offset + 40, y2, true);
+      view.setFloat32(offset + 44, z2, true);
+      offset += 50; // Includes the zero attribute byte count.
+    }
+    if (source !== part.geometry) source.dispose();
   }
+  return buffer;
 }
 
 /** Keep each printable part separate, even when two have the same name.
  * Numbering makes the order stable and keeps every entry at the archive root. */
-export function exportStlArchive(parts: Part[]): Uint8Array {
+function stlFiles(parts: Part[]) {
   const bytes = parts.reduce((sum, part) => sum + 84 + 50 * triangleCount(part.geometry), 0);
   // Bound both ZIP32 offsets and path length on extraction. Each entry has
   // two headers, each containing its name (at most 253 UTF-8 bytes).
@@ -403,7 +476,17 @@ export function exportStlArchive(parts: Part[]): Uint8Array {
     const name = new TextDecoder().decode(encoded.subarray(0, 240), { stream: true });
     entries[`${number} - ${name}.stl`] = new Uint8Array(exportStl([part]));
   }
-  return zipSync(entries, { level: bytes > 2 ** 28 ? 0 : 1 });
+  return { entries, level: bytes > 2 ** 28 ? 0 : 1 } as const;
+}
+
+export function exportStlArchive(parts: Part[]) {
+  const { entries, level } = stlFiles(parts);
+  return zipSync(entries, { level });
+}
+
+export async function exportStlArchiveAsync(parts: Part[]) {
+  const { entries, level } = stlFiles(parts);
+  return level ? zipExport(entries, level) : zipSync(entries, { level });
 }
 
 export const printSpacing = 10;
@@ -413,7 +496,12 @@ export const printSpacing = 10;
  * in the editor. Keep object order, scale and orientation unchanged. */
 export function arrangeForPrint(parts: Part[]) {
   const point = new Vector3();
+  const measured = new Map<BufferGeometry, Map<string, Box3>>();
   const footprints = parts.map((part, index) => {
+    const orientations = measured.get(part.geometry) ?? new Map<string, Box3>();
+    const pose = [...part.quaternion, ...part.scale].join(',');
+    const cached = orientations.get(pose);
+    if (cached) return { index, box: cached, size: cached.getSize(new Vector3()) };
     const matrix = partMatrix(part).setPosition(0, 0, 0);
     const position = part.geometry.getAttribute('position');
     const triangles = part.geometry.index;
@@ -421,10 +509,17 @@ export function arrangeForPrint(parts: Part[]) {
     // An unused vertex left in an indexed mesh must not lift the part
     // off the bed. The 3MF writer only includes referenced vertices.
     const count = triangles?.count ?? position.count;
+    const visited = count >= position.count * 2 ? new Uint8Array(position.count) : null;
     for (let i = 0; i < count; i++) {
       const vertex = triangles ? triangles.getX(i) : i;
+      if (visited) {
+        if (visited[vertex]) continue;
+        visited[vertex] = 1;
+      }
       box.expandByPoint(point.fromBufferAttribute(position, vertex).applyMatrix4(matrix));
     }
+    orientations.set(pose, box);
+    measured.set(part.geometry, orientations);
     return { index, box, size: box.getSize(new Vector3()) };
   });
   const gap = printSpacing;
@@ -453,7 +548,38 @@ export function arrangeForPrint(parts: Part[]) {
   return { parts: arranged, dimensions };
 }
 
-export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
+function meshXml(geometry: BufferGeometry) {
+  // Hard edges and painted seams use separate vertices for shading. In a
+  // 3MF mesh, adjacent triangles need to reference the same two edge indices.
+  const position = geometry.getAttribute('position');
+  const { indices } = weldedPositionIndex(geometry, 'exact');
+  const blocks: string[] = [];
+  const tags: string[] = [];
+  const flush = () => {
+    blocks.push(tags.join(''));
+    tags.length = 0;
+  };
+  // Flatten in blocks instead of retaining a string tree per vertex and face.
+  tags.push('<mesh><vertices>');
+  let count = 0;
+  for (let i = 0; i < indices.length; i++) {
+    if (indices[i] !== count) continue;
+    const v = geometry.index ? geometry.index.getX(i) : i;
+    tags.push(`<vertex x="${position.getX(v)}" y="${position.getY(v)}" z="${position.getZ(v)}"/>`);
+    count++;
+    if (tags.length === 2048) flush();
+  }
+  tags.push('</vertices><triangles>');
+  for (let i = 0; i < indices.length; i += 3) {
+    tags.push(`<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`);
+    if (tags.length >= 2048) flush();
+  }
+  tags.push('</triangles></mesh>');
+  flush();
+  return blocks.join('');
+}
+
+function threeMfFiles(scene: SceneDocument, parts: Part[]) {
   // The shortest possible text for each element. Building past the limit takes 24 s to fail.
   const shortestText = parts.reduce(
     (bytes, { geometry }) =>
@@ -461,26 +587,16 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
     0,
   );
   if (shortestText > maxTextBytes) throw new RangeError('Too much text for a 3MF model.');
-  const resources = parts.map((part, index) => {
-    // Hard edges and painted seams use separate vertices for shading. In a
-    // 3MF mesh, adjacent triangles need to reference the same two edge indices.
-    const { geometry } = part;
-    const position = geometry.getAttribute('position');
-    const { indices } = weldedPositionIndex(geometry, 'exact');
-    const vertices: string[] = [],
-      triangles: string[] = [];
-    for (let i = 0; i < indices.length; i++) {
-      if (indices[i] !== vertices.length) continue;
-      const v = geometry.index ? geometry.index.getX(i) : i;
-      vertices.push(
-        `<vertex x="${position.getX(v)}" y="${position.getY(v)}" z="${position.getZ(v)}"/>`,
-      );
+  // Copies still need independent printable objects and names. Their mesh
+  // descriptions are identical, even when their build transforms differ.
+  const meshes = new Map<BufferGeometry, string>();
+  const resources = parts.map(({ geometry, name }, index) => {
+    let mesh = meshes.get(geometry);
+    if (!mesh) {
+      mesh = meshXml(geometry);
+      meshes.set(geometry, mesh);
     }
-    for (let i = 0; i < indices.length; i += 3)
-      triangles.push(
-        `<triangle v1="${indices[i]}" v2="${indices[i + 1]}" v3="${indices[i + 2]}"/>`,
-      );
-    return `<object id="${index + 1}" type="model" name="${xml(part.name)}"><mesh><vertices>${vertices.join('')}</vertices><triangles>${triangles.join('')}</triangles></mesh></object>`;
+    return `<object id="${index + 1}" type="model" name="${xml(name)}">${mesh}</object>`;
   });
   const items = parts.map((part, i) => {
     // 3MF uses row-vector affine transforms, 12 values in row-major order.
@@ -488,25 +604,45 @@ export function export3mf(scene: SceneDocument, parts: Part[]): Uint8Array {
     return `<item objectid="${i + 1}" transform="${[e[0], e[1], e[2], e[4], e[5], e[6], e[8], e[9], e[10], e[12], e[13], e[14]].join(' ')}"/>`;
   });
   const model = `<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><metadata name="Title">${xml(scene.name)}</metadata><metadata name="Application">Kitbasher</metadata><resources>${resources.join('')}</resources><build>${items.join('')}</build></model>`;
-  return zipSync(
-    {
-      '[Content_Types].xml': strToU8(
-        '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
-      ),
-      '_rels/.rels': strToU8(
-        '<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Target="/3D/3dmodel.model" Id="rel0" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel"/></Relationships>',
-      ),
-      '3D/3dmodel.model': strToU8(model),
-    },
-    { level: 6 },
-  );
+  return {
+    '[Content_Types].xml': strToU8(
+      '<?xml version="1.0"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
+    ),
+    '_rels/.rels': strToU8(modelRelationships),
+    '3D/3dmodel.model': strToU8(model),
+  };
+}
+
+export function export3mf(scene: SceneDocument, parts: Part[]) {
+  return zipSync(threeMfFiles(scene, parts), { level: 2 });
+}
+
+export async function export3mfAsync(scene: SceneDocument, parts: Part[]) {
+  return zipExport(threeMfFiles(scene, parts), 2);
+}
+
+async function zipExport(files: Record<string, Uint8Array>, level: 1 | 2 | 6) {
+  const inputs = Object.values(files);
+  const bytes = inputs.reduce((total, file) => total + file.length, 0);
+  if (
+    bytes >= 2 ** 21 &&
+    bytes <= 2 ** 28 &&
+    typeof Worker !== 'undefined' &&
+    inputs.some((file) => file.length >= 128 * 1024)
+  ) {
+    try {
+      const { parallelZip } = await import('./parallel-zip');
+      return await parallelZip(files, level);
+    } catch {
+      // Original files are never transferred, so blocked workers can retry locally.
+    }
+  }
+  return zipSync(files, { level, mem: bytes >= 2 ** 21 ? 9 : undefined });
 }
 
 export async function exportBlenderPackage(scene: SceneDocument, parts: Part[]) {
   const glb = await exportGlb(scene, parts);
-  const joints = scene.joints.filter(
-    (j) => parts.some((p) => p.id === j.childId) && parts.some((p) => p.id === j.parentId),
-  );
+  const { joints } = sceneSubset(scene, parts);
   const transforms = Object.fromEntries(
     parts.map((part) => [
       part.id,
@@ -600,14 +736,17 @@ print("Saved", bpy.data.filepath)
 `;
   const readme =
     'KITBASHER → BLENDER\n\nImport assembly.glb in Blender for separate meshes at real-world scale.\nTo also reconstruct joint parenting and rotation locks: extract this ZIP,\nopen import_assembly.py in Blender’s Scripting workspace, and run it.\nThe script saves assembly.blend in this folder.\n\nTo pose a connected part, select its named joint empty (for example, Neck pivot)\nand rotate around an unlocked local axis. Only joints with Keep connected on\nare rebuilt as pivots; disabled joints retain metadata and leave meshes free.\nThe mesh follows the pivot with\nits original anchor connected. Connected mesh transforms are locked.\n\nGLB retains names and colors; multipart 3MF retains geometry and placement.\nPlane constraints are exported as solved placement and GLB metadata. They do not become live Blender constraints.\nThe .kitbash scene is the authoritative editable scene with all joint and plane constraint data.\n';
-  return zipSync(
-    {
-      // Compressing 1.7 GB held the main thread for 25 s.
-      'assembly.glb': [new Uint8Array(glb), { level: glb.byteLength > 2 ** 28 ? 0 : 6 }],
-      'import_assembly.py': strToU8(script),
-      'README.txt': strToU8(readme),
-    },
-    { level: 6 },
+  const extras = {
+    'import_assembly.py': strToU8(script),
+    'README.txt': strToU8(readme),
+  };
+  const bytes = new Uint8Array(glb);
+  if (bytes.length < 2 ** 21) return zipSync({ 'assembly.glb': bytes, ...extras });
+  // Keep very large assemblies uncompressed to avoid a second huge working set.
+  if (bytes.length > 2 ** 28) return zipSync({ 'assembly.glb': [bytes, { level: 0 }], ...extras });
+  return zipExport(
+    { 'assembly.glb': bytes, ...extras },
+    parts.every((part) => part.geometry.index) ? 1 : 6,
   );
 }
 

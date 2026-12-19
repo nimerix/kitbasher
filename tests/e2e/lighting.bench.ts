@@ -48,6 +48,7 @@ for (const fixture of [
         const stamp =
           mode === 'brush' || mode === 'large' || mode === 'fast-stroke' ? brush() : null;
         const step = mode === 'large' ? 0.02 : mode === 'fast-stroke' ? 0.1 : 0.01;
+        let strokeFrame = 0;
         let maps = 0,
           ground = 0;
         base.onBeforeShadow = () => maps++;
@@ -60,7 +61,9 @@ for (const fixture of [
             if (stamp) {
               // Alternate directions at 60 Hz. The fast stroke moves more than one shadow texel per frame.
               stamp(Math.abs(i - frames / 2) * step);
-              root.advance(root.clock.elapsedTime + 1 / 60);
+              // The 50 ms floor shadow interval falls on a frame boundary.
+              // Don't let page startup time or accumulated rounding choose the refresh frame.
+              root.advance(++strokeFrame / 60);
             } else {
               root.camera.position
                 .copy(offset)

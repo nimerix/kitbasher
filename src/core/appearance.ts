@@ -105,7 +105,11 @@ export function distinctColors(parts: readonly { id: string }[]) {
 }
 
 /** How the viewport paints a part. Overrides replace per-vertex colors so they show. */
-export function shownColor(part: Part, mode: PartColorMode, distinct?: string) {
+export function shownColor(
+  part: Pick<Part, 'geometry' | 'color' | 'displayColor'>,
+  mode: PartColorMode,
+  distinct?: string,
+) {
   const override =
     mode === 'material'
       ? undefined

@@ -1,5 +1,16 @@
 import { guideId, site } from './identity.ts';
 
+export const versionedAsset = (path: string) => /^assets\/[\w.-]+-[\w-]{8}\.\w+$/.test(path);
+
+/** A wildcard also makes missing files and error pages immutable. List just this build's assets. */
+export function assetHeaders(files: string[]) {
+  return files
+    .filter(versionedAsset)
+    .sort()
+    .map((file) => `/${file}\n  Cache-Control: public, max-age=31536000, immutable\n`)
+    .join('');
+}
+
 /** Vite preview and the Worker resolve the same public URLs. Only the Worker
  * sees production host names. Keep relative links valid on static mirrors. */
 export function redirectTarget(url: URL) {

@@ -3,7 +3,13 @@ import { weldedPositionIndex } from './mesh-topology';
 import { bindRegion, type WarpBinding } from './warp-bind';
 import { featherBlend, growWarpRegion } from './warp-feather';
 import { buildWarpGrid, type WarpGrid } from './warp-grid';
-import { buildWarpRegion, regionTriangleOf, WarpRole, type WarpRegion } from './warp-region';
+import {
+  buildWarpRegion,
+  regionTriangleOf,
+  WarpRole,
+  type WarpGridRegion,
+  type WarpRegion,
+} from './warp-region';
 
 export interface WarpModelInput {
   /** Copies: the worker job transfers them. */
@@ -12,7 +18,7 @@ export interface WarpModelInput {
   normals: Float32Array | null;
   /** partMatrix(part).elements */
   matrix: number[];
-  faces: number[] | null;
+  faces: ArrayLike<number> | null;
   density: number;
   /** Feathered edge width in mm, for painted faces. 0 or absent keeps the painted edge fixed. */
   feather?: number;
@@ -54,10 +60,10 @@ export interface WarpModel {
   restNodes: Float64Array;
   matrix: number[];
   inverse: number[];
-  /** Original local positions, never mutated. */
-  positions: Float32Array;
-  index: Uint32Array | null;
-  normals: Float32Array | null;
+  /** Original local arrays can belong to the scene. Never write or transfer them. */
+  readonly positions: Readonly<Float32Array>;
+  readonly index: Readonly<Uint32Array> | null;
+  readonly normals: Readonly<Float32Array> | null;
   indexed: boolean;
   /** How the feathered edge was built, or null when feathering was off. */
   feather: WarpFeather | null;
@@ -69,6 +75,25 @@ export interface WarpModel {
   blend: Float32Array | null;
   /** Per region triangle, 1 when painted. Null when every region triangle is painted. */
   painted: Uint8Array | null;
+}
+
+export interface WarpGridRequest {
+  region: WarpGridRegion;
+  restWorld: Float64Array;
+  density: number;
+}
+
+function bindGrid(region: WarpGridRegion, grid: WarpGrid, restWorld: Float64Array) {
+  const restNodes = new Float64Array(grid.nodes.length * 3);
+  for (let n = 0; n < grid.nodes.length; n++)
+    for (let a = 0; a < 3; a++) restNodes[n * 3 + a] = restWorld[grid.nodes[n] * 3 + a];
+
+  const binding = bindRegion(region, grid, restWorld);
+  return { grid, restNodes, binding };
+}
+
+export async function resizeWarpGrid({ region, restWorld, density }: WarpGridRequest) {
+  return bindGrid(region, await buildWarpGrid(region, density), restWorld);
 }
 
 export async function buildWarpModel(input: WarpModelInput): Promise<WarpModel> {
@@ -109,11 +134,6 @@ export async function buildWarpModel(input: WarpModelInput): Promise<WarpModel> 
     restWorld[i + 1] = m[1] * x + m[5] * y + m[9] * z + m[13];
     restWorld[i + 2] = m[2] * x + m[6] * y + m[10] * z + m[14];
   }
-  const restNodes = new Float64Array(grid.nodes.length * 3);
-  for (let n = 0; n < grid.nodes.length; n++)
-    for (let a = 0; a < 3; a++) restNodes[n * 3 + a] = restWorld[grid.nodes[n] * 3 + a];
-
-  const binding = bindRegion(region, grid, restWorld);
   const inverse = new Matrix4().fromArray(matrix).invert().elements.slice();
 
   let feather: WarpFeather | null = null,
@@ -139,10 +159,8 @@ export async function buildWarpModel(input: WarpModelInput): Promise<WarpModel> 
   }
   return {
     region,
-    grid,
-    binding,
+    ...bindGrid(region, grid, restWorld),
     restWorld,
-    restNodes,
     matrix,
     inverse,
     positions,

@@ -1,4 +1,5 @@
 import { VertexNormals, vertexCurvature } from '../refine-curvature';
+import { connectedKernel, diffuseKernel } from '../refine-kernel';
 import type { RefineMesh, RefineTopology } from '../refine-mesh';
 import type { Vec3 } from '../types';
 
@@ -20,6 +21,10 @@ export function withPositions(scan: Scan, position: Float64Array): Scan {
 type Values = ArrayLike<number>;
 export const dot = (a: Values, i: number, b: Values, j: number) =>
   a[i] * b[j] + a[i + 1] * b[j + 1] + a[i + 2] * b[j + 2];
+/** Project a displacement onto a measured normal, tangent or cross direction.
+ * Keep these reads on the Float32 fields that measure() produces. */
+export const project = (x: number, y: number, z: number, field: Float32Array, i: number) =>
+  x * field[i] + y * field[i + 1] + z * field[i + 2];
 export const norm = (x: number, y: number, z: number) => Math.sqrt(x * x + y * y + z * z);
 export const at = (p: Values, i: number): Vec3 => [p[i], p[i + 1], p[i + 2]];
 export function unit(a: Vec3): Vec3 {
@@ -49,10 +54,8 @@ export function scanOf(
   check: () => void,
 ): Scan {
   const { triangleStart, trianglesOf } = topology;
-  const index = Uint32Array.from(
-    mesh.corners.subarray(0, mesh.triangleCount * 3),
-    (v) => mesh.weldOf[v],
-  );
+  const index = new Uint32Array(mesh.triangleCount * 3);
+  for (let i = 0; i < index.length; i++) index[i] = mesh.weldOf[mesh.corners[i]];
   const opposite = new Int32Array(index.length).fill(-1),
     incoming = new Int32Array(mesh.weldedCount).fill(-1);
   const outgoing = (v: number, i: number) => {
@@ -73,17 +76,25 @@ export function scanOf(
   return { mesh, topology, step, check, index, opposite };
 }
 
-/** Stay on the same sheet, even when the back of a thin part lies within the search ball.
- * Reuse scratch between queries and bound sampling on much denser islands. */
-export function neighbourhood({
-  mesh: { weldedCount, position: p },
-  topology: { neighbours, neighbourStart },
-}: Scan) {
+/** Query a fixed surface. Stay on the same sheet, even when the back
+ * of a thin part lies within the search ball. Reuse the result buffer
+ * between queries and bound sampling on much denser islands. */
+export function neighbourhood({ mesh, topology }: Scan) {
+  const { weldedCount, position: p } = mesh;
+  const { neighbours, neighbourStart } = topology;
+  // Copying the graph is worthwhile only for repeated, overlapping
+  // searches. Keep a handful of local fits on the original mesh.
+  let budget = weldedCount >= 4096 ? 2 * weldedCount : Infinity;
+  let compiled: ReturnType<typeof connectedKernel> = null;
   const queue = new Uint32Array(Math.min(2048, weldedCount)),
     seen = new Uint32Array(weldedCount);
   let stamp = 0;
   return (v: number, radius: number) => {
+    if (compiled) return compiled(v, radius);
     const r2 = radius * radius;
+    const x = p[v * 3],
+      y = p[v * 3 + 1],
+      z = p[v * 3 + 2];
     let count = 1;
     seen[v] = ++stamp;
     queue[0] = v;
@@ -93,8 +104,14 @@ export function neighbourhood({
         const w = neighbours[k];
         if (seen[w] === stamp) continue;
         seen[w] = stamp;
-        if (dist2(p, v * 3, p, w * 3) <= r2) queue[count++] = w;
+        const j = w * 3;
+        if ((x - p[j]) ** 2 + (y - p[j + 1]) ** 2 + (z - p[j + 2]) ** 2 <= r2) queue[count++] = w;
       }
+    }
+    budget -= count;
+    if (budget <= 0) {
+      compiled = connectedKernel(mesh, topology, queue.length);
+      budget = Infinity;
     }
     return queue.subarray(0, count);
   };
@@ -140,7 +157,7 @@ export function measure({ mesh, topology, step, check }: Scan) {
     const i = v * 3;
     for (let k = start[v]; k < start[v + 1]; k++) {
       const u = nb[k] * 3,
-        weight = Math.max(0, dot(ns, i, ns, u));
+        weight = Math.max(0, project(ns[i], ns[i + 1], ns[i + 2], ns, u));
       x += ns[u] * weight;
       y += ns[u + 1] * weight;
       z += ns[u + 2] * weight;
@@ -167,4 +184,31 @@ export function measure({ mesh, topology, step, check }: Scan) {
     across[j + 2] = tangent[j] * ns[j + 1] - tangent[j + 1] * ns[j];
   }
   return { ns, k1, k2, tangent, across };
+}
+
+/** Diffuse each scalar field in place on the same graph. Reuse both
+ * scratch space and the neighbour order across successive fields. */
+export function fieldBlur(topology: RefineTopology, keep: 0.2 | 0.3, check?: () => void) {
+  const spread = 1 - keep;
+  const diffuse = diffuseKernel(topology, keep, spread, check);
+  if (diffuse) return diffuse;
+  const { neighbourStart: start, neighbours: nb } = topology;
+  const scratch = new Float32Array(start.length - 1);
+  return (values: Float32Array, steps: number) => {
+    let a = values,
+      b: Float32Array = scratch;
+    for (let t = 0; t < steps; t++) {
+      if ((t & 7) === 0) check?.();
+      for (let v = 0; v < a.length; v++) {
+        const from = start[v],
+          to = start[v + 1];
+        let sum = 0;
+        for (let j = from; j < to; j++) sum += a[nb[j]];
+        b[v] = keep * a[v] + (spread * sum) / Math.max(1, to - from);
+      }
+      [a, b] = [b, a];
+    }
+    if (a !== values) values.set(a);
+    return values;
+  };
 }

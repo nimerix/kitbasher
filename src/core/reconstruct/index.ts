@@ -11,6 +11,7 @@ import { safePositions } from './guard';
 import { settleJoins } from './joins';
 import { fitJunctions } from './junctions';
 import { fitPosts } from './posts';
+import type { ReconstructionPreview } from './preview';
 import { fitProfiles, releaseFragments } from './profiles';
 import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';
@@ -136,11 +137,13 @@ export function reconstruct(
   progress: (fraction: number) => void,
   check: () => void,
   {
+    preview,
     repairFolds,
     paint,
     wholePart,
     weights,
   }: {
+    preview?: ReconstructionPreview;
     repairFolds?: boolean;
     paint?: Uint8Array;
     wholePart: boolean;
@@ -174,6 +177,47 @@ export function reconstruct(
   )
     return unchanged();
   const world = scanOf(mesh, topology, step, check);
+  function finish(
+    position: Float64Array,
+    pin: Float32Array,
+    label: Uint8Array,
+    ribs?: Parameters<typeof sampleRibs>[2],
+  ) {
+    // Exclusion has its own physical falloff. Leave the hard boundary
+    // guard for actual open borders, existing creases and folded faces.
+    const amount = weights
+      ? weights.map((w) => w * strength)
+      : strengths(world, strength, outside, paint);
+    const guarded = safePositions(
+      world,
+      position,
+      pin,
+      free,
+      amount,
+      (f) => report(0.82 + (ribs?.size ? 0.09 : 0.18) * f),
+      repairFolds,
+    );
+    const fits = fittedFaces(world, guarded.position, label);
+    const subdivision = ribs?.size
+      ? sampleRibs(
+          world,
+          guarded,
+          ribs,
+          free,
+          strength,
+          fits,
+          (f) => report(0.91 + 0.09 * f),
+          weights,
+        )
+      : undefined;
+    report(1);
+    return { ...guarded, fits, specks, subdivision };
+  }
+  if (preview?.fit) {
+    const { position, pin, label } = preview.fit;
+    report(0.82);
+    return finish(position, pin, label.slice());
+  }
   const frame = fittingFrame(world);
   const source = frame?.scan ?? world;
   const rebuild = settings.heal && !wholePart && strength > 0;
@@ -283,20 +327,6 @@ export function reconstruct(
   settleJoins(scan, result.mesh.position, profiles.pin, mobility);
   retainRecesses(scan, result, original, detail, reserved);
   frame?.toWorld(result.mesh.position);
-  // Exclusion has its own physical falloff. Leave the hard boundary
-  // guard for actual open borders, existing creases and folded faces.
-  const amount = weights
-    ? weights.map((w) => w * strength)
-    : strengths(scan, strength, outside, paint);
-  const guarded = safePositions(
-    world,
-    result.mesh.position,
-    profiles.pin,
-    free,
-    amount,
-    (f) => report(0.82 + (ribs?.size ? 0.09 : 0.18) * f),
-    repairFolds,
-  );
   const label = new Uint8Array(mesh.weldedCount);
   for (let v = 0; v < label.length; v++) {
     if (forms.weight[v] < 0.5) continue;
@@ -325,19 +355,8 @@ export function reconstruct(
   for (const inside of sockets) for (const v of inside) label[v] = fitTint.socket;
   if (steps) for (const v of steps) label[v] = fitTint.seam;
   if (stroke) for (const v of stroke.region) label[v] = fitTint.seam;
-  const fits = fittedFaces(world, guarded.position, label);
-  const subdivision = ribs?.size
-    ? sampleRibs(
-        world,
-        guarded,
-        ribs,
-        free,
-        strength,
-        fits,
-        (f) => report(0.91 + 0.09 * f),
-        weights,
-      )
-    : undefined;
-  report(1);
-  return { ...guarded, fits, specks, subdivision };
+  const position = result.mesh.position,
+    pin = profiles.pin;
+  if (preview) preview.fit = { position, pin, label: label.slice() };
+  return finish(position, pin, label, ribs);
 }

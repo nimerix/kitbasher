@@ -1,3 +1,4 @@
+import { smoothingKernel } from './refine-kernel';
 import type { RefineMesh, RefineTopology } from './refine-mesh';
 
 /** Smooth's reach in mm from the local edge length: the farthest along the surface a fit reads. */
@@ -18,7 +19,8 @@ const blendReach = 2 * anchorSpacing;
  * on the previous round's result. Neighbourhoods read only `vertices`, the painted surface, and do
  * not walk through a vertex marked in `barrier` (per welded vertex). Returns the final positions of
  * `vertices`, three values each; vertices that are not free keep theirs. `position` replaces the
- * mesh's positions as the starting surface when given.
+ * mesh's positions as the starting surface when given. A supplied `indexOf` maps welded vertices
+ * to their indices in `vertices`, with -1 for those outside the patch.
  */
 export function smoothTargets(
   mesh: RefineMesh,
@@ -29,13 +31,12 @@ export function smoothTargets(
   rounds: number,
   barrier: Uint8Array,
   position: Float64Array = mesh.position,
+  indexOf?: Int32Array,
 ): Float32Array {
   const count = vertices.length;
-  const indexOf = new Int32Array(mesh.weldedCount).fill(-1);
-  vertices.forEach((v, i) => (indexOf[v] = i));
   let current = position;
   const next = new Float64Array(count * 3);
-  const fitter = new LocalFit(mesh, topology, barrier, indexOf);
+  const fitter = new LocalFit(mesh, topology, vertices, barrier, (1 - blendReach) * scale, indexOf);
   const sum = new Float64Array(count * 3);
   const total = new Float64Array(count);
   const covered = new Uint8Array(count);
@@ -45,7 +46,7 @@ export function smoothTargets(
     total.fill(0);
     covered.fill(0);
     for (let i = 0; i < count; i++)
-      if (free[i] && !covered[i]) fitter.anchor(vertices[i], scale, free, covered, sum, total);
+      if (free[i] && !covered[i]) fitter.anchor(i, scale, free, covered, sum, total);
     for (let i = 0; i < count; i++) {
       const v = vertices[i] * 3;
       for (let a = 0; a < 3; a++)
@@ -63,18 +64,21 @@ export function smoothTargets(
 /** Local quadric fits and the projections onto them, reusing every buffer between anchors. */
 class LocalFit {
   private position: Float64Array;
-  private readonly stamp: Uint32Array;
+  private readonly start: Uint32Array;
+  private readonly neighbours: Uint32Array;
+  private readonly length: Float64Array;
+  private readonly barrier: Uint8Array;
   private readonly distance: Float64Array;
   private readonly normal: Float64Array;
   private readonly longest: Float64Array;
   private readonly normalDone: Uint8Array;
-  private mark = 0;
-  private gathered = new Uint32Array(1024);
+  private gathered: Uint32Array;
   /** Per gathered vertex: its offset from the centre, and its distance from it along the surface. */
   private offset = new Float64Array(3072);
   private along = new Float64Array(1024);
-  private queue = new Uint32Array(1024);
-  private readonly queued: Uint32Array;
+  private queue: Uint32Array;
+  private readonly queued: Uint8Array;
+  private readonly search?: (v: number) => number;
   private readonly matrix = new Float64Array(36);
   private readonly rhs = new Float64Array(6);
   /** The last fit: its normal and tangent axes, and its quadric's coefficients in scale units. */
@@ -84,22 +88,66 @@ class LocalFit {
   constructor(
     private readonly mesh: RefineMesh,
     private readonly topology: RefineTopology,
-    private readonly barrier: Uint8Array,
-    /** Welded vertex -> index in the painted vertices, or -1 for one that is not read. */
-    private readonly indexOf: Int32Array,
+    private readonly vertices: Uint32Array,
+    barrier: Uint8Array,
+    private readonly radius: number,
+    indexOf?: Int32Array,
   ) {
     this.position = mesh.position;
-    this.stamp = new Uint32Array(mesh.weldedCount);
-    this.distance = new Float64Array(mesh.weldedCount);
-    this.queued = new Uint32Array(mesh.weldedCount);
-    this.normal = new Float64Array(mesh.weldedCount * 3);
-    this.longest = new Float64Array(mesh.weldedCount);
-    this.normalDone = new Uint8Array(mesh.weldedCount);
+    // All anchor searches walk the same painted subgraph. Use local indices
+    // throughout and preserve the mesh's neighbour order for reproducible fits.
+    const count = vertices.length;
+    this.normal = new Float64Array(count * 3);
+    this.longest = new Float64Array(count);
+    this.normalDone = new Uint8Array(count);
+
+    if (!indexOf) {
+      indexOf = new Int32Array(mesh.weldedCount).fill(-1);
+      for (let i = 0; i < count; i++) indexOf[vertices[i]] = i;
+    }
+    const { neighbourStart, neighbours } = topology;
+    let edges = 0;
+    for (let i = 0; i < count; i++) {
+      const v = vertices[i];
+      edges += neighbourStart[v + 1] - neighbourStart[v];
+    }
+    const kernel = smoothingKernel(count, edges, radius);
+    this.start = kernel?.start ?? new Uint32Array(count + 1);
+    this.barrier = kernel?.barrier ?? new Uint8Array(count);
+    this.neighbours = kernel?.neighbours ?? new Uint32Array(edges);
+    this.distance = kernel?.distance ?? new Float64Array(count).fill(radius);
+    this.queued = new Uint8Array(kernel ? 0 : count);
+    this.search = kernel?.search;
+    this.gathered = kernel?.gathered ?? new Uint32Array(1024);
+    this.queue = new Uint32Array(kernel ? 0 : 1024);
+    let used = 0;
+    for (let i = 0; i < count; i++) {
+      const v = vertices[i];
+      this.barrier[i] = barrier[v];
+      for (let j = neighbourStart[v]; j < neighbourStart[v + 1]; j++) {
+        const k = indexOf[neighbours[j]];
+        if (k >= 0) this.neighbours[used++] = k;
+      }
+      this.start[i + 1] = used;
+    }
+    this.length = kernel?.length ?? new Float64Array(used);
   }
 
   reset(position: Float64Array) {
     this.position = position;
     this.normalDone.fill(0);
+    // Only the distances change between rounds.
+    const { vertices, start, neighbours, length } = this;
+    for (let i = 0; i < vertices.length; i++) {
+      const v = vertices[i] * 3;
+      for (let j = start[i]; j < start[i + 1]; j++) {
+        const w = vertices[neighbours[j]] * 3;
+        const x = position[w] - position[v],
+          y = position[w + 1] - position[v + 1],
+          z = position[w + 2] - position[v + 2];
+        length[j] = Math.sqrt(x * x + y * y + z * z);
+      }
+    }
   }
 
   /**
@@ -115,13 +163,13 @@ class LocalFit {
     sum: Float64Array,
     total: Float64Array,
   ) {
-    const radius = (1 - blendReach) * scale;
-    const count = this.gather(v, radius);
-    const fitted = this.fit(count, radius, scale);
-    const { position, frame, coefficients, gathered, offset, along, indexOf } = this;
-    const px = position[v * 3],
-      py = position[v * 3 + 1],
-      pz = position[v * 3 + 2];
+    const count = this.gather(v);
+    const fitted = this.fit(count, this.radius, scale);
+    const { position, frame, coefficients, gathered, offset, along } = this;
+    const at = this.vertices[v] * 3;
+    const px = position[at],
+      py = position[at + 1],
+      pz = position[at + 2];
     const [nx, ny, nz, ux, uy, uz, wx, wy, wz] = frame;
     const [c0, c1, c2, c3, c4, c5] = coefficients;
     const inverse = 1 / scale;
@@ -129,7 +177,7 @@ class LocalFit {
       far = blendReach * scale;
     for (let g = 0; g < count; g++) {
       const d = along[g];
-      const i = indexOf[gathered[g]];
+      const i = gathered[g];
       if (d >= far || !free[i]) continue;
       if (d < near) covered[i] = 1;
       if (!fitted) continue;
@@ -151,75 +199,70 @@ class LocalFit {
 
   /**
    * Walks out from `v` over the surface's edges to the vertices whose shortest path from it is
-   * under `radius`, not through a barrier vertex, into `gathered`, with their offsets from it in
-   * `offset` and their path lengths in `along`. Returns how many.
+   * under `radius`, stopping at barrier vertices. Returns the size of `gathered`.
    */
-  private gather(v: number, radius: number) {
-    const { position, barrier, stamp, distance, indexOf } = this;
-    const { neighbourStart, neighbours } = this.topology;
-    const mark = ++this.mark;
-    stamp[v] = mark;
+  private walk(v: number) {
+    const { barrier, distance, start, neighbours, length, radius, queued } = this;
     distance[v] = 0;
-    let { gathered, queue, queued } = this;
+    let { gathered, queue } = this;
     gathered[0] = v;
     let count = 1;
-    // Label-correcting search with a first-in first-out ring: on a mesh it settles in a few passes.
     let head = 0,
       size = 1;
     queue[0] = v;
-    queued[v] = mark;
+    queued[v] = 1;
     while (size) {
       const w = queue[head];
-      head = (head + 1) % queue.length;
+      head = (head + 1) & (queue.length - 1);
       size--;
       queued[w] = 0;
       if (w !== v && barrier[w]) continue;
       const d = distance[w];
-      const wx = position[w * 3],
-        wy = position[w * 3 + 1],
-        wz = position[w * 3 + 2];
-      for (let j = neighbourStart[w]; j < neighbourStart[w + 1]; j++) {
+      for (let j = start[w]; j < start[w + 1]; j++) {
         const k = neighbours[j];
-        if (indexOf[k] < 0) continue;
-        const ex = position[k * 3] - wx,
-          ey = position[k * 3 + 1] - wy,
-          ez = position[k * 3 + 2] - wz;
-        const next = d + Math.sqrt(ex * ex + ey * ey + ez * ez);
-        if (next >= radius) continue;
-        if (stamp[k] === mark) {
-          if (next >= distance[k]) continue;
-        } else {
-          stamp[k] = mark;
+        const next = d + length[j];
+        if (next >= distance[k]) continue;
+        if (distance[k] === radius) {
           if (count === gathered.length) this.gathered = gathered = grow(gathered, count * 2);
           gathered[count++] = k;
         }
         distance[k] = next;
-        if (queued[k] === mark) continue;
+        if (queued[k]) continue;
         if (size === queue.length) {
           const grown = new Uint32Array(queue.length * 2);
           for (let n = 0; n < size; n++) grown[n] = queue[(head + n) % queue.length];
           this.queue = queue = grown;
           head = 0;
         }
-        queue[(head + size) % queue.length] = k;
+        queue[(head + size) & (queue.length - 1)] = k;
         size++;
-        queued[k] = mark;
+        queued[k] = 1;
       }
     }
+    return count;
+  }
+
+  /** Store offsets and path lengths in the order the search reached each vertex. */
+  private gather(v: number) {
+    const count = this.search ? this.search(v) : this.walk(v);
+    const { position, vertices, gathered, distance, radius } = this;
     if (this.offset.length < count * 3) {
-      this.offset = new Float64Array(gathered.length * 3);
-      this.along = new Float64Array(gathered.length);
+      this.offset = new Float64Array(count * 6);
+      this.along = new Float64Array(count * 2);
     }
+    // Restore only the touched distances to the cutoff for the next anchor.
     const { offset, along } = this;
-    const px = position[v * 3],
-      py = position[v * 3 + 1],
-      pz = position[v * 3 + 2];
+    const at = vertices[v] * 3;
+    const px = position[at],
+      py = position[at + 1],
+      pz = position[at + 2];
     for (let g = 0; g < count; g++) {
-      const w = gathered[g];
+      const w = vertices[gathered[g]];
       offset[g * 3] = position[w * 3] - px;
       offset[g * 3 + 1] = position[w * 3 + 1] - py;
       offset[g * 3 + 2] = position[w * 3 + 2] - pz;
-      along[g] = distance[w];
+      along[g] = distance[gathered[g]];
+      distance[gathered[g]] = radius;
     }
     return count;
   }
@@ -330,7 +373,8 @@ class LocalFit {
   }
 
   /** Area-weighted normal of `w` and its longest edge at the current positions, cached. */
-  private computeNormal(w: number) {
+  private computeNormal(i: number) {
+    const w = this.vertices[i];
     const { normal, position, mesh, longest } = this;
     const { triangleStart, trianglesOf, neighbourStart, neighbours } = this.topology;
     const { corners, weldOf } = mesh;
@@ -353,9 +397,9 @@ class LocalFit {
       z += e1x * e2y - e1y * e2x;
     }
     const length = (mesh.flipped ? -1 : 1) * (Math.hypot(x, y, z) || 1);
-    normal[w * 3] = x / length;
-    normal[w * 3 + 1] = y / length;
-    normal[w * 3 + 2] = z / length;
+    normal[i * 3] = x / length;
+    normal[i * 3 + 1] = y / length;
+    normal[i * 3 + 2] = z / length;
     let edge = 0;
     for (let j = neighbourStart[w]; j < neighbourStart[w + 1]; j++) {
       const k = neighbours[j] * 3;
@@ -364,8 +408,8 @@ class LocalFit {
         ez = position[k + 2] - position[w * 3 + 2];
       edge = Math.max(edge, ex * ex + ey * ey + ez * ez);
     }
-    longest[w] = Math.sqrt(edge);
-    this.normalDone[w] = 1;
+    longest[i] = Math.sqrt(edge);
+    this.normalDone[i] = 1;
   }
 }
 

@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Brush,
   Crosshair,
@@ -35,7 +35,7 @@ import {
   useShortcut,
   withShortcut,
 } from '../core/preferences';
-import { cutSource, useEditor } from '../core/store';
+import { cutSource, useEditor, prepareRefine } from '../core/store';
 import { moveSteps, rotationSteps } from './TransformAdjustments';
 import { IconButton, NumericInput, useDismiss } from './ui';
 
@@ -114,6 +114,13 @@ function OperationTools() {
     setMore(false);
   }, []);
   useDismiss(container, more, close);
+  const prepareTimer = useRef<number | undefined>(undefined);
+  const cancelPreparation = useCallback(() => window.clearTimeout(prepareTimer.current), []);
+  useEffect(() => cancelPreparation, [cancelPreparation]);
+  const queuePreparation = () => {
+    cancelPreparation();
+    prepareTimer.current = window.setTimeout(prepareRefine, 80);
+  };
   const extra = operations.slice(2);
   const current =
     extra.find(([id]) => id === active)?.[1] ?? (tool === 'measure' ? 'Measure' : null);
@@ -128,6 +135,10 @@ function OperationTools() {
             ? 'Cut model · Select one visible, unlocked part and finish pending edits'
             : withShortcut(hint, shortcut)
         }
+        onPointerEnter={id === 'refine' ? queuePreparation : undefined}
+        onPointerLeave={id === 'refine' ? cancelPreparation : undefined}
+        onFocus={id === 'refine' ? queuePreparation : undefined}
+        onBlur={id === 'refine' ? cancelPreparation : undefined}
         aria-label={id === 'cutModel' ? 'Cut model' : undefined}
         aria-pressed={id === 'merge' || id === 'cutModel' ? undefined : active === id}
         disabled={id === 'cutModel' ? !canCut : id === 'merge' && !canMerge}

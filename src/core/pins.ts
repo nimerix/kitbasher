@@ -1,5 +1,5 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import { partMatrix, quat, rigidAlignment, vec } from './geometry';
+import { partMatrix, quat, rigidMatrix, vec } from './geometry';
 import type { Part } from './types';
 
 export const pinTolerance = 1e-6;
@@ -56,7 +56,7 @@ export function pinCorrection(
       else if (soft && pin.priority > 0) add(a, b, pinWeight(pin.priority));
     }
   }
-  if (!hard.length) return rigidAlignment(source, target, true, { weights }).matrix;
+  if (!hard.length) return rigidMatrix(source, target, true, { weights });
   const origin = hard[0];
   const other = hard.reduce(
     (best, pair) =>
@@ -68,10 +68,10 @@ export function pinCorrection(
   let matrix: Matrix4;
   if (other.source.distanceTo(origin.source) <= pinTolerance) {
     // One point removes translation, but leaves all rotation degrees of freedom.
-    matrix = rigidAlignment(source, target, true, {
+    matrix = rigidMatrix(source, target, true, {
       weights,
       centers: [origin.source, origin.target],
-    }).matrix;
+    });
   } else {
     const from = other.source.clone().sub(origin.source).normalize();
     const to = other.target.clone().sub(origin.target).normalize();
@@ -82,11 +82,11 @@ export function pinCorrection(
     if (noncollinear) {
       // Three noncollinear points determine the entire rigid pose.
       rotation = new Quaternion().setFromRotationMatrix(
-        rigidAlignment(
+        rigidMatrix(
           hard.map((p) => p.source),
           hard.map((p) => p.target),
           true,
-        ).matrix,
+        ),
       );
     } else {
       const align = new Quaternion().setFromUnitVectors(from, to);
