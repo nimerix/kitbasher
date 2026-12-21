@@ -568,18 +568,19 @@ export const assemblyGuides: DocArticle[] = [
     title: 'Sculpt a part',
     searchTitle: 'Sculpt details on a miniature STL in your browser',
     description:
-      'Mask raised trim, shape the surface beside it and undo individual strokes. Compare the effects of Draw, Smooth, Crease and other brushes.',
+      'Protect trim with Mask, repair dents and gaps with Spot heal and undo individual strokes. Compare the effects of the sculpting brushes.',
     group: 'Build & assemble',
     icon: 'paint',
     intro:
       'Select one visible, unlocked part and choose Sculpt. To smooth a shoulder pad without rounding its trim, paint the trim with Mask. Switch to Smooth and drag once across the rough face. Release, turn the part sideways and check the edge. Undo the stroke if the rim changed shape.',
+    practiceScene: './examples/spot-heal.kitbash',
     image: referenceImages.sculpt,
     sections: [
       {
         id: 'brushes',
         title: 'Choose a brush',
         paragraphs: [
-          'To change the outline, use Grab. To build or cut relief, try Draw, Clay Buildup, Crease, Ridge or Inflate/Deflate. Use Smooth for ripples, Flatten for a level patch, and Mask to protect a detail. Each illustrated example shows the same view before and after the stroke.',
+          'To change the outline, use Grab. To build or cut relief, try Draw, Clay Buildup, Crease, Ridge or Inflate/Deflate. Use Smooth for ripples, Flatten for a level patch, Spot heal to repair damage and Mask to protect a detail. Each illustrated example shows the same view before and after the stroke.',
         ],
       },
       {
@@ -694,6 +695,24 @@ export const assemblyGuides: DocArticle[] = [
           height: 466,
           alt: 'Two matching bumps before brushing. Afterward the left bump protrudes farther and the right one is smaller.',
           caption: 'The left bump was inflated. The right was brushed with Alt held.',
+        },
+      },
+      {
+        id: 'spot-heal',
+        title: 'Spot heal',
+        paragraphs: [
+          'Click a dent or drag along a softened edge. Set Radius wide enough to reach intact surface on both sides. Spot heal uses that surface to estimate the missing shape. Lower Strength for a lighter pass.',
+          'Fill openings is on by default. Hover over a hole to see its orange outline. Click inside if the brush covers the whole hole, or drag along a longer gap without releasing. The orange tint shows where you have brushed. Cover the entire opening, including its rim, in one stroke to close it.',
+          'To try the example below, open the practice scene and select Practice tile. Press 1 for the front view. Choose Sculpt, then Spot heal. Set Radius to 0.9 mm and drag from the lower left end of the gap to the upper right end.',
+          'To keep a hole open, mask its rim or turn off Fill openings. Spot heal can patch a single enclosed opening with up to 512 rim edges. It leaves separate parts and hidden internal cavities alone.',
+          'If a patch would take the part over 1.2 million triangles, use Decimate with Preserve open borders enabled and try the repair on the reduced copy.',
+        ],
+        image: {
+          src: './images/sculpt/heal.webp',
+          width: 1230,
+          height: 481,
+          alt: 'A tile with a jagged diagonal gap on the left and the same tile with a continuous surface on the right.',
+          caption: 'One Spot heal stroke closes the gap across the face of the tile.',
         },
       },
       {

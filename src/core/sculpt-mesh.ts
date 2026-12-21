@@ -5,6 +5,7 @@ import {
   BufferGeometry,
   DynamicDrawUsage,
   FrontSide,
+  Line3,
   MathUtils,
   Matrix4,
   Mesh,
@@ -18,6 +19,22 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { refitSpatialIndex } from './spatial-index';
 import { weldedVertexIndex } from './mesh-topology';
+import {
+  fitOpeningSurface,
+  fitHealingSurface,
+  healReach,
+  maxHealOffset,
+  type HealSurface,
+} from './sculpt-heal';
+import {
+  coverOpening,
+  openingGuard,
+  pickOpening,
+  sculptOpenings,
+  shapeOpening,
+  type Opening,
+} from './sculpt-openings';
+import { boxQuery } from './box-query';
 import { directAttribute, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import type { SculptBrush } from './types';
 
@@ -29,6 +46,7 @@ interface SculptHit {
   face: number;
   tangent?: Vector3;
   grab?: Vector3;
+  opening?: Opening;
 }
 
 export interface SculptDab extends SculptHit {
@@ -41,6 +59,7 @@ export interface SculptDab extends SculptHit {
   inverted?: boolean;
   pinch?: number;
   softenMask?: boolean;
+  fillOpenings?: boolean;
   aspect?: number;
   mirror?: SculptHit;
 }
@@ -312,6 +331,7 @@ function renderAttribute(name: string, source: Attribute) {
 }
 
 class Footprint {
+  heal?: HealSurface;
   readonly normal: Vector3;
   readonly tangent: Vector3;
   readonly cross: Vector3;
@@ -368,6 +388,7 @@ const identity = new Matrix4();
 export class SculptMesh {
   readonly geometry = new BufferGeometry();
   detailLimited = false;
+  healingIssue?: 'coverage' | 'mask' | 'obstructed' | 'radius' | 'limit';
 
   private readonly world: Matrix4;
   private readonly inverse: Matrix4;
@@ -391,6 +412,8 @@ export class SculptMesh {
   private readonly editedFaceBuckets = new Map<number, { bounds: Box3; faces: number[] }>();
   private readonly editedPoint = new Vector3();
   private grabSamples: SculptSample[] | undefined;
+  private openings?: Opening[];
+  private rimFaces?: Set<number>;
   private changed = false;
   private readonly facePoints = [new Vector3(), new Vector3(), new Vector3()];
   private readonly faceEdges = [new Vector3(), new Vector3()];
@@ -475,6 +498,10 @@ export class SculptMesh {
   }
 
   private trackEditedFace(face: number) {
+    if (this.rimFaces?.has(face)) {
+      this.openings = undefined;
+      this.rimFaces = undefined;
+    }
     const key = Math.floor(face / 128);
     let bucket = this.editedFaceBuckets.get(key);
     if (!bucket) this.editedFaceBuckets.set(key, (bucket = { bounds: new Box3(), faces: [] }));
@@ -727,7 +754,7 @@ export class SculptMesh {
     return faces;
   }
 
-  private overlaps(id: number, footprint: Footprint, values?: Float32Array) {
+  private overlaps(id: number, footprint: Footprint, values?: Float32Array, readFlanks = false) {
     const index = this.geometry.index!.array;
     const start = id * 3;
     const a = this.facePoints[0],
@@ -744,7 +771,13 @@ export class SculptMesh {
     }
     const normal = this.faceEdges[0].subVectors(b, a).cross(this.faceEdges[1].subVectors(c, a));
     const facing = normal.dot(footprint.normal) * this.orientation;
-    return Number.isFinite(facing) && facing > 0 && footprint.overlaps(a, b, c);
+    // A pointer on a steep scratch wall may face away from the other wall.
+    // Only the read pass can cross it. Edits still require front-facing faces.
+    return (
+      Number.isFinite(facing) &&
+      (facing > 0 || (readFlanks && facing > -0.8 * normal.length())) &&
+      footprint.overlaps(a, b, c)
+    );
   }
 
   // The patch, sample and normal passes run sequentially. Share one stamp
@@ -760,7 +793,7 @@ export class SculptMesh {
     return { marks: this.marks, stamp: ++this.stamp };
   }
 
-  private *patch(footprint: Footprint, targetSquared: number) {
+  private *patch(footprint: Footprint, targetSquared: number, readFlanks = false) {
     let refine = false;
     const faces: number[] = [];
     let accepted = 0;
@@ -784,7 +817,7 @@ export class SculptMesh {
     for (let i = 0; i < queue.length; i++) {
       if (i && (i & batchMask) === 0) yield;
       const face = queue[i];
-      if (!this.overlaps(face, footprint, values)) continue;
+      if (!this.overlaps(face, footprint, values, readFlanks)) continue;
       // Keep accepted faces in the consumed prefix of the traversal queue.
       faces[accepted++] = face;
       // The overlap test has already transformed these points. Avoid a
@@ -874,6 +907,18 @@ export class SculptMesh {
     this.geometry.setDrawRange(0, this.faceCount * 3);
   }
 
+  private interpolateVertex(midpoint: number, a: number, b: number) {
+    for (const attr of Object.values(this.geometry.attributes) as BufferAttribute[]) {
+      for (let axis = 0; axis < attr.itemSize; axis++)
+        attr.setComponent(
+          midpoint,
+          axis,
+          (attr.getComponent(a, axis) + attr.getComponent(b, axis)) * 0.5,
+        );
+      attr.addUpdateRange(midpoint * attr.itemSize, attr.itemSize);
+    }
+  }
+
   private splitEdge(a: number, b: number, faces: number[]) {
     const edit: Split = { vertexCount: this.vertexCount, weld: this.weldCount, faces: [] };
     this.ensureCapacity(this.vertexCount + faces.length, this.faceCount + faces.length);
@@ -889,15 +934,7 @@ export class SculptMesh {
       const repeated = edges.find((edge) => edge.a === v && edge.b === u);
       const midpoint = repeated?.vertex ?? this.vertexCount++;
       if (!repeated) {
-        for (const attr of Object.values(this.geometry.attributes) as BufferAttribute[]) {
-          for (let axis = 0; axis < attr.itemSize; axis++)
-            attr.setComponent(
-              midpoint,
-              axis,
-              (attr.getComponent(u, axis) + attr.getComponent(v, axis)) * 0.5,
-            );
-          attr.addUpdateRange(midpoint * attr.itemSize, attr.itemSize);
-        }
+        this.interpolateVertex(midpoint, u, v);
         const normals = this.geometry.getAttribute('normal');
         if (normals) {
           const normal = new Vector3().fromBufferAttribute(normals, midpoint).normalize();
@@ -1031,7 +1068,11 @@ export class SculptMesh {
   private weight(footprint: Footprint, point: Vector3, settings: SculptDab) {
     const distance = footprint.distance(point);
     if (!(distance < 1)) return 0;
-    const weight = 1 - distance;
+    // Heal the entire center of a dent, then feather the outer half.
+    const weight =
+      footprint.heal && settings.falloff === 'soft'
+        ? Math.min(1, 2 * (1 - distance))
+        : 1 - distance;
     switch (settings.falloff) {
       case 'linear':
         return weight;
@@ -1049,6 +1090,240 @@ export class SculptMesh {
     this.worldAt(index[start + 1], b).sub(a);
     this.worldAt(index[start + 2], c).sub(a);
     return b.cross(c);
+  }
+
+  private *rimEdges() {
+    const index = this.geometry.index!.array;
+    const stable = !this.splitWelds.length && !this.incidentEdits.size;
+    if (!this.adjacent.includes(-1)) return;
+    for (let i = 0; i < this.faceCount * 3; i++) {
+      if (stable && this.adjacent[i] !== -1) continue;
+      const face = Math.floor(i / 3);
+      const vertex = index[i % 3 === 2 ? i - 2 : i + 1];
+      const from = this.weldOf[vertex],
+        to = this.weldOf[index[i]];
+      if (from === to) continue;
+      const edited = !stable && (this.splitWelds[to] || this.incidentEdits.has(to));
+      if (edited ? this.neighbors(from, to).length !== 1 : this.adjacent[i] !== -1) continue;
+      yield {
+        vertex,
+        from,
+        to,
+        face,
+        normal: this.worldFaceCross(face * 3)
+          .clone()
+          .normalize(),
+      };
+    }
+  }
+
+  /** Read the rims once per draft. A stroke elsewhere on a large scan
+   * must not have to re-scan every edge on every pointer sample. */
+  prepareOpenings() {
+    if (this.openings) return this.openings;
+    this.prepare();
+    const openings = sculptOpenings(this.rimEdges(), (vertex) => this.worldAt(vertex));
+    this.rimFaces = new Set(openings.flatMap((hole) => hole.rim.map((edge) => edge.face)));
+    this.openings = openings;
+    return openings;
+  }
+
+  pickOpening(caster: Raycaster) {
+    return pickOpening(this.prepareOpenings(), caster, this.orientation);
+  }
+
+  /** A stroke can start just outside a hole. Only snap to the rim on
+   * the touched face, never to a nearby opening on another surface. */
+  rimOpening(hit: SculptHit, radius: number) {
+    const openings = this.prepareOpenings();
+    if (!openings.length) return;
+    const corners = this.face(hit.face).map((v) => this.weldOf[v]);
+    const edge = new Line3();
+    const point = new Vector3();
+    let best = radius * 0.25;
+    let nearest: Opening | undefined;
+    for (const opening of openings) {
+      if (
+        opening.closed ||
+        opening.bounds.distanceToPoint(hit.point) > best ||
+        opening.normal.dot(hit.normal) * this.orientation < 0.5
+      )
+        continue;
+      for (let i = 0; i < opening.rim.length; i++) {
+        const { vertex, to } = opening.rim[i];
+        if (!corners.includes(this.weldOf[vertex]) && !corners.includes(to)) continue;
+        edge.set(opening.points[i], opening.points[(i + 1) % opening.points.length]);
+        const distance = edge.closestPointToPoint(hit.point, true, point).distanceTo(hit.point);
+        if (distance > best) continue;
+        nearest = opening;
+        best = distance;
+      }
+    }
+    return nearest;
+  }
+
+  private *obstructed(patch: ReturnType<typeof openingGuard>) {
+    const face = new Triangle();
+    const position = this.attribute('position');
+    const index = this.geometry.index!.array;
+    const crosses = (id: number) => {
+      face.a.fromBufferAttribute(position, index[3 * id]);
+      face.b.fromBufferAttribute(position, index[3 * id + 1]);
+      face.c.fromBufferAttribute(position, index[3 * id + 2]);
+      return patch.intersects(face);
+    };
+    const tree = this.source.boundsTree;
+    if (tree instanceof MeshBVH) {
+      if (boxQuery(tree)(patch.bounds, (id) => !this.edited[id] && crosses(id))) return true;
+      for (const bucket of this.editedFaceBuckets.values())
+        if (bucket.bounds.intersectsBox(patch.bounds) && bucket.faces.some(crosses)) return true;
+    } else {
+      for (let id = 0; id < this.faceCount; id++) {
+        if (id && (id & batchMask) === 0) yield;
+        if (crosses(id)) return true;
+      }
+    }
+    return false;
+  }
+
+  private *curveOpening(opening: Opening, settings: SculptDab) {
+    const { normal, rim, points } = opening;
+    if (
+      rim.every((edge) => normal.dot(edge.normal) > 0.9999) ||
+      rim.some((edge) => normal.dot(edge.normal) < 0.5)
+    )
+      return;
+    const center = opening.bounds.getCenter(new Vector3());
+    const radius = Math.max(...points.map((p) => p.distanceTo(center)));
+    const read = new Footprint(
+      { point: center, face: rim[0].face, normal: normal.clone().multiplyScalar(this.orientation) },
+      radius * healReach,
+      1,
+    );
+    const { faces } = yield* this.patch(read, Infinity);
+    const samples: Vector3[] = [];
+    const step = Math.max(1, faces.length / 384);
+    const relative = (p: Vector3) => p.sub(center).divideScalar(radius);
+    for (let i = 0; i < faces.length; i += step)
+      for (const v of this.face(faces[Math.floor(i)])) samples.push(relative(this.worldAt(v)));
+    const surface = fitOpeningSurface(samples, normal);
+    if (!surface) return;
+    const target = Math.max(
+      2 * settings.minEdge,
+      radius * MathUtils.lerp(0.9, 0.24, settings.detail),
+    );
+    return shapeOpening(
+      opening,
+      (p) => radius * surface.offset(relative(p.clone())),
+      target,
+      radius,
+      settings.minEdge,
+    );
+  }
+
+  private *fillOpening(opening: Opening, settings: SculptDab) {
+    const { rim } = opening;
+    if (opening.closed) return false;
+    if (rim.some(({ vertex }) => this.maskAt(this.weldOf[vertex]) > 0)) {
+      this.healingIssue = 'mask';
+      return false;
+    }
+    if (this.faceCount + opening.triangles.length > sculptFaceLimit) {
+      this.detailLimited = true;
+      this.healingIssue = 'limit';
+      return false;
+    }
+    let shaped = yield* this.curveOpening(opening, settings);
+    if (shaped && this.faceCount + shaped.triangles.length > sculptFaceLimit) {
+      this.detailLimited = true;
+      shaped = undefined;
+    }
+    const triangles = shaped?.triangles ?? opening.triangles;
+    // A rim edge must still be exposed. A new diagonal may not create
+    // a third face on an existing edge, even on a folded scan.
+    for (const triangle of triangles) {
+      for (let i = 0; i < 3; i++) {
+        const a = triangle[i],
+          b = triangle[(i + 1) % 3];
+        if (a >= rim.length || b >= rim.length) continue;
+        const incident = this.neighbors(this.weldOf[rim[a].vertex], this.weldOf[rim[b].vertex]);
+        if (incident.length !== ((a + 1) % rim.length === b ? 1 : 0)) return false;
+      }
+    }
+    const vertices = rim.map((edge) => edge.vertex);
+    const positions = this.attribute('position');
+    const points = vertices.map((v) => new Vector3().fromBufferAttribute(positions, v));
+    if (shaped) {
+      for (const p of shaped.points.slice(rim.length)) {
+        const local = p.applyMatrix4(this.inverse);
+        if (positions.array instanceof Float32Array)
+          local.set(Math.fround(local.x), Math.fround(local.y), Math.fround(local.z));
+        points.push(local);
+      }
+    }
+    if (yield* this.obstructed(openingGuard(points, triangles))) {
+      this.healingIssue = 'obstructed';
+      return false;
+    }
+    this.ensureCapacity(this.vertexCount + points.length, this.faceCount + triangles.length);
+    if (shaped) {
+      for (const [a, b] of shaped.parents) {
+        const v = this.vertexCount++;
+        this.interpolateVertex(v, vertices[a], vertices[b]);
+        const p = points[vertices.length];
+        this.attribute('position').setXYZ(v, p.x, p.y, p.z);
+        this.geometry.boundingBox?.expandByPoint(p);
+        const sphere = this.geometry.boundingSphere;
+        if (sphere) sphere.radius = Math.max(sphere.radius, p.distanceTo(sphere.center));
+        this.weldOf[v] = this.weldCount;
+        this.representative[this.weldCount++] = v;
+        vertices.push(v);
+      }
+      for (const attr of Object.values(this.geometry.attributes)) attr.needsUpdate = true;
+    }
+    const normals = this.attribute('normal');
+    if (normals) {
+      const sums = vertices.map(() => new Vector3());
+      const a = new Vector3(),
+        b = new Vector3();
+      for (const [i, j, k] of triangles) {
+        const cross = a.subVectors(points[j], points[i]).cross(b.subVectors(points[k], points[i]));
+        for (const corner of [i, j, k]) sums[corner].add(cross);
+      }
+      // Reuse smooth rim vertices. At a hard edge give the patch its own
+      // shading while keeping the exact weld, color and other attributes.
+      for (let i = 0; i < vertices.length; i++) {
+        const vertex = vertices[i],
+          normal = sums[i].normalize();
+        if (i >= rim.length) {
+          normals.setXYZ(vertex, normal.x, normal.y, normal.z);
+          continue;
+        }
+        if (normal.dot(a.fromBufferAttribute(normals, vertex)) > 0.95) continue;
+        const copy = this.vertexCount++;
+        for (const attr of Object.values(this.geometry.attributes) as BufferAttribute[]) {
+          const size = attr.itemSize;
+          attr.array.copyWithin(copy * size, vertex * size, (vertex + 1) * size);
+          attr.addUpdateRange(copy * size, size);
+          attr.needsUpdate = true;
+        }
+        normals.setXYZ(copy, normal.x, normal.y, normal.z);
+        this.weldOf[copy] = this.weldOf[vertex];
+        vertices[i] = copy;
+      }
+    }
+    for (const [i, j, k] of triangles) {
+      const id = this.faceCount++;
+      const face: Face = [vertices[i], vertices[j], vertices[k]];
+      this.setFace(id, face);
+      this.editIncidence(id, face, true);
+      this.appendGroups((rim[i] ?? rim[j] ?? rim[k] ?? rim[0]).face, id);
+      this.trackEditedFace(id);
+    }
+    this.syncCounts();
+    this.geometry.index!.needsUpdate = true;
+    opening.closed = this.changed = true;
+    return true;
   }
 
   /** Walk the fan once, keeping the first front-facing encounter order.
@@ -1106,7 +1381,8 @@ export class SculptMesh {
   ) {
     const { hit, normal } = footprint;
     const sign = settings.inverted ? -1 : 1;
-    const height = this.faceEdges[0].subVectors(point, hit.point).dot(normal);
+    const relative = this.faceEdges[0].subVectors(point, hit.point);
+    const height = relative.dot(normal);
     const depth = settings.radius * strength;
     switch (settings.brush) {
       case 'draw':
@@ -1120,6 +1396,13 @@ export class SculptMesh {
         );
       case 'flatten':
         return normal.clone().multiplyScalar(-height * strength);
+      case 'heal': {
+        const surface = footprint.heal;
+        const offset = surface?.offset(relative.divideScalar(settings.radius)) ?? 0;
+        if (!surface || Math.abs(offset) < 5e-4 || Math.abs(offset) > maxHealOffset)
+          return this.faceEdges[1].set(0, 0, 0);
+        return this.faceEdges[1].copy(surface.direction).multiplyScalar(depth * offset);
+      }
       case 'clay': {
         const layer = Math.max(0, settings.radius * 0.16 - sign * height);
         return normal
@@ -1449,6 +1732,57 @@ export class SculptMesh {
     }
   }
 
+  /** Check the whole fan, including the fixed side of the brush and mask
+   * borders. Back off a move if it would reverse or flatten a triangle. */
+  private *limitHealing(moves: SculptMove[]) {
+    const targets = new Map<number, Vector3>();
+    for (const { weld, local } of moves) targets.set(weld, local);
+    const position = this.attribute('position');
+    const a = new Vector3(),
+      b = new Vector3(),
+      c = new Vector3(),
+      before = new Vector3();
+    const read = (vertex: number, out: Vector3) => {
+      const target = targets.get(this.weldOf[vertex]);
+      return target ? out.copy(target) : out.fromBufferAttribute(position, vertex);
+    };
+    for (let pass = 0; pass <= 6; pass++) {
+      const reduce = new Set<number>();
+      const { marks, stamp } = this.visit(this.faceCount);
+      let count = 0;
+      for (const weld of targets.keys()) {
+        for (const id of this.incidentFaces(weld)) {
+          if (marks[id] === stamp) continue;
+          if ((++count & batchMask) === 0) yield;
+          marks[id] = stamp;
+          const face = this.face(id);
+          this.localFaceCross(id, before);
+          read(face[0], a);
+          const after = read(face[1], b).sub(a).cross(read(face[2], c).sub(a));
+          if (after.dot(before) >= 0.001 * before.lengthSq()) continue;
+          for (const vertex of face) reduce.add(this.weldOf[vertex]);
+        }
+      }
+      if (!reduce.size) return;
+      if (pass === 6) {
+        moves.length = 0;
+        return;
+      }
+      for (const weld of reduce) {
+        const target = targets.get(weld);
+        if (!target) continue;
+        // Leave a little height on vertical walls that would otherwise
+        // collapse exactly. Larger reversals need more conservative steps.
+        target.lerp(
+          a.fromBufferAttribute(position, this.representative[weld]),
+          pass === 0 ? 0.005 : 0.5,
+        );
+        if (position.array instanceof Float32Array)
+          target.set(Math.fround(target.x), Math.fround(target.y), Math.fround(target.z));
+      }
+    }
+  }
+
   dab(settings: SculptDab): boolean {
     const work = this.dabWork(settings);
     let result = work.next();
@@ -1462,7 +1796,8 @@ export class SculptMesh {
     if (settings.brush !== 'grab') this.grabSamples = undefined;
     else if (!settings.grab?.lengthSq() && !settings.mirror?.grab?.lengthSq()) return false;
     this.prepare();
-    const groupCount = this.geometry.groups.length;
+    let filled = false;
+    let groupCount = 0;
     let samples = this.grabSamples;
     let splits: Split[] = [];
     let count = 0;
@@ -1516,12 +1851,38 @@ export class SculptMesh {
       const patches = [];
       const targetSquared = target ** 2;
       for (const hit of hits) {
-        const footprint = new Footprint(hit, settings.radius, settings.aspect ?? 1);
+        let footprint: Footprint;
+        if (settings.brush === 'heal') {
+          if (hit.opening && settings.fillOpenings === false) continue;
+          const hole =
+            settings.fillOpenings !== false
+              ? (hit.opening ?? this.rimOpening(hit, settings.radius))
+              : undefined;
+          if (hole) {
+            if (hole.closed || !this.prepareOpenings().includes(hole)) continue;
+            if (!coverOpening(hole, hit.point, settings.radius)) this.healingIssue = 'coverage';
+            else if (yield* this.fillOpening(hole, settings)) filled = true;
+            continue;
+          }
+          const read = new Footprint(hit, settings.radius * healReach, 1);
+          const support = yield* this.patch(read, Infinity, true);
+          const surface = fitHealingSurface(hit.point, settings.radius, support.faces, (face) =>
+            this.face(face).map((vertex) => this.worldAt(vertex)),
+          );
+          if (!surface || Math.abs(surface.offset(origin)) > maxHealOffset) {
+            this.healingIssue = 'radius';
+            continue;
+          }
+          const normal = surface.direction.clone().multiplyScalar(this.orientation);
+          footprint = new Footprint({ ...hit, normal }, settings.radius, 1);
+          footprint.heal = surface;
+        } else footprint = new Footprint(hit, settings.radius, settings.aspect ?? 1);
         const patch = yield* this.patch(footprint, targetSquared);
         patches.push({ footprint, ...patch, mirrored: hit === settings.mirror });
       }
       let brushes: { footprint: Footprint; faces: Iterable<number>; mirrored: boolean }[] = patches;
       if (patches.some((p) => p.refine)) {
+        groupCount = this.geometry.groups.length;
         const mutable = patches.map((p) => ({ ...p, faces: new Set(p.faces) }));
         splits = yield* this.refine(settings, mutable, targetSquared);
         brushes = mutable;
@@ -1566,9 +1927,10 @@ export class SculptMesh {
         count++;
         sample(weld, footprint, weight, mirrored);
       }
+    if (settings.brush === 'heal' && moves.length) yield* this.limitHealing(moves);
     if (!moves.length && !masks.length) {
       if (splits.length) this.rollback(splits, groupCount);
-      return false;
+      return filled;
     }
     if (settings.brush === 'grab') this.grabSamples = samples;
     if (splits.length) {

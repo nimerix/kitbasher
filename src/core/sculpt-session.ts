@@ -102,7 +102,7 @@ export function sculptDefaults(
   return {
     brush,
     radius,
-    strength: 0.35,
+    strength: brush === 'heal' ? 1 : 0.35,
     detail: 0.5,
     minEdge: 0.05,
     falloff: 'soft',
@@ -117,6 +117,7 @@ export function sculptDefaults(
     tilt: false,
     twist: false,
     pinch: 0.5,
+    fillOpenings: true,
     maskVisible,
   };
 }

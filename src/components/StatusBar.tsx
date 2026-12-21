@@ -116,6 +116,7 @@ function useStatusHint(orbitHint: string) {
     return `Paint the area to warp, or choose Whole part · Alt erases · ${orbitHint} orbits`;
   switch (tool) {
     case 'sculpt':
+      if (sculptBrush === 'heal') return `Click or drag to heal · Shift smooths${sizing}`;
       return sculptBrush === 'mask'
         ? `Paint to protect the surface · Alt erases · Shift softens${sizing}`
         : `Drag to sculpt · Shift smooths${sizing}`;

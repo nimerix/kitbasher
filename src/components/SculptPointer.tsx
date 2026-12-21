@@ -30,8 +30,9 @@ import type { Part, SculptureSettings } from '../core/types';
 import { partMeshes } from '../xr/part-meshes';
 import { SculptPath, type SculptSample as Sample } from '../core/sculpt-path';
 import { boundsEntry } from './RefinePointer';
+import { openingPreview } from './sculpt-opening-preview';
 
-type Hit = Pick<SculptDab, 'point' | 'normal' | 'face'>;
+type Hit = Pick<SculptDab, 'point' | 'normal' | 'face' | 'opening'>;
 
 const visible = (mesh: Mesh) => {
   for (let object = mesh.parent; object; object = object.parent) if (!object.visible) return false;
@@ -177,25 +178,38 @@ export function SculptPointer() {
       own.updateWorldMatrix(true, false);
       return { source: part.geometry, mask: sculpt.mask, matrix: own.matrixWorld };
     };
+    const prepareDraft = () => {
+      const target = preparationTarget();
+      if (!target) return discardWarm();
+      const { source, mask, matrix } = target;
+      if (warm?.source === source && warm.mask === mask && warm.matrix.equals(matrix)) return;
+      discardWarm();
+      const draft = new SculptMesh(source, matrix, mask ?? undefined);
+      draft.prepare();
+      warm = { source, mask, matrix: matrix.clone(), draft };
+    };
     const prepare = () => {
       if (warmTimer || stroke) return;
       warmTimer = window.setTimeout(() => {
         warmTimer = 0;
-        const target = preparationTarget();
-        if (!target) return discardWarm();
-        const { source, mask, matrix } = target;
-        if (warm?.source === source && warm.mask === mask && warm.matrix.equals(matrix)) return;
-        discardWarm();
-        const draft = new SculptMesh(source, matrix, mask ?? undefined);
-        draft.prepare();
-        warm = { source, mask, matrix: matrix.clone(), draft };
+        if (stroke) return;
+        prepareDraft();
+        const settings = useEditor.getState().sculpt?.settings;
+        if (settings?.brush === 'heal' && settings.fillOpenings) {
+          warm?.draft.prepareOpenings();
+          if (hover) schedule();
+        }
       }, 60);
     };
     let frame = 0;
     let hover: Sample | null = null;
     let suppressClick = false;
     let clickTimer = 0;
-    const hideCursor = () => cursors.forEach((cursor) => (cursor.visible = false));
+    const openings: ReturnType<typeof openingPreview>[] = [];
+    const hideCursor = () => {
+      cursors.forEach((cursor) => (cursor.visible = false));
+      openings.forEach((preview) => preview.show());
+    };
     hideCursor();
     scene.add(...cursors, overlay);
 
@@ -237,21 +251,51 @@ export function SculptPointer() {
           own.geometry = displayed;
         }
       } else hit = intersect(own)[0];
-      if (!hit || !visible(own)) return null;
+      if (!visible(own)) return null;
+      let result = hit ? hitFrom(hit, own) : null;
+      let distance = hit?.distance ?? Infinity;
+      const settings = stroke?.settings ?? useEditor.getState().sculpt?.settings;
+      if (
+        settings?.brush === 'heal' &&
+        settings.fillOpenings &&
+        !sample.shiftKey &&
+        !stroke?.eraser &&
+        !('button' in sample && sample.button === 5)
+      ) {
+        if (!stroke && exactOcclusion) prepareDraft();
+        const draft =
+          stroke?.draft ??
+          (warm?.source === (source ?? own.geometry) && warm.matrix.equals(own.matrixWorld)
+            ? warm.draft
+            : null);
+        const opening = draft?.pickOpening(ray);
+        if (opening && opening.point.distanceTo(ray.ray.origin) < distance) {
+          result = opening;
+          distance = opening.point.distanceTo(ray.ray.origin);
+        } else if (result && draft) {
+          const radius =
+            settings.radius *
+            (settings.pressureRadius && (stroke || exactOcclusion)
+              ? Math.max(0.08, pressure(sample, settings))
+              : 1);
+          result.opening = draft.rimOpening(result, radius);
+        }
+      }
+      if (!result) return null;
       for (const mesh of partMeshes.values()) {
         if (mesh === own || !visible(mesh)) continue;
         const geometry = mesh.geometry;
         if (geometry.boundsTree || triangleCount(geometry) <= workerIndexTriangles) {
           const other = intersect(mesh)[0];
-          if (other && other.distance <= hit.distance) return null;
+          if (other && other.distance <= distance) return null;
           continue;
         }
         const entry = boundsEntry(ray.ray, mesh);
-        if (entry === null || entry > hit.distance) continue;
+        if (entry === null || entry > distance) continue;
         // Exact fallback is reserved for stroke samples near a mesh whose index is unavailable.
         if (!exactOcclusion) return null;
         const hits: Intersection[] = [];
-        ray.far = hit.distance;
+        ray.far = distance;
         try {
           Mesh.prototype.raycast.call(mesh, ray, hits);
         } finally {
@@ -259,7 +303,7 @@ export function SculptPointer() {
         }
         if (hits.length) return null;
       }
-      return hitFrom(hit, own);
+      return result;
     };
     const mirror = (hit: Hit, own: Mesh, radius: number): Hit | null => {
       const inverse = new Matrix4().copy(own.matrixWorld).invert();
@@ -290,6 +334,8 @@ export function SculptPointer() {
           150_000
       )
         acceleratedRaycast.call(mirrorMesh, ray, hits);
+      const draft = stroke?.draft ?? warm?.draft;
+      const twin = hit.opening ? draft?.pickOpening(ray) : null;
       ray.firstHitOnly = true;
       ray.far = Infinity;
       const closest = hits.reduce<Intersection | undefined>(
@@ -299,7 +345,17 @@ export function SculptPointer() {
             : best,
         undefined,
       );
-      return closest ? hitFrom(closest, own) : null;
+      if (
+        twin &&
+        (!closest || twin.point.distanceToSquared(point) < closest.point.distanceToSquared(point))
+      )
+        return twin;
+      const result = closest ? hitFrom(closest, own) : null;
+      if (result && hit.opening) {
+        result.opening = draft?.rimOpening(result, radius);
+        if (!result.opening) return null;
+      }
+      return result;
     };
     const tangentAt = (hit: Hit, angle: number) => {
       get().camera.matrixWorld.extractBasis(right, new Vector3(), new Vector3());
@@ -342,6 +398,13 @@ export function SculptPointer() {
         ),
       );
       cursor.scale.set(radius, radius * aspect, radius);
+    };
+    const showOpening = (i: number, opening?: Hit['opening']) => {
+      if (opening && !openings[i]) {
+        openings[i] = openingPreview();
+        scene.add(openings[i].group);
+      }
+      openings[i]?.show(opening);
     };
     const displayMask = () => {
       const state = useEditor.getState();
@@ -401,6 +464,8 @@ export function SculptPointer() {
         const tangent = hit ? tangentAt(hit, angle) : undefined;
         const twin = hit && settings.symmetry ? mirror(hit, own, radius) : null;
         show(0, hit, radius, aspect, tangent);
+        showOpening(0, hit?.opening);
+        showOpening(1, twin?.opening === hit?.opening ? undefined : twin?.opening);
         show(
           1,
           twin,
@@ -453,7 +518,18 @@ export function SculptPointer() {
           refused = true;
         }
       }
-      if (accept && active.draft.detailLimited) useEditor.getState().reportSculptDetailLimit();
+      if (accept && !active.changed && active.draft.healingIssue) {
+        const messages = {
+          coverage: 'Cover the whole opening in one stroke or increase Radius.',
+          mask: 'Clear the mask from the rim to fill this opening.',
+          obstructed: 'Another surface crosses this opening.',
+          radius: 'Adjust Radius to include intact surface on both sides.',
+          limit:
+            'Filling this opening would exceed the Sculpt triangle limit. Try a decimated copy.',
+        };
+        useEditor.getState().notify(messages[active.draft.healingIssue], 'info');
+      } else if (accept && active.draft.detailLimited)
+        useEditor.getState().reportSculptDetailLimit();
       active.work?.return(false);
       active.draft.geometry.dispose();
       if (refused) {
@@ -505,6 +581,7 @@ export function SculptPointer() {
         falloff: s.falloff,
         inverted: active.eraser || sample.altKey,
         pinch: s.pinch,
+        fillOpenings: s.fillOpenings,
         softenMask: brush === 'mask' && sample.shiftKey,
         grab,
         tangent,
@@ -563,6 +640,10 @@ export function SculptPointer() {
       }
     };
     const down = (event: PointerEvent, ended = false, replayed = false) => {
+      // A captured press cancels native focus transfer. Commit any pending
+      // radius edit and give Undo back to the viewport before reading settings.
+      if (!replayed && document.activeElement?.closest('.sculpt-controls'))
+        canvas.closest<HTMLElement>('.viewport')?.focus({ preventScroll: true });
       const state = useEditor.getState();
       const sculpt = state.sculpt;
       if (stroke && !stroke.released) {
@@ -815,6 +896,7 @@ export function SculptPointer() {
       discardWarm();
       clearSculptIncidence();
       scene.remove(...cursors, overlay);
+      openings.forEach((preview) => preview.dispose());
       cursorShape.dispose();
       cursorPaint.dispose();
       idleOverlay?.dispose();

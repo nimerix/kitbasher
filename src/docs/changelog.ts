@@ -20,6 +20,17 @@ export interface Release {
 // Newest first. Each title must be unique: it names the release's link.
 export const releases: Release[] = [
   {
+    date: '2026-12-20',
+    title: 'Spot heal in Sculpt',
+    changes: [
+      {
+        kind: 'new',
+        text: 'Click a dent, brush along a softened edge or cover an enclosed gap in one stroke. Turn off Fill openings to keep intentional holes open.',
+        guide: 'sculpt',
+      },
+    ],
+  },
+  {
     date: '2026-12-19',
     title: 'Select and export matching parts',
     changes: [

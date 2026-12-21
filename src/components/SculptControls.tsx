@@ -13,6 +13,7 @@ const brushes: Record<SculptBrush, string> = {
   ridge: 'Ridge',
   clay: 'Clay Buildup',
   inflate: 'Inflate/Deflate',
+  heal: 'Spot heal',
   mask: 'Mask',
 };
 
@@ -79,6 +80,16 @@ export function SculptControls() {
         ))}
       </div>
       <BrushSettings label="Radius" />
+      {brush === 'heal' && (
+        <label className="sculpt-check">
+          <input
+            type="checkbox"
+            checked={settings.fillOpenings}
+            onChange={(event) => patch('fillOpenings', event.target.checked)}
+          />
+          Fill openings
+        </label>
+      )}
       <NumberSetting
         label="Strength"
         value={settings.strength}
@@ -106,7 +117,12 @@ export function SculptControls() {
       <p className="field-help">
         {brush === 'mask'
           ? 'Drag to paint protection. Hold Alt to erase or Shift to soften.'
-          : 'Drag on the part to sculpt. Hold Shift to smooth.'}
+          : brush === 'heal'
+            ? 'Click a dent or drag along a soft edge. Include intact surface on both sides.'
+            : 'Drag on the part to sculpt. Hold Shift to smooth.'}
+        {brush === 'heal' && settings.fillOpenings
+          ? ' Cover the entire gap in one stroke to fill it.'
+          : ''}
         {['draw', 'crease', 'ridge', 'clay', 'inflate'].includes(brush)
           ? ' Hold Alt to invert.'
           : ''}

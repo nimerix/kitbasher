@@ -582,6 +582,11 @@ moves a patch, Crease carves a groove, Ridge raises and pinches an edge, and Smo
 clean up the surface. The brush adds mesh detail locally as needed. Adjust **Detail** to change
 the density.
 
+Use **Spot heal** to click a dent or drag along a softened edge. Set **Radius** wide enough to
+include intact surface on both sides. With **Fill openings** on, click inside a small hole or
+cover the whole gap in one stroke. The orange tint shows how much you have covered. Mask the
+rim or turn off **Fill openings** to preserve an intentional opening.
+
 - Hold **Alt** to invert an applicable brush and **Shift** for temporary smoothing.
 - Use **Mask** to protect areas. Hold **Alt** to erase protection or **Shift** to soften it.
   Masks stay with the active Sculpt session. Saved scenes contain the sculpted mesh.

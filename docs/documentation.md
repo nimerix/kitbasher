@@ -69,6 +69,9 @@ The optional `preview640` is a smaller WebP for a 640-pixel-wide slot.
 
 ### Miniature practice scenes
 
+- `spot-heal.kitbash` contains the practice tile before its diagonal gap is filled.
+  Regenerate the file and the matching image with
+  `node scripts/capture-sculpt-brushes.mjs --only=heal`.
 - `snap-guides.kitbash` uses Scout’s right shoulder and two targets on the torso.
   The documentation capture script builds it with `scripts/docs-snaps.mjs`.
   Moving the shoulder to X 22 seats the point at X 21.5 mm. Release it, move
@@ -117,7 +120,7 @@ fitting, and the scene workflow. They are explanatory diagrams, not screenshots.
 ## Sculpt brush examples
 
 With the development server running, use `node scripts/capture-sculpt-brushes.mjs` to
-regenerate the eight before-and-after images in `public/docs/images/sculpt/`. Each pair
+regenerate the nine before-and-after images in `public/docs/images/sculpt/`. Each pair
 uses the same viewport and lighting. The script selects the brush in the workbench,
 drags on a practice tile, and waits for the stroke to commit before capturing the result.
 Set `DOCS_CAPTURE_URL` to use another port or pass `--only=grab` to capture one brush.
