@@ -21,7 +21,16 @@ export type Tool =
   | 'sculpt';
 
 export type SculptBrush =
-  'draw' | 'grab' | 'smooth' | 'flatten' | 'crease' | 'ridge' | 'clay' | 'inflate' | 'mask';
+  | 'draw'
+  | 'grab'
+  | 'smooth'
+  | 'flatten'
+  | 'crease'
+  | 'ridge'
+  | 'clay'
+  | 'inflate'
+  | 'heal'
+  | 'mask';
 
 export interface SculptureSettings {
   brush: SculptBrush;

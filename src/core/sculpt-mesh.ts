@@ -18,6 +18,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { refitSpatialIndex } from './spatial-index';
 import { weldedVertexIndex } from './mesh-topology';
+import { fitHealingSurface, healReach, type HealSurface } from './sculpt-heal';
 import { directAttribute, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import type { SculptBrush } from './types';
 
@@ -312,6 +313,7 @@ function renderAttribute(name: string, source: Attribute) {
 }
 
 class Footprint {
+  heal?: HealSurface;
   readonly normal: Vector3;
   readonly tangent: Vector3;
   readonly cross: Vector3;
@@ -727,7 +729,7 @@ export class SculptMesh {
     return faces;
   }
 
-  private overlaps(id: number, footprint: Footprint, values?: Float32Array) {
+  private overlaps(id: number, footprint: Footprint, values?: Float32Array, readFlanks = false) {
     const index = this.geometry.index!.array;
     const start = id * 3;
     const a = this.facePoints[0],
@@ -744,7 +746,13 @@ export class SculptMesh {
     }
     const normal = this.faceEdges[0].subVectors(b, a).cross(this.faceEdges[1].subVectors(c, a));
     const facing = normal.dot(footprint.normal) * this.orientation;
-    return Number.isFinite(facing) && facing > 0 && footprint.overlaps(a, b, c);
+    // A pointer on a steep scratch wall may face away from the other wall.
+    // Only the read pass can cross it. Edits still require front-facing faces.
+    return (
+      Number.isFinite(facing) &&
+      (facing > 0 || (readFlanks && facing > -0.8 * normal.length())) &&
+      footprint.overlaps(a, b, c)
+    );
   }
 
   // The patch, sample and normal passes run sequentially. Share one stamp
@@ -760,7 +768,7 @@ export class SculptMesh {
     return { marks: this.marks, stamp: ++this.stamp };
   }
 
-  private *patch(footprint: Footprint, targetSquared: number) {
+  private *patch(footprint: Footprint, targetSquared: number, readFlanks = false) {
     let refine = false;
     const faces: number[] = [];
     let accepted = 0;
@@ -784,7 +792,7 @@ export class SculptMesh {
     for (let i = 0; i < queue.length; i++) {
       if (i && (i & batchMask) === 0) yield;
       const face = queue[i];
-      if (!this.overlaps(face, footprint, values)) continue;
+      if (!this.overlaps(face, footprint, values, readFlanks)) continue;
       // Keep accepted faces in the consumed prefix of the traversal queue.
       faces[accepted++] = face;
       // The overlap test has already transformed these points. Avoid a
@@ -1106,7 +1114,8 @@ export class SculptMesh {
   ) {
     const { hit, normal } = footprint;
     const sign = settings.inverted ? -1 : 1;
-    const height = this.faceEdges[0].subVectors(point, hit.point).dot(normal);
+    const relative = this.faceEdges[0].subVectors(point, hit.point);
+    const height = relative.dot(normal);
     const depth = settings.radius * strength;
     switch (settings.brush) {
       case 'draw':
@@ -1120,6 +1129,13 @@ export class SculptMesh {
         );
       case 'flatten':
         return normal.clone().multiplyScalar(-height * strength);
+      case 'heal': {
+        const surface = footprint.heal;
+        const offset = surface?.offset(relative.divideScalar(settings.radius)) ?? 0;
+        if (!surface || Math.abs(offset) < 1e-5 || Math.abs(offset) > 0.85)
+          return this.faceEdges[1].set(0, 0, 0);
+        return this.faceEdges[1].copy(surface.direction).multiplyScalar(depth * offset);
+      }
       case 'clay': {
         const layer = Math.max(0, settings.radius * 0.16 - sign * height);
         return normal
@@ -1449,6 +1465,52 @@ export class SculptMesh {
     }
   }
 
+  /** Check the whole fan, including the fixed side of the brush and mask
+   * borders. Back off a move if it would reverse or flatten a triangle. */
+  private *limitHealing(moves: SculptMove[]) {
+    const targets = new Map<number, Vector3>();
+    for (const { weld, local } of moves) targets.set(weld, local);
+    const position = this.attribute('position');
+    const a = new Vector3(),
+      b = new Vector3(),
+      c = new Vector3(),
+      before = new Vector3();
+    const read = (vertex: number, out: Vector3) => {
+      const target = targets.get(this.weldOf[vertex]);
+      return target ? out.copy(target) : out.fromBufferAttribute(position, vertex);
+    };
+    for (let pass = 0; pass <= 6; pass++) {
+      const reduce = new Set<number>();
+      const { marks, stamp } = this.visit(this.faceCount);
+      let count = 0;
+      for (const weld of targets.keys()) {
+        for (const id of this.incidentFaces(weld)) {
+          if (marks[id] === stamp) continue;
+          if ((++count & batchMask) === 0) yield;
+          marks[id] = stamp;
+          const face = this.face(id);
+          this.localFaceCross(id, before);
+          read(face[0], a);
+          const after = read(face[1], b).sub(a).cross(read(face[2], c).sub(a));
+          if (after.dot(before) >= 0.001 * before.lengthSq()) continue;
+          for (const vertex of face) reduce.add(this.weldOf[vertex]);
+        }
+      }
+      if (!reduce.size) return;
+      if (pass === 6) {
+        moves.length = 0;
+        return;
+      }
+      for (const weld of reduce) {
+        const target = targets.get(weld);
+        if (!target) continue;
+        target.lerp(a.fromBufferAttribute(position, this.representative[weld]), 0.5);
+        if (position.array instanceof Float32Array)
+          target.set(Math.fround(target.x), Math.fround(target.y), Math.fround(target.z));
+      }
+    }
+  }
+
   dab(settings: SculptDab): boolean {
     const work = this.dabWork(settings);
     let result = work.next();
@@ -1516,7 +1578,18 @@ export class SculptMesh {
       const patches = [];
       const targetSquared = target ** 2;
       for (const hit of hits) {
-        const footprint = new Footprint(hit, settings.radius, settings.aspect ?? 1);
+        let footprint: Footprint;
+        if (settings.brush === 'heal') {
+          const read = new Footprint(hit, settings.radius * healReach, 1);
+          const support = yield* this.patch(read, Infinity, true);
+          const surface = fitHealingSurface(hit.point, settings.radius, support.faces, (face) =>
+            this.face(face).map((vertex) => this.worldAt(vertex)),
+          );
+          if (!surface) continue;
+          const normal = surface.direction.clone().multiplyScalar(this.orientation);
+          footprint = new Footprint({ ...hit, normal }, settings.radius, 1);
+          footprint.heal = surface;
+        } else footprint = new Footprint(hit, settings.radius, settings.aspect ?? 1);
         const patch = yield* this.patch(footprint, targetSquared);
         patches.push({ footprint, ...patch, mirrored: hit === settings.mirror });
       }
@@ -1566,6 +1639,7 @@ export class SculptMesh {
         count++;
         sample(weld, footprint, weight, mirrored);
       }
+    if (settings.brush === 'heal' && moves.length) yield* this.limitHealing(moves);
     if (!moves.length && !masks.length) {
       if (splits.length) this.rollback(splits, groupCount);
       return false;
