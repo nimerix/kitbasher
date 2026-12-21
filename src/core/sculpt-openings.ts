@@ -9,6 +9,8 @@ interface RimEdge {
 }
 
 type Face = [number, number, number];
+export const maxRimEdges = 512;
+export const maxCoverageTriangles = 4096;
 
 export interface Opening {
   rim: RimEdge[];
@@ -17,6 +19,7 @@ export interface Opening {
   triangles: Face[];
   closed: boolean;
   uncovered?: Triangle[];
+  covered: Triangle[];
 }
 
 /** A long gap can take several dabs in one stroke. Keep the parts of the
@@ -35,14 +38,17 @@ export function coverOpening(opening: Opening, center: Vector3, radius: number) 
   while (pending.length) {
     const triangle = pending.pop()!;
     const { a, b, c } = triangle;
-    if (inside(a) && inside(b) && inside(c)) continue;
+    if (inside(a) && inside(b) && inside(c)) {
+      opening.covered.push(triangle);
+      continue;
+    }
     const ab = a.distanceToSquared(b),
       bc = b.distanceToSquared(c),
       ca = c.distanceToSquared(a);
     const longest = Math.max(ab, bc, ca);
     if (
       longest < r2 * 0.04 ||
-      left.length + pending.length >= 4096 ||
+      left.length + pending.length + opening.covered.length + 2 > maxCoverageTriangles ||
       !inside(triangle.closestPointToPoint(center, nearest))
     ) {
       left.push(triangle);
@@ -82,7 +88,7 @@ export function sculptOpenings(
       rim.push(edge);
       current = edge.to;
     } while (current !== start);
-    if (current !== start || rim.length < 3 || rim.length > 512) continue;
+    if (current !== start || rim.length < 3 || rim.length > maxRimEdges) continue;
     const patch = triangulate(
       rim,
       rim.map((e) => position(e.vertex)),
@@ -128,7 +134,14 @@ function triangulate(rim: RimEdge[], points: Vector3[]): Opening | undefined {
     covered += projected;
   }
   if (Math.abs(covered - area) > 1e-6 * area) return;
-  return { rim, points, triangles, bounds: new Box3().setFromPoints(points), closed: false };
+  return {
+    rim,
+    points,
+    triangles,
+    bounds: new Box3().setFromPoints(points),
+    closed: false,
+    covered: [],
+  };
 }
 
 /** Inset just the intersection tests. The patch must touch its rim, but
