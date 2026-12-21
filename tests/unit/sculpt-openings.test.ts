@@ -255,6 +255,16 @@ it('tracks a swept repair through the empty middle of a long split', () => {
   expectSolid(draft.finish()!);
 });
 
+it('keeps tracking coverage across a thin gap thirty times as long as it is wide', () => {
+  const source = openBlock((x, y) => Math.abs(x) < 1.5 && Math.abs(y) < 0.5);
+  const draft = new SculptMesh(source, new Matrix4().makeScale(10, 1, 1));
+  for (let i = -149; i <= 149; i++) {
+    if (dab(draft, ray(i / 10), { radius: 0.7 })) break;
+  }
+  expect(draft.pickOpening(ray())).toBeNull();
+  expectSolid(draft.finish()!);
+});
+
 it('does not fill the uncovered center of a gap after painting just the ends', () => {
   const source = openBlock((x, y) => Math.abs(x) < 1.5 && Math.abs(y) < 0.5);
   const draft = new SculptMesh(source, new Matrix4());

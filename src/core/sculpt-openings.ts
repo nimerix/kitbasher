@@ -12,6 +12,12 @@ type Face = [number, number, number];
 export const maxRimEdges = 512;
 export const maxCoverageTriangles = 4096;
 
+interface Piece {
+  triangle: Triangle;
+  painted?: boolean;
+  children?: [Piece, Piece];
+}
+
 export interface Opening {
   rim: RimEdge[];
   points: Vector3[];
@@ -19,48 +25,70 @@ export interface Opening {
   bounds: Box3;
   triangles: Face[];
   closed: boolean;
-  uncovered?: Triangle[];
+  coverage?: { roots: Piece[]; leaves: number };
   covered: Triangle[];
 }
 
-/** A long gap can take several dabs in one stroke. Keep the parts of the
- * proposed patch still outside the brush. Dropping a piece only when all
- * its corners fit also protects the unpainted middle of a wide opening. */
+/** Track coverage across a stroke. A triangle counts only when all its
+ * corners fit, so painting just the rim leaves the middle unfilled. */
 export function coverOpening(opening: Opening, center: Vector3, radius: number) {
   const { points, triangles } = opening;
   const r2 = radius * radius;
   const inside = (p: Vector3) => p.distanceToSquared(center) <= r2;
   if (points.every(inside)) return true;
-  const pending =
-    opening.uncovered ??
-    triangles.map(([a, b, c]) => new Triangle(points[a], points[b], points[c]));
-  const left: Triangle[] = [];
+  const coverage = (opening.coverage ??= {
+    roots: triangles.map(([a, b, c]) => ({
+      triangle: new Triangle(points[a], points[b], points[c]),
+    })),
+    leaves: triangles.length,
+  });
+  const painted: Triangle[] = [];
   const nearest = new Vector3();
-  while (pending.length) {
-    const triangle = pending.pop()!;
-    const { a, b, c } = triangle;
-    if (inside(a) && inside(b) && inside(c)) {
-      opening.covered.push(triangle);
-      continue;
+  function paint(piece: Piece): boolean {
+    const { triangle } = piece;
+    if (!piece.painted && !piece.children) {
+      const { a, b, c } = triangle;
+      if (inside(a) && inside(b) && inside(c)) piece.painted = true;
+      else {
+        if (
+          coverage.leaves >= maxCoverageTriangles ||
+          !inside(triangle.closestPointToPoint(center, nearest))
+        )
+          return false;
+        const ab = a.distanceToSquared(b),
+          bc = b.distanceToSquared(c),
+          ca = c.distanceToSquared(a);
+        const longest = Math.max(ab, bc, ca);
+        if (longest < r2 * 0.04) return false;
+        const [p, q, r] = ab === longest ? [a, b, c] : bc === longest ? [b, c, a] : [c, a, b];
+        const mid = p.clone().lerp(q, 0.5);
+        if (mid.equals(p) || mid.equals(q)) return false;
+        piece.children = [
+          { triangle: new Triangle(p, mid, r) },
+          { triangle: new Triangle(mid, q, r) },
+        ];
+        coverage.leaves++;
+      }
     }
-    const ab = a.distanceToSquared(b),
-      bc = b.distanceToSquared(c),
-      ca = c.distanceToSquared(a);
-    const longest = Math.max(ab, bc, ca);
-    if (
-      longest < r2 * 0.04 ||
-      left.length + pending.length + opening.covered.length + 2 > maxCoverageTriangles ||
-      !inside(triangle.closestPointToPoint(center, nearest))
-    ) {
-      left.push(triangle);
-      continue;
+    if (piece.children) {
+      const start = painted.length;
+      const left = paint(piece.children[0]);
+      const right = paint(piece.children[1]);
+      if (!left || !right) return false;
+      // Merge fully covered halves as the brush advances. A long gap
+      // only needs fine subdivision near the edge of the painted area.
+      painted.length = start;
+      piece.children = undefined;
+      piece.painted = true;
+      coverage.leaves--;
     }
-    const [p, q, r] = ab === longest ? [a, b, c] : bc === longest ? [b, c, a] : [c, a, b];
-    const mid = p.clone().lerp(q, 0.5);
-    pending.push(new Triangle(p, mid, r), new Triangle(mid, q, r));
+    painted.push(triangle);
+    return true;
   }
-  opening.uncovered = left;
-  return !left.length;
+  let complete = true;
+  for (const piece of coverage.roots) if (!paint(piece)) complete = false;
+  opening.covered = painted;
+  return complete;
 }
 
 /** Reverse the exposed edges so a patch uses each in the opposite
@@ -135,7 +163,8 @@ function improve(points: Vector3[], faces: Face[], normal: Vector3) {
     const twiceArea = area(i, j, k);
     return (u.dot(v) - u.dot(normal) * v.dot(normal)) / twiceArea;
   };
-  for (let pass = 0; pass < 32; pass++) {
+  // Resolving a long slot can take one pass per rim edge.
+  for (let pass = 0; pass < points.length; pass++) {
     let flipped = false;
     for (const { a, b, c, d, i, j } of diagonals(faces, points.length)) {
       if (!(cot(a, b, c) + cot(b, a, d) < -1e-6)) continue;
@@ -250,11 +279,18 @@ export function openingGuard(points: Vector3[], triangles: Face[]) {
     const triangle = new ExtendedTriangle();
     triangle.set(points[i], points[j], points[k]).getMidpoint(center);
     for (const point of [triangle.a, triangle.b, triangle.c]) point.lerp(center, 1e-7);
-    return triangle;
+    return { triangle, box: new Box3().setFromPoints([triangle.a, triangle.b, triangle.c]) };
   });
-  const intersects = (other: Triangle) =>
-    bounds.intersectsTriangle(other) &&
-    faces.some((triangle) => triangle.intersectsTriangle(other));
+  const otherBox = new Box3();
+  const intersects = (other: Triangle) => {
+    otherBox.makeEmpty().expandByPoint(other.a).expandByPoint(other.b).expandByPoint(other.c);
+    return (
+      bounds.intersectsBox(otherBox) &&
+      faces.some(
+        ({ triangle, box }) => box.intersectsBox(otherBox) && triangle.intersectsTriangle(other),
+      )
+    );
+  };
   return { bounds, intersects };
 }
 

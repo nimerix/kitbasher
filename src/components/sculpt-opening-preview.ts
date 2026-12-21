@@ -43,35 +43,35 @@ export function openingPreview() {
   group.add(edge, paint);
   group.visible = false;
   let current: Opening | undefined;
-  let count = 0;
+  let painted: Opening['covered'] | undefined;
   function show(opening?: Opening) {
     group.visible = !!opening && !opening.closed;
     if (!opening || opening.closed) {
       current = undefined;
+      painted = undefined;
       return;
     }
     if (opening !== current) {
       current = opening;
-      count = 0;
+      painted = undefined;
       opening.points.forEach((point, i) => point.toArray(rim.array, i * 3));
       rim.needsUpdate = true;
       edge.geometry.setDrawRange(0, opening.points.length);
     }
-    // Each piece of the opening is painted at most once in a stroke.
-    const first = count;
-    while (count < opening.covered.length) {
-      const { a, b, c } = opening.covered[count];
-      a.toArray(fill.array, count * 9);
-      b.toArray(fill.array, count * 9 + 3);
-      c.toArray(fill.array, count * 9 + 6);
-      count++;
-    }
-    if (count > first) {
-      fill.addUpdateRange(first * 9, (count - first) * 9);
+    if (painted === opening.covered) return;
+    painted = opening.covered;
+    painted.forEach(({ a, b, c }, i) => {
+      a.toArray(fill.array, i * 9);
+      b.toArray(fill.array, i * 9 + 3);
+      c.toArray(fill.array, i * 9 + 6);
+    });
+    if (painted.length) {
+      fill.clearUpdateRanges();
+      fill.addUpdateRange(0, painted.length * 9);
       fill.needsUpdate = true;
     }
-    paint.visible = count > 0;
-    paint.geometry.setDrawRange(0, count * 3);
+    paint.visible = painted.length > 0;
+    paint.geometry.setDrawRange(0, painted.length * 3);
   }
   function dispose() {
     group.removeFromParent();

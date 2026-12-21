@@ -205,13 +205,13 @@ export function SculptPointer() {
     let hover: Sample | null = null;
     let suppressClick = false;
     let clickTimer = 0;
-    const openings = cursors.map(() => openingPreview());
+    const openings: ReturnType<typeof openingPreview>[] = [];
     const hideCursor = () => {
       cursors.forEach((cursor) => (cursor.visible = false));
       openings.forEach((preview) => preview.show());
     };
     hideCursor();
-    scene.add(...cursors, overlay, ...openings.map((preview) => preview.group));
+    scene.add(...cursors, overlay);
 
     const setRay = (sample: Sample) => {
       const rect = canvas.getBoundingClientRect();
@@ -388,7 +388,6 @@ export function SculptPointer() {
     ) => {
       const cursor = cursors[i];
       cursor.visible = !!hit && !!tangent && radius > 0;
-      openings[i].show(cursor.visible ? hit?.opening : undefined);
       if (!hit || !tangent) return;
       cursor.position.copy(hit.point).addScaledVector(hit.normal, radius * 0.006);
       cursor.quaternion.setFromRotationMatrix(
@@ -399,6 +398,13 @@ export function SculptPointer() {
         ),
       );
       cursor.scale.set(radius, radius * aspect, radius);
+    };
+    const showOpening = (i: number, opening?: Hit['opening']) => {
+      if (opening && !openings[i]) {
+        openings[i] = openingPreview();
+        scene.add(openings[i].group);
+      }
+      openings[i]?.show(opening);
     };
     const displayMask = () => {
       const state = useEditor.getState();
@@ -458,6 +464,8 @@ export function SculptPointer() {
         const tangent = hit ? tangentAt(hit, angle) : undefined;
         const twin = hit && settings.symmetry ? mirror(hit, own, radius) : null;
         show(0, hit, radius, aspect, tangent);
+        showOpening(0, hit?.opening);
+        showOpening(1, twin?.opening === hit?.opening ? undefined : twin?.opening);
         show(
           1,
           twin,
