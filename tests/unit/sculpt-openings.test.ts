@@ -7,6 +7,7 @@ import {
   MeshBasicMaterial,
   PlaneGeometry,
   Raycaster,
+  Triangle,
   Vector3,
   type Intersection,
 } from 'three';
@@ -14,7 +15,8 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { describe, expect, it } from 'vitest';
 import { MeshBVH } from 'three-mesh-bvh';
 import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
-import { SculptMesh, type SculptDab } from '../../src/core/sculpt-mesh';
+import { sculptFaceLimit, SculptMesh, type SculptDab } from '../../src/core/sculpt-mesh';
+import { openingGuard } from '../../src/core/sculpt-openings';
 import { openBlock } from '../helpers/sculpt-heal';
 
 function expectSolid(geometry: BufferGeometry) {
@@ -129,6 +131,24 @@ describe('Spot heal openings', () => {
     expectSolid(draft.finish()!);
   });
 
+  it('keeps collinear rim vertices when the part is rotated', () => {
+    const source = openBlock((x, y) => Math.hypot(x, y) < 1.3);
+    const draft = new SculptMesh(source, new Matrix4().makeRotationZ(Math.PI / 4));
+    expect(dab(draft, ray(), { radius: 1.8 })).toBe(true);
+    expectSolid(draft.finish()!);
+  });
+
+  it('distinguishes contact at a curved rim from a surface crossing the gap', () => {
+    const source = openBlock((x, y) => Math.hypot(x, y) < 0.8).scale(1, 1, 0.5);
+    const p = source.getAttribute('position');
+    for (let i = 0; i < p.count; i++)
+      p.setZ(i, p.getZ(i) - 0.05 * (p.getX(i) ** 2 + p.getY(i) ** 2));
+    source.computeVertexNormals();
+    const draft = new SculptMesh(source, new Matrix4());
+    expect(dab(draft, ray(), { radius: 1.8 })).toBe(true);
+    expectSolid(draft.finish()!);
+  });
+
   it.each([-1, 1])('continues the curvature through an opening (sign %i)', (sign) => {
     const block = openBlock();
     const source = sign > 0 ? block : block.toNonIndexed();
@@ -208,6 +228,20 @@ describe('Spot heal openings', () => {
     expect(masked.finish()).toBeNull();
   });
 
+  it('reports when the patch would exceed the Sculpt triangle limit', () => {
+    const side = Math.ceil(Math.sqrt(sculptFaceLimit / 2)) + 1;
+    const sheet = new PlaneGeometry(side, side, side, side);
+    // Remove just the two triangles of the center cell.
+    const start = Math.floor(side / 2) * (side + 1) * 6;
+    const index = sheet.index!.array;
+    index.copyWithin(start, start + 6);
+    sheet.setIndex(new BufferAttribute(index.subarray(0, -6), 1));
+    const draft = new SculptMesh(sheet, new Matrix4());
+    expect(dab(draft, ray(0.25, -0.25), { radius: 1.5 })).toBe(false);
+    expect(draft.healingIssue).toBe('limit');
+    expect(draft.finish()).toBeNull();
+  });
+
   it('avoids capping the outside edge of a sheet', () => {
     const source = new PlaneGeometry(2, 2, 4, 4);
     const draft = new SculptMesh(source, new Matrix4());
@@ -273,22 +307,36 @@ it('does not fill the uncovered center of a gap after painting just the ends', (
   expect(draft.finish()).toBeNull();
 });
 
-it.each([true, false])(
-  'refuses to seal through another sheet inside the same mesh (indexed picking %s)',
-  (indexed) => {
+it('rejects a coplanar fold but allows adjacent triangles on a tilted patch', () => {
+  const point = (x: number, y: number) => new Vector3(32 + x, 32 + y, 32 + x + y);
+  const a = point(0, 0),
+    b = point(4, 0),
+    c = point(0, 4);
+  const guard = openingGuard([a, b, c], [[0, 1, 2]]);
+  expect(guard.intersects(new Triangle(a, c, point(1, 2)))).toBe(true);
+  expect(guard.intersects(new Triangle(a, c, point(-1, 2)))).toBe(false);
+});
+
+it.each([
+  { indexed: true, coplanar: false },
+  { indexed: false, coplanar: false },
+  { indexed: true, coplanar: true },
+])(
+  'refuses to seal through another sheet (indexed picking $indexed, coplanar $coplanar)',
+  ({ indexed, coplanar }) => {
     const source = openBlock().toNonIndexed();
     const positions = source.getAttribute('position');
     const values = Float32Array.from([
       ...positions.array,
       0.2,
       0.1,
-      0.9,
+      coplanar ? 1 : 0.9,
       0.25,
       0.2,
-      1.1,
+      coplanar ? 1 : 1.1,
       0.4,
       0.1,
-      1.1,
+      coplanar ? 1 : 1.1,
     ]);
     const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(values, 3));
     if (indexed) geometry.boundsTree = new MeshBVH(geometry, { indirect: true });

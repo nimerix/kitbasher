@@ -388,7 +388,7 @@ const identity = new Matrix4();
 export class SculptMesh {
   readonly geometry = new BufferGeometry();
   detailLimited = false;
-  healingIssue?: 'coverage' | 'mask' | 'obstructed' | 'radius';
+  healingIssue?: 'coverage' | 'mask' | 'obstructed' | 'radius' | 'limit';
 
   private readonly world: Matrix4;
   private readonly inverse: Matrix4;
@@ -1230,6 +1230,7 @@ export class SculptMesh {
     }
     if (this.faceCount + opening.triangles.length > sculptFaceLimit) {
       this.detailLimited = true;
+      this.healingIssue = 'limit';
       return false;
     }
     let shaped = yield* this.curveOpening(opening, settings);

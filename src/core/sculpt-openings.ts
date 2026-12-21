@@ -1,5 +1,4 @@
 import { Box3, Raycaster, ShapeUtils, Triangle, Vector2, Vector3 } from 'three';
-import { ExtendedTriangle } from 'three-mesh-bvh';
 
 interface RimEdge {
   vertex: number;
@@ -161,7 +160,9 @@ function improve(points: Vector3[], faces: Face[], normal: Vector3) {
   };
   const cot = (i: number, j: number, k: number) => {
     const twiceArea = area(i, j, k);
-    return (u.dot(v) - u.dot(normal) * v.dot(normal)) / twiceArea;
+    // A straight rim can produce a zero-area ear with either sign
+    // after projection. Its widest angle still needs a diagonal flip.
+    return (u.dot(v) - u.dot(normal) * v.dot(normal)) / Math.abs(twiceArea);
   };
   // Resolving a long slot can take one pass per rim edge.
   for (let pass = 0; pass < points.length; pass++) {
@@ -276,19 +277,53 @@ export function openingGuard(points: Vector3[], triangles: Face[]) {
   const bounds = new Box3().setFromPoints(points);
   const center = new Vector3();
   const faces = triangles.map(([i, j, k]) => {
-    const triangle = new ExtendedTriangle();
-    triangle.set(points[i], points[j], points[k]).getMidpoint(center);
+    const triangle = new Triangle().set(points[i], points[j], points[k]);
+    triangle.getMidpoint(center);
     for (const point of [triangle.a, triangle.b, triangle.c]) point.lerp(center, 1e-7);
     return { triangle, box: new Box3().setFromPoints([triangle.a, triangle.b, triangle.c]) };
   });
   const otherBox = new Box3();
+  const epsilon = 32 * Number.EPSILON * Math.max(bounds.min.length(), bounds.max.length());
+  const normal = new Vector3(),
+    axis = new Vector3();
+  const edges = () => [new Vector3(), new Vector3(), new Vector3()];
+  const left = edges(),
+    right = edges();
+  function crosses(p: Triangle, q: Triangle) {
+    function separated(direction: Vector3) {
+      const a = direction.dot(p.a),
+        b = direction.dot(p.b),
+        c = direction.dot(p.c);
+      const x = direction.dot(q.a),
+        y = direction.dot(q.b),
+        z = direction.dot(q.c);
+      const tolerance = epsilon * direction.manhattanLength();
+      return (
+        Math.min(a, b, c) > Math.max(x, y, z) + tolerance ||
+        Math.min(x, y, z) > Math.max(a, b, c) + tolerance
+      );
+    }
+    // Include the in-plane edge axes so a nearly coplanar pair still
+    // distinguishes adjacent rim faces from overlapping sheets.
+    function separatedByFace(t: Triangle, edges: Vector3[]) {
+      t.getNormal(normal);
+      if (separated(normal)) return true;
+      edges[0].subVectors(t.b, t.a);
+      edges[1].subVectors(t.c, t.b);
+      edges[2].subVectors(t.a, t.c);
+      for (const edge of edges) if (separated(axis.crossVectors(normal, edge))) return true;
+      return false;
+    }
+    if (separatedByFace(p, left) || separatedByFace(q, right)) return false;
+    for (const a of left)
+      for (const b of right) if (separated(axis.crossVectors(a, b))) return false;
+    return true;
+  }
   const intersects = (other: Triangle) => {
     otherBox.makeEmpty().expandByPoint(other.a).expandByPoint(other.b).expandByPoint(other.c);
     return (
       bounds.intersectsBox(otherBox) &&
-      faces.some(
-        ({ triangle, box }) => box.intersectsBox(otherBox) && triangle.intersectsTriangle(other),
-      )
+      faces.some(({ triangle, box }) => box.intersectsBox(otherBox) && crosses(triangle, other))
     );
   };
   return { bounds, intersects };

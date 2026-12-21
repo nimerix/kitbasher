@@ -518,16 +518,18 @@ export function SculptPointer() {
           refused = true;
         }
       }
-      if (accept && active.draft.detailLimited) useEditor.getState().reportSculptDetailLimit();
-      else if (accept && !active.changed && active.draft.healingIssue) {
+      if (accept && !active.changed && active.draft.healingIssue) {
         const messages = {
           coverage: 'Cover the whole opening in one stroke or increase Radius.',
           mask: 'Clear the mask from the rim to fill this opening.',
           obstructed: 'Another surface crosses this opening.',
           radius: 'Adjust Radius to include intact surface on both sides.',
+          limit:
+            'Filling this opening would exceed the Sculpt triangle limit. Try a decimated copy.',
         };
         useEditor.getState().notify(messages[active.draft.healingIssue], 'info');
-      }
+      } else if (accept && active.draft.detailLimited)
+        useEditor.getState().reportSculptDetailLimit();
       active.work?.return(false);
       active.draft.geometry.dispose();
       if (refused) {
