@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile } from 'node:fs/promises';
-import { BoxGeometry, PlaneGeometry, type BufferGeometry } from 'three';
+import { BoxGeometry, Mesh, PlaneGeometry, Raycaster, Vector3, type BufferGeometry } from 'three';
 import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { serializeGeometry } from '../../src/core/geometry';
 import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
@@ -50,6 +50,43 @@ async function chooseBrush(page: Page, name: string, mm: number) {
 const triangles = (page: Page) =>
   inStore(page, (state) => state.scene.parts[0].geometry.index!.count / 3);
 const strokes = (page: Page) => inStore(page, (state) => state.sculpt?.past.length);
+
+test('recovers a soft edge on the scanned plate without moving the rivets', async ({ page }) => {
+  const { scene } = await readSavedScene('public/docs/examples/riveted-plate.kitbash');
+  // Look down the bisector of the top and front faces. Their sharp
+  // intersection is now the line (x, 0, 0).
+  const plate = scene.parts[0].geometry.translate(0, -0.5, -2).rotateX(Math.PI / 4);
+  const edgeError = (geometry: BufferGeometry) => {
+    const mesh = new Mesh(geometry);
+    return [-1.5, -0.75, 0, 0.75, 1.5].map((x) => {
+      const ray = new Raycaster(new Vector3(x, 0, 1), new Vector3(0, 0, -1));
+      return Math.abs(ray.intersectObject(mesh)[0].point.z);
+    });
+  };
+  const before = edgeError(plate);
+  await start(page, plate);
+  await setRadius(page, 0.5);
+  await drag(page, [
+    [-2, 0, -0.08],
+    [2, 0, -0.08],
+  ]);
+  await expect.poll(() => strokes(page)).toBe(1);
+  const saving = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Save scene', exact: true }).click();
+  const result = (await readSavedScene(await (await saving).path())).scene.parts[0].geometry;
+  const after = edgeError(result);
+  for (let i = 0; i < before.length; i++) expect(after[i]).toBeLessThan(before[i] / 2);
+  const original = plate.getAttribute('position');
+  const repaired = result.getAttribute('position');
+  let checked = 0;
+  for (let i = 0; i < original.count; i++) {
+    const p = new Vector3().fromBufferAttribute(original, i);
+    if ((p.y + p.z) / Math.SQRT2 < 0.07) continue;
+    expect(new Vector3().fromBufferAttribute(repaired, i)).toEqual(p);
+    checked++;
+  }
+  expect(checked).toBeGreaterThan(0);
+});
 
 test('closes the practice scene gap and exports a closed STL', async ({ page }, testInfo) => {
   await page.goto('/docs/?guide=sculpt#spot-heal');
