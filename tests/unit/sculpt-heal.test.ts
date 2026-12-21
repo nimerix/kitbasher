@@ -1,6 +1,7 @@
-import { BufferGeometry, Matrix4, PlaneGeometry, Vector3 } from 'three';
+import { BufferGeometry, Matrix4, Mesh, PlaneGeometry, Raycaster, Vector3 } from 'three';
 import { describe, expect, it } from 'vitest';
 import { SculptMesh, type SculptDab } from '../../src/core/sculpt-mesh';
+import { softBox } from '../helpers/soft-edges';
 
 const identity = new Matrix4();
 const side = 32;
@@ -92,6 +93,31 @@ describe('Spot heal', () => {
 });
 
 describe('Spot heal sampling', () => {
+  it.each([false, true])(
+    'recovers a noisy scanned fillet toward the original corner (indexed %s)',
+    (indexed) => {
+      const source = softBox([4, 3, 2], 0.6, { step: 0.2, ripple: 0.04, noise: 0.008, indexed });
+      const toward = new Vector3(0, -1, -1).normalize();
+      for (const x of [-1.3, 0, 1.3]) {
+        const ray = new Raycaster(new Vector3(x, 5, 4), toward);
+        const hit = ray.intersectObject(new Mesh(source))[0];
+        const draft = new SculptMesh(source, identity);
+        expect(
+          draft.dab(
+            heal({
+              point: hit.point,
+              normal: hit.face!.normal,
+              face: hit.faceIndex!,
+              radius: 1.25,
+            }),
+          ),
+        ).toBe(true);
+        const repaired = ray.intersectObject(new Mesh(draft.finish()!))[0];
+        const corner = new Vector3(x, 3, 2);
+        expect(repaired.point.distanceTo(corner)).toBeLessThan(hit.point.distanceTo(corner) / 3);
+      }
+    },
+  );
   it('fills a pit supported by just the adjacent triangles of a coarse mesh', () => {
     const source = new PlaneGeometry(4, 4, 2, 2);
     source.getAttribute('position').setZ(4, -0.4);

@@ -19,27 +19,83 @@ function distance(plane: PlaneSample, point: Vector3) {
   return plane.normal.dot(point) - plane.normal.dot(plane.point);
 }
 
+function axes(direction: Vector3) {
+  const u = Math.abs(direction.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+  u.cross(direction).normalize();
+  return [u, new Vector3().crossVectors(direction, u)];
+}
+
 /** Vote for planes by both normal and height. A groove can have the
  * same normal as the intact surface on either side of it. */
 function flank(samples: PlaneSample[], exclude?: PlaneSample) {
-  let best: PlaneSample | undefined;
-  const stride = Math.ceil(samples.length / 48);
+  let seed: PlaneSample | undefined;
+  let best = 0;
+  const stride = Math.max(1, samples.length / 80);
   for (let i = 0; i < samples.length; i += stride) {
-    const seed = samples[i];
-    if (exclude && exclude.normal.dot(seed.normal) > 0.9) continue;
-    const point = new Vector3(),
-      normal = new Vector3();
-    let weight = 0;
+    const candidate = samples[Math.floor(i)];
+    if (exclude && exclude.normal.dot(candidate.normal) > 0.9) continue;
+    let vote = 0;
     for (const s of samples) {
-      if (s.normal.dot(seed.normal) < 0.993 || Math.abs(distance(seed, s.point)) > 0.04) continue;
-      normal.addScaledVector(s.normal, s.weight);
-      point.addScaledVector(s.point, s.weight);
-      weight += s.weight;
+      const dot = s.normal.dot(candidate.normal);
+      if (dot < 0.8) continue;
+      vote += (s.weight * (dot - 0.8)) / (1 + (distance(candidate, s.point) / 0.04) ** 2);
     }
-    if (weight > (best?.weight ?? 0))
-      best = { point: point.divideScalar(weight), normal: normal.normalize(), weight };
+    if (vote > best) {
+      seed = candidate;
+      best = vote;
+    }
   }
-  return best;
+  if (!seed) return;
+  // A single scan triangle can lean much more than its surface. Refit
+  // height from the supporting points, reducing the influence of the bevel.
+  const normal = seed.normal.clone(),
+    point = seed.point.clone();
+  const result = { normal, point, weight: 0 };
+  for (const width of [0.05, 0.025, 0.012]) {
+    const [u, v] = axes(normal);
+    const gram = new Float64Array(9);
+    const rhs = new Float64Array(3);
+    const mean = new Vector3();
+    for (const s of samples) {
+      const dot = s.normal.dot(normal);
+      if (dot < 0.8) continue;
+      const h = distance(result, s.point);
+      const weight = (s.weight * (dot - 0.8)) / (1 + (h / width) ** 2) ** 2;
+      const x = s.point.dot(u),
+        y = s.point.dot(v);
+      gram[0] += weight;
+      gram[1] += weight * x;
+      gram[2] += weight * y;
+      gram[4] += weight * x * x;
+      gram[5] += weight * x * y;
+      gram[8] += weight * y * y;
+      rhs[0] += weight * h;
+      rhs[1] += weight * h * x;
+      rhs[2] += weight * h * y;
+      mean.addScaledVector(s.point, weight);
+    }
+    const total = gram[0];
+    gram[3] = gram[1];
+    gram[6] = gram[2];
+    gram[7] = gram[5];
+    if (!solveLinearSystem(gram, rhs) || !(Math.hypot(rhs[1], rhs[2]) < 0.4)) break;
+    point.copy(mean).divideScalar(total);
+    normal.addScaledVector(u, -rhs[1]).addScaledVector(v, -rhs[2]).normalize();
+  }
+  // On manufactured surfaces the seed can already be exact. Keep it
+  // when most of the support agrees, so a bevel cannot tip a flat face.
+  let exact = 0;
+  for (const s of samples) {
+    if (s.normal.dot(normal) > 0.8 && Math.abs(distance(result, s.point)) < 0.045)
+      result.weight += s.weight;
+    if (s.normal.dot(seed.normal) > 0.999999 && Math.abs(distance(seed, s.point)) < 1e-5)
+      exact += s.weight;
+  }
+  if (exact > 0.6 * result.weight) {
+    normal.copy(seed.normal);
+    point.addScaledVector(normal, -distance(seed, point));
+  }
+  return result;
 }
 
 /** Along the angle bisector a convex edge is the lower of the two
@@ -63,9 +119,7 @@ function edgeSurface(a: PlaneSample, b: PlaneSample): HealSurface | undefined {
  * narrow scratch continuing through the sampling ring has little say.
  * With too few independent samples, fall back to a plane. */
 function curvedSurface(points: Vector3[], direction: Vector3): HealSurface | undefined {
-  const u = Math.abs(direction.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
-  u.cross(direction).normalize();
-  const v = new Vector3().crossVectors(direction, u);
+  const [u, v] = axes(direction);
   const rows: number[][] = [];
   const heights: number[] = [];
   const mean = new Vector3();
