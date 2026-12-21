@@ -12,6 +12,7 @@ const brushes = [
   ['crease', 'Crease', 0.85],
   ['clay', 'Clay Buildup', 1.1],
   ['inflate', 'Inflate/Deflate', 1.0],
+  ['heal', 'Spot heal', 0.9],
   ['mask', 'Mask', 0.9],
 ];
 const only = process.argv.find((arg) => arg.startsWith('--only='))?.slice(7);
@@ -42,6 +43,23 @@ try {
         noise: 0,
       });
       const position = geometry.getAttribute('position');
+      if (id === 'heal') {
+        // Remove a strip of the front surface, leaving a real gap to close.
+        const index = geometry.index.array;
+        const kept = [];
+        for (let i = 0; i < index.length; i += 3) {
+          const corners = [index[i], index[i + 1], index[i + 2]];
+          const x = corners.reduce((sum, v) => sum + position.getX(v), 0) / 3;
+          const y = corners.reduce((sum, v) => sum + position.getY(v), 0) / 3;
+          if (
+            corners.every((v) => position.getZ(v) > 0.49) &&
+            Math.hypot(x / 1.5, (y - x * 0.3) / 0.43) < 1
+          )
+            continue;
+          kept.push(...corners);
+        }
+        geometry.setIndex(kept);
+      }
       for (let i = 0; i < position.count; i++) {
         const x = position.getX(i),
           y = position.getY(i),
@@ -175,6 +193,20 @@ try {
           [-1.5, y, 0.5],
           [1.5, y, 0.5],
         ]);
+    } else if (id === 'heal') {
+      await stroke([
+        [-1.55, -0.465, 0.5],
+        [1.55, 0.465, 0.5],
+      ]);
+      expect(
+        await page.evaluate(async () => {
+          const { hasClosedEdges, weldedPositionIndex } =
+            await import('/src/core/mesh-topology.ts');
+          const geometry = window.captureEditor.getState().scene.parts[0].geometry;
+          const { indices, vertices } = weldedPositionIndex(geometry, 'exact');
+          return hasClosedEdges(indices, vertices);
+        }),
+      ).toBe(true);
     } else if (id === 'clay') {
       for (const y of [-0.55, 0, 0.55])
         await stroke([
