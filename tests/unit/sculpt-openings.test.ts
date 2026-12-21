@@ -1,0 +1,228 @@
+import {
+  BufferAttribute,
+  BufferGeometry,
+  Matrix4,
+  Mesh,
+  MeshBasicMaterial,
+  PlaneGeometry,
+  Raycaster,
+  Vector3,
+  type Intersection,
+} from 'three';
+import { describe, expect, it } from 'vitest';
+import { MeshBVH } from 'three-mesh-bvh';
+import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
+import { SculptMesh, type SculptDab } from '../../src/core/sculpt-mesh';
+import { openBlock } from '../helpers/sculpt-heal';
+
+function expectSolid(geometry: BufferGeometry) {
+  const { indices, vertices } = weldedPositionIndex(geometry, 'exact');
+  expect(hasClosedEdges(indices, vertices)).toBe(true);
+  const edges = new Set<number>();
+  for (let i = 0; i < indices.length; i++) {
+    const a = indices[i],
+      b = indices[i % 3 === 2 ? i - 2 : i + 1];
+    expect(a).not.toBe(b);
+    expect(edges.has(a * vertices + b)).toBe(false);
+    edges.add(a * vertices + b);
+  }
+}
+
+const ray = (x = 0, y = 0) => new Raycaster(new Vector3(x, y, 5), new Vector3(0, 0, -1));
+const settings = {
+  brush: 'heal',
+  strength: 1,
+  falloff: 'soft',
+  detail: 0.5,
+  minEdge: 0.04,
+  radius: 1,
+} as const;
+function dab(draft: SculptMesh, caster = ray(), patch: Partial<SculptDab> = {}) {
+  const hit = draft.pickOpening(caster);
+  expect(hit).toBeTruthy();
+  return draft.dab({ ...settings, ...hit!, ...patch });
+}
+
+describe('Spot heal openings', () => {
+  it.each([true, false])(
+    'closes an opening through its empty center and updates picking (indexed %s)',
+    (indexed) => {
+      const source = indexed ? openBlock() : openBlock().toNonIndexed();
+      const original = source.getAttribute('position').array.slice();
+      source.boundsTree = new MeshBVH(source, { indirect: true });
+      const draft = new SculptMesh(source, new Matrix4());
+      expect(dab(draft)).toBe(true);
+      expect(draft.pickOpening(ray())).toBeNull();
+      const mesh = new Mesh(draft.geometry, new MeshBasicMaterial());
+      const hits: Intersection[] = [];
+      draft.raycast(ray(), mesh, hits);
+      expect(hits[0].point.z).toBeCloseTo(1);
+      expect(hits[0].face!.normal.z).toBeCloseTo(1);
+      const result = draft.finish()!;
+      expectSolid(result);
+      expect(result.getAttribute('position').array).toEqual(original);
+      expect(source.getAttribute('position').array).toEqual(original);
+      expect(result.index!.count).toBe((source.index?.count ?? original.length / 3) + 6 * 3);
+      const after = new SculptMesh(result, new Matrix4());
+      expect(after.pickOpening(ray())).toBeNull();
+      const hit = hits[0];
+      expect(
+        after.dab({
+          ...settings,
+          point: hit.point,
+          normal: hit.face!.normal,
+          face: hit.faceIndex!,
+          brush: 'draw',
+        }),
+      ).toBe(true);
+      expectSolid(after.finish()!);
+    },
+  );
+
+  it('closes a concave gap from a visible point on its rim', () => {
+    const source = openBlock((x, y) => Math.abs(x) < 0.5 && Math.abs(y) < 0.5 && (x < 0 || y < 0));
+    const draft = new SculptMesh(source, new Matrix4());
+    const hit = ray(0.1, 0.1).intersectObject(new Mesh(source))[0];
+    expect(
+      draft.dab({ ...settings, point: hit.point, normal: hit.face!.normal, face: hit.faceIndex! }),
+    ).toBe(true);
+    expectSolid(draft.finish()!);
+  });
+
+  it('honors size, strength, protection and the fill switch', () => {
+    const source = openBlock();
+    const draft = new SculptMesh(source, new Matrix4());
+    expect(dab(draft, ray(), { radius: 0.6 })).toBe(false);
+    expect(dab(draft, ray(), { strength: 0 })).toBe(false);
+    expect(dab(draft, ray(), { fillOpenings: false })).toBe(false);
+    expect(draft.finish()).toBeNull();
+    const mask = new Float32Array(source.getAttribute('position').count);
+    const masked = new SculptMesh(source, new Matrix4(), mask.fill(1));
+    expect(dab(masked)).toBe(false);
+    expect(masked.finish()).toBeNull();
+  });
+
+  it('avoids capping the outside edge of a sheet', () => {
+    const source = new PlaneGeometry(2, 2, 4, 4);
+    const draft = new SculptMesh(source, new Matrix4());
+    expect(draft.pickOpening(ray())).toBeNull();
+    expect(
+      draft.dab({
+        ...settings,
+        point: new Vector3(),
+        normal: new Vector3(0, 0, 1),
+        face: 12,
+        radius: 4,
+      }),
+    ).toBe(false);
+    expect(draft.finish()).toBeNull();
+  });
+
+  it('preserves color and hard normals around a missing side and honors negative scale', () => {
+    const source = openBlock(() => true);
+    const pos = source.getAttribute('position');
+    const colors = new BufferAttribute(new Uint8Array(pos.count * 3).fill(129), 3, true);
+    source.setAttribute('color', colors);
+    source.addGroup(0, source.index!.count, 1);
+    const draft = new SculptMesh(source, new Matrix4().makeScale(-1, 1, 1));
+    expect(dab(draft, ray(), { radius: 3 })).toBe(true);
+    const output = draft.finish()!;
+    expectSolid(output);
+    const normal = output.getAttribute('normal');
+    expect(normal.count).toBeGreaterThan(pos.count);
+    expect(output.getAttribute('color').count).toBe(normal.count);
+    expect(output.getAttribute('color').array.every((value) => value === 129)).toBe(true);
+    for (let i = pos.count; i < normal.count; i++) expect(normal.getZ(i)).toBeCloseTo(1);
+    expect(output.groups.reduce((n, g) => n + g.count, 0)).toBe(output.index!.count);
+    expect(draft.getMask()).toHaveLength(normal.count);
+  });
+});
+
+it('tracks a swept repair through the empty middle of a long split', () => {
+  const source = openBlock((x, y) => Math.abs(x) < 1.5 && Math.abs(y) < 0.5);
+  const draft = new SculptMesh(source, new Matrix4());
+  for (let i = 0; i <= 10; i++) {
+    const changed = dab(draft, ray(-1.25 + i * 0.25), { radius: 0.61 });
+    if (i < 10) expect(changed).toBe(false);
+    else expect(changed).toBe(true);
+  }
+  expectSolid(draft.finish()!);
+});
+
+it('does not fill the uncovered center of a gap after painting just the ends', () => {
+  const source = openBlock((x, y) => Math.abs(x) < 1.5 && Math.abs(y) < 0.5);
+  const draft = new SculptMesh(source, new Matrix4());
+  expect(dab(draft, ray(-1.25), { radius: 0.9 })).toBe(false);
+  expect(dab(draft, ray(1.25), { radius: 0.9 })).toBe(false);
+  expect(draft.finish()).toBeNull();
+});
+
+it.each([true, false])(
+  'refuses to seal through another sheet inside the same mesh (indexed picking %s)',
+  (indexed) => {
+    const source = openBlock().toNonIndexed();
+    const positions = source.getAttribute('position');
+    const values = Float32Array.from([
+      ...positions.array,
+      0.2,
+      0.1,
+      0.9,
+      0.25,
+      0.2,
+      1.1,
+      0.4,
+      0.1,
+      1.1,
+    ]);
+    const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(values, 3));
+    if (indexed) geometry.boundsTree = new MeshBVH(geometry, { indirect: true });
+    const draft = new SculptMesh(geometry, new Matrix4());
+    expect(dab(draft)).toBe(false);
+    expect(draft.healingIssue).toBe('obstructed');
+    expect(draft.finish()).toBeNull();
+  },
+);
+
+it('targets one opening at a time, and closes a symmetric pair without double application', () => {
+  const source = openBlock((x, y) => Math.abs(Math.abs(x) - 1) < 0.5 && Math.abs(y) < 0.5);
+  const draft = new SculptMesh(source, new Matrix4());
+  const first = draft.pickOpening(ray(-1))!;
+  expect(draft.dab({ ...settings, ...first, mirror: first })).toBe(true);
+  expect(draft.pickOpening(ray(-1))).toBeNull();
+  expect(draft.pickOpening(ray(1))).toBeTruthy();
+  const half = draft.finish()!;
+  const next = new SculptMesh(half, new Matrix4());
+  expect(next.pickOpening(ray(-1))).toBeNull();
+  expect(dab(next, ray(1))).toBe(true);
+  expectSolid(next.finish()!);
+  const both = new SculptMesh(source, new Matrix4());
+  expect(dab(both, ray(-1), { mirror: both.pickOpening(ray(1))! })).toBe(true);
+  expectSolid(both.finish()!);
+});
+
+it('keeps a partially masked boundary open after a previous stroke split its rim', () => {
+  const source = openBlock();
+  const draft = new SculptMesh(source, new Matrix4());
+  const before = draft.pickOpening(ray())!;
+  const edge = ray(0.51, 0).intersectObject(new Mesh(source))[0];
+  expect(
+    draft.dab({
+      ...settings,
+      point: edge.point,
+      normal: edge.face!.normal,
+      face: edge.faceIndex!,
+      brush: 'mask',
+      radius: 0.4,
+      strength: 0.5,
+    }),
+  ).toBe(true);
+  expect(draft.pickOpening(ray())!.opening).not.toBe(before.opening);
+  const painted = draft.finish()!;
+  const masked = new SculptMesh(painted, new Matrix4(), draft.getMask());
+  expect(dab(masked)).toBe(false);
+  expect(masked.healingIssue).toBe('mask');
+  expect(masked.finish()).toBeNull();
+  masked.clearMask();
+  expect(dab(masked)).toBe(true);
+  expectSolid(masked.finish()!);
+});

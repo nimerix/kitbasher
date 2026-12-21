@@ -50,6 +50,7 @@ export interface SculptureSettings {
   tilt: boolean;
   twist: boolean;
   pinch: number;
+  fillOpenings: boolean;
   maskVisible: boolean;
 }
 

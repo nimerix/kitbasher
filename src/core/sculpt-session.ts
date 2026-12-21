@@ -117,6 +117,7 @@ export function sculptDefaults(
     tilt: false,
     twist: false,
     pinch: 0.5,
+    fillOpenings: true,
     maskVisible,
   };
 }

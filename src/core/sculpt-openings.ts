@@ -1,0 +1,175 @@
+import { Box3, Raycaster, ShapeUtils, Triangle, Vector2, Vector3 } from 'three';
+import { ExtendedTriangle } from 'three-mesh-bvh';
+
+interface RimEdge {
+  vertex: number;
+  to: number;
+  face: number;
+  normal: Vector3;
+}
+
+type Face = [number, number, number];
+
+export interface Opening {
+  rim: RimEdge[];
+  points: Vector3[];
+  bounds: Box3;
+  triangles: Face[];
+  closed: boolean;
+  uncovered?: Triangle[];
+}
+
+/** A long gap can take several dabs in one stroke. Keep the parts of the
+ * proposed patch still outside the brush. Dropping a piece only when all
+ * its corners fit also protects the unpainted middle of a wide opening. */
+export function coverOpening(opening: Opening, center: Vector3, radius: number) {
+  const { points, triangles } = opening;
+  const r2 = radius * radius;
+  const inside = (p: Vector3) => p.distanceToSquared(center) <= r2;
+  if (points.every(inside)) return true;
+  const pending =
+    opening.uncovered ??
+    triangles.map(([a, b, c]) => new Triangle(points[a], points[b], points[c]));
+  const left: Triangle[] = [];
+  const nearest = new Vector3();
+  while (pending.length) {
+    const triangle = pending.pop()!;
+    const { a, b, c } = triangle;
+    if (inside(a) && inside(b) && inside(c)) continue;
+    const ab = a.distanceToSquared(b),
+      bc = b.distanceToSquared(c),
+      ca = c.distanceToSquared(a);
+    const longest = Math.max(ab, bc, ca);
+    if (
+      longest < r2 * 0.04 ||
+      left.length + pending.length >= 4096 ||
+      !inside(triangle.closestPointToPoint(center, nearest))
+    ) {
+      left.push(triangle);
+      continue;
+    }
+    const [p, q, r] = ab === longest ? [a, b, c] : bc === longest ? [b, c, a] : [c, a, b];
+    const mid = p.clone().lerp(q, 0.5);
+    pending.push(new Triangle(p, mid, r), new Triangle(mid, q, r));
+  }
+  opening.uncovered = left;
+  return !left.length;
+}
+
+/** Reverse the exposed edges so a patch uses each in the opposite
+ * direction to the existing face. Only accept simple, unbranched loops. */
+export function sculptOpenings(
+  edges: Iterable<RimEdge & { from: number }>,
+  position: (vertex: number) => Vector3,
+) {
+  const outgoing = new Map<number, RimEdge>();
+  const incoming = new Set<number>();
+  const ambiguous = new Set<number>();
+  for (const edge of edges) {
+    if (outgoing.has(edge.from)) ambiguous.add(edge.from);
+    if (incoming.has(edge.to)) ambiguous.add(edge.to);
+    outgoing.set(edge.from, edge);
+    incoming.add(edge.to);
+  }
+  const openings: Opening[] = [];
+  for (const start of outgoing.keys()) {
+    const rim: RimEdge[] = [];
+    let current = start;
+    do {
+      const edge = outgoing.get(current);
+      if (!edge || ambiguous.has(current)) break;
+      outgoing.delete(current);
+      rim.push(edge);
+      current = edge.to;
+    } while (current !== start);
+    if (current !== start || rim.length < 3 || rim.length > 512) continue;
+    const patch = triangulate(
+      rim,
+      rim.map((e) => position(e.vertex)),
+    );
+    if (patch) openings.push(patch);
+  }
+  return openings;
+}
+
+/** Project onto the loop's area-weighted plane for triangulation but keep
+ * every original 3D corner. The outer border of a sheet points backwards. */
+function triangulate(rim: RimEdge[], points: Vector3[]): Opening | undefined {
+  const origin = points[0];
+  const normal = new Vector3();
+  const a = new Vector3(),
+    b = new Vector3();
+  for (let i = 1; i < points.length - 1; i++)
+    normal.add(a.subVectors(points[i], origin).cross(b.subVectors(points[i + 1], origin)));
+  const area = normal.length();
+  if (!(area > 0)) return;
+  normal.normalize();
+  let support = 0;
+  for (const edge of rim) {
+    const dot = normal.dot(edge.normal);
+    if (dot < -0.25 || !edge.normal.lengthSq()) return;
+    support += dot;
+  }
+  if (support < -1e-6) return;
+  const u = Math.abs(normal.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+  u.cross(normal).normalize();
+  const v = new Vector3().crossVectors(normal, u);
+  const contour = points.map((p) => {
+    const d = a.subVectors(p, origin);
+    return new Vector2(d.dot(u), d.dot(v));
+  });
+  const triangles = ShapeUtils.triangulateShape(contour, []) as Face[];
+  if (triangles.length !== points.length - 2) return;
+  let covered = 0;
+  for (const [i, j, k] of triangles) {
+    const cross = a.subVectors(points[j], points[i]).cross(b.subVectors(points[k], points[i]));
+    const projected = cross.dot(normal);
+    if (!(projected > area * 1e-10 && projected > 0.4 * cross.length())) return;
+    covered += projected;
+  }
+  if (Math.abs(covered - area) > 1e-6 * area) return;
+  return { rim, points, triangles, bounds: new Box3().setFromPoints(points), closed: false };
+}
+
+/** Inset just the intersection tests. The patch must touch its rim, but
+ * a separate surface in the opening would intersect the new faces. */
+export function openingGuard(points: Vector3[], triangles: Face[]) {
+  const bounds = new Box3().setFromPoints(points);
+  const center = new Vector3();
+  const faces = triangles.map(([i, j, k]) => {
+    const triangle = new ExtendedTriangle();
+    triangle.set(points[i], points[j], points[k]).getMidpoint(center);
+    for (const point of [triangle.a, triangle.b, triangle.c]) point.lerp(center, 1e-7);
+    return triangle;
+  });
+  const intersects = (other: Triangle) =>
+    bounds.intersectsTriangle(other) &&
+    faces.some((triangle) => triangle.intersectsTriangle(other));
+  return { bounds, intersects };
+}
+
+/** The missing triangles are pickable only by Spot heal. They never
+ * enter the scene or affect occlusion for other tools. */
+export function pickOpening(openings: Opening[], caster: Raycaster, orientation: number) {
+  const { ray, near, far } = caster;
+  let best = far;
+  let hit;
+  const point = new Vector3();
+  for (const opening of openings) {
+    if (opening.closed || !ray.intersectsBox(opening.bounds)) continue;
+    const { points, triangles, rim } = opening;
+    for (const [i, j, k] of triangles) {
+      const a = points[i],
+        b = points[j],
+        c = points[k];
+      if (!ray.intersectTriangle(a, b, c, false, point)) continue;
+      const distance = point.distanceTo(ray.origin);
+      if (distance < near || distance > best) continue;
+      const normal = Triangle.getNormal(a, b, c, new Vector3()).multiplyScalar(orientation);
+      if (normal.dot(ray.direction) >= 0) continue;
+      best = distance;
+      hit = { point: point.clone(), face: rim[i].face, normal, opening };
+    }
+  }
+  return hit ?? null;
+}
