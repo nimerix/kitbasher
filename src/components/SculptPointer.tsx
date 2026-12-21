@@ -516,6 +516,7 @@ export function SculptPointer() {
           coverage: 'Cover the whole opening in one stroke or increase Radius.',
           mask: 'Clear the mask from the rim to fill this opening.',
           obstructed: 'Another surface crosses this opening.',
+          radius: 'Adjust Radius to include intact surface on both sides.',
         };
         useEditor.getState().notify(messages[active.draft.healingIssue], 'info');
       }

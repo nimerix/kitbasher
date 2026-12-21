@@ -14,6 +14,7 @@ export interface HealSurface {
 }
 
 export const healReach = 1.6;
+export const maxHealOffset = 0.85;
 
 function distance(plane: PlaneSample, point: Vector3) {
   return plane.normal.dot(point) - plane.normal.dot(plane.point);
@@ -115,72 +116,106 @@ function edgeSurface(a: PlaneSample, b: PlaneSample): HealSurface | undefined {
   };
 }
 
-/** Fit height in a tangent frame. Reweight the observations so that a
- * narrow scratch continuing through the sampling ring has little say.
- * With too few independent samples, fall back to a plane. */
-export function curvedSurface(points: Vector3[], direction: Vector3): HealSurface | undefined {
+/** Measure heights around the dab in a tangent frame. The last three
+ * terms also let us model spheres and cylinders as implicit quadrics. */
+function sampleRing(points: Vector3[], direction: Vector3) {
   const [u, v] = axes(direction);
   const rows: number[][] = [];
   const heights: number[] = [];
   const mean = new Vector3();
-  for (const point of points) {
-    const x = point.dot(u),
-      y = point.dot(v);
+  for (const p of points) {
+    const x = p.dot(u),
+      y = p.dot(v),
+      h = p.dot(direction);
     const d = Math.hypot(x, y);
     if (d < 0.72 || d > healReach + 0.25) continue;
     mean.x += x / d;
     mean.y += y / d;
-    rows.push([1, x, y, x * x, x * y, y * y]);
-    heights.push(point.dot(direction));
+    rows.push([1, x, y, x * x, x * y, y * y, x * h, y * h, h * h]);
+    heights.push(h);
   }
-  // Avoid extrapolating from just one side of an open border.
-  if (rows.length < 3 || mean.length() > 0.55 * rows.length) return;
-  const n = rows.length >= 16 ? 6 : 3;
+  return { direction, u, v, rows, heights, bias: mean.length() / Math.max(1, rows.length) };
+}
+
+type Ring = ReturnType<typeof sampleRing>;
+
+function fitHeight(
+  { rows, heights }: Ring,
+  n: number,
+  regularization: number,
+  weights?: Float64Array,
+) {
   const q = new Float64Array(n);
   const system = new Float64Array(n * n);
-  const prediction = (row: number[]) => {
-    let result = 0;
-    for (let k = 0; k < n; k++) result += q[k] * row[k];
-    return result;
+  // Prefer a flat continuation when the ring leaves curvature undetermined.
+  for (let i = 3; i < n; i++) system[(n + 1) * i] = regularization * rows.length;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    for (let j = 0; j < n; j++) {
+      const w = (weights?.[i] ?? 1) * row[j];
+      q[j] += w * heights[i];
+      for (let k = 0; k < n; k++) system[n * j + k] += w * row[k];
+    }
+  }
+  if (solveLinearSystem(system, q) && q.every(Number.isFinite)) return q;
+}
+
+/** A cylinder can look like two planes at the sides of the brush. Only
+ * infer one continuous curve if the same branch fits the whole ring. */
+function smoothQuadric(ring: Ring): HealSurface | undefined {
+  const { direction, u, v, rows, heights, bias } = ring;
+  if (rows.length < 32 || bias > 0.75) return;
+  const q = fitHeight(ring, 9, 1e-11);
+  // A hyperbolic fit can describe two intersecting planes. Leave those
+  // to the flank fit instead of rounding over their intersection.
+  if (!q || Math.hypot(...q) > 1.5 || (q[3] + q[5]) * q[8] < -0.05) return;
+  const height = (x: number, y: number) => {
+    const c = q[0] + q[1] * x + q[2] * y + q[3] * x * x + q[4] * x * y + q[5] * y * y;
+    const b = 1 - q[6] * x - q[7] * y;
+    const disc = b * b - 4 * q[8] * c;
+    if (b < 0.2 || disc < 0.01) return Infinity;
+    // Rationalized root of q[8] * h² - b * h + c = 0, also valid for q[8] = 0.
+    return (2 * c) / (b + Math.sqrt(disc));
   };
+  let error = 0;
+  for (let i = 0; i < rows.length; i++) error += (height(rows[i][1], rows[i][2]) - heights[i]) ** 2;
+  if (error > 0.015 ** 2 * rows.length) return;
+  return { direction, offset: (p) => height(p.dot(u), p.dot(v)) - p.dot(direction) };
+}
+
+/** Downweight outliers when a scratch crosses the sampling ring.
+ * Avoid extrapolating a height from just one side of an open border. */
+function curvedSurface(ring: Ring): HealSurface | undefined {
+  const { direction, u, v, rows, heights, bias } = ring;
+  if (rows.length < 3 || bias > 0.55) return;
+  const n = rows.length >= 16 ? 6 : 3;
   const weights = new Float64Array(rows.length).fill(1);
   for (let pass = 0; pass < 4; pass++) {
-    q.fill(0);
-    system.fill(0);
-    // Prefer a flat continuation when the samples leave curvature undetermined.
-    for (let i = 3; i < n; i++) system[n * i + i] = 0.0001 * rows.length;
-    for (let i = 0; i < rows.length; i++) {
-      const row = rows[i];
-      for (let j = 0; j < n; j++) {
-        const w = weights[i] * row[j];
-        q[j] += w * heights[i];
-        for (let k = 0; k < n; k++) system[n * j + k] += w * row[k];
-      }
-    }
-    if (!solveLinearSystem(system, q) || !q.every(Number.isFinite)) return;
+    const q = fitHeight(ring, n, 0.0001, weights);
+    if (!q) return;
+    const height = (x: number, y: number) =>
+      q[0] + x * q[1] + y * q[2] + (n === 6 ? q[3] * x * x + q[4] * x * y + q[5] * y * y : 0);
     let good = 0;
     for (let i = 0; i < rows.length; i++) {
-      const residual = prediction(rows[i]) - heights[i];
+      const residual = height(rows[i][1], rows[i][2]) - heights[i];
       weights[i] = 1 / (1 + (residual / 0.025) ** 2);
       if (Math.abs(residual) < 0.055) good++;
     }
-    if (pass === 3 && good < 0.65 * rows.length) return;
+    if (pass === 3) {
+      if (
+        good < 0.65 * rows.length ||
+        Math.hypot(q[1], q[2]) > 0.8 ||
+        Math.abs(q[0]) > maxHealOffset
+      )
+        return;
+      return { direction, offset: (p) => height(p.dot(u), p.dot(v)) - p.dot(direction) };
+    }
   }
-  if (Math.hypot(q[1], q[2]) > 0.8 || Math.abs(q[0]) > 0.85) return;
-  return {
-    direction,
-    offset: (p) => {
-      const x = p.dot(u),
-        y = p.dot(v);
-      return (
-        q[0] +
-        x * q[1] +
-        y * q[2] +
-        (n === 6 ? q[3] * x * x + q[4] * x * y + q[5] * y * y : 0) -
-        p.dot(direction)
-      );
-    },
-  };
+}
+
+export function fitOpeningSurface(points: Vector3[], direction: Vector3) {
+  const ring = sampleRing(points, direction);
+  return smoothQuadric(ring) ?? curvedSurface(ring);
 }
 
 /** Read the intact area around the dab before subdividing or moving any
@@ -212,6 +247,13 @@ export function fitHealingSurface(
     axis.addScaledVector(normal, weight);
     total += weight;
   }
+  const alignment = total ? axis.length() / total : 0;
+  let ring: Ring | undefined;
+  if (alignment > 0.65 && alignment < 0.99999) {
+    ring = sampleRing(samples, axis.normalize());
+    const smooth = smoothQuadric(ring);
+    if (smooth) return smooth;
+  }
   const first = flank(planes);
   if (first && first.weight > total * 0.32) {
     const second = flank(planes, first);
@@ -219,18 +261,24 @@ export function fitHealingSurface(
       const edge = edgeSurface(first, second);
       if (edge) return edge;
     }
-    if (first.weight > total * 0.68) {
+    // The vertical sides of a pocket or a nearby outer edge contribute no area
+    // to the plane that would continue across the bottom.
+    const projected = planes.reduce(
+      (area, s) => area + s.weight * Math.max(0, s.normal.dot(first.normal)),
+      0,
+    );
+    if (first.weight > projected * 0.68) {
       // Prefer an exact plane across a slot. On a gentle curve the triangle
       // normals can be nearly parallel too, so check the heights separately.
       let flat = 0;
       for (const s of planes) if (Math.abs(distance(first, s.point)) < 0.001) flat += s.weight;
-      if (flat < total * 0.55) {
-        const surface = curvedSurface(samples, first.normal);
+      if (flat < projected * 0.55) {
+        const surface = curvedSurface(sampleRing(samples, first.normal));
         if (surface) return surface;
       }
       return { direction: first.normal, offset: (p) => -distance(first, p) };
     }
   }
-  if (!total || axis.length() < total * 0.65) return;
-  return curvedSurface(samples, axis.normalize());
+  if (alignment < 0.65) return;
+  return curvedSurface(ring ?? sampleRing(samples, axis.normalize()));
 }

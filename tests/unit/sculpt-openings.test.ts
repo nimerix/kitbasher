@@ -1,4 +1,5 @@
 import {
+  BoxGeometry,
   BufferAttribute,
   BufferGeometry,
   Matrix4,
@@ -9,6 +10,7 @@ import {
   Vector3,
   type Intersection,
 } from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { describe, expect, it } from 'vitest';
 import { MeshBVH } from 'three-mesh-bvh';
 import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
@@ -44,6 +46,44 @@ function dab(draft: SculptMesh, caster = ray(), patch: Partial<SculptDab> = {}) 
 }
 
 describe('Spot heal openings', () => {
+  it('raises the floor of a blind pocket without collapsing its vertical walls', () => {
+    const pocket = new BoxGeometry(1, 1, 0.5, 2, 2, 1).translate(0, 0, 0.75);
+    const index = pocket.index!.array;
+    const p = pocket.getAttribute('position');
+    const inside: number[] = [];
+    for (let i = 0; i < index.length; i += 3) {
+      const a = index[i],
+        b = index[i + 1],
+        c = index[i + 2];
+      if (p.getZ(a) === 1 && p.getZ(b) === 1 && p.getZ(c) === 1) continue;
+      inside.push(a, c, b);
+    }
+    pocket.setIndex(inside);
+    pocket.computeVertexNormals();
+    const source = mergeGeometries([openBlock(), pocket]);
+    expectSolid(source);
+    const draft = new SculptMesh(source, new Matrix4());
+    const caster = ray(0.02, 0.02);
+    expect(draft.pickOpening(caster)).toBeNull();
+    const hit = caster.intersectObject(new Mesh(source))[0];
+    expect(hit.point.z).toBeCloseTo(0.5);
+    expect(
+      draft.dab({
+        ...settings,
+        radius: 1.6,
+        point: hit.point,
+        normal: hit.face!.normal,
+        face: hit.faceIndex!,
+      }),
+    ).toBe(true);
+    const result = draft.finish()!;
+    expectSolid(result);
+    const mesh = new Mesh(result);
+    for (const x of [-0.49, 0, 0.49]) {
+      expect(ray(x).intersectObject(mesh)[0].point.z).toBeGreaterThan(0.995);
+    }
+  });
+
   it.each([true, false])(
     'closes an opening through its empty center and updates picking (indexed %s)',
     (indexed) => {

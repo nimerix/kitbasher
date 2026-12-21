@@ -1,4 +1,13 @@
-import { BufferGeometry, Matrix4, Mesh, PlaneGeometry, Raycaster, Vector3 } from 'three';
+import {
+  BufferGeometry,
+  CylinderGeometry,
+  Matrix4,
+  Mesh,
+  PlaneGeometry,
+  Raycaster,
+  SphereGeometry,
+  Vector3,
+} from 'three';
 import { describe, expect, it } from 'vitest';
 import { SculptMesh, type SculptDab } from '../../src/core/sculpt-mesh';
 import { softBox } from '../helpers/soft-edges';
@@ -79,8 +88,50 @@ describe('Spot heal', () => {
     const result = draft.finish()!;
     expect(pointAt(result, center).z).toBeCloseTo(-0.35 * 0.6, 3);
     expect(pointAt(result, center + side + 1)).toEqual(pointAt(source, center + side + 1));
-    expect(pointAt(result, center - side - 1).z).toBeGreaterThan(-0.21);
-    expect(pointAt(result, center - side - 1).z).toBeLessThan(-0.07);
+    expect(pointAt(result, center - side - 1).z).toBeCloseTo(-0.07, 3);
+    expect(pointAt(result, center - 6 * (side + 1)).z).toBeCloseTo(-0.21, 3);
+  });
+
+  it('fills a wide dent across the brush center without leaving a sunken ring', () => {
+    const source = tile((x, y) => (Math.hypot(x, y) <= 0.75 ? -0.6 : 0));
+    const draft = new SculptMesh(source, identity);
+    expect(draft.dab(heal({ point: pointAt(source, center) }))).toBe(true);
+    const result = draft.finish()!.getAttribute('position');
+    for (let i = 0; i < result.count; i++) expect(result.getZ(i)).toBeCloseTo(0, 5);
+  });
+
+  it.each(['sphere', 'cylinder'])('heals a dent without raising a ridge on a %s', (shape) => {
+    const sphere = shape === 'sphere';
+    const source = sphere
+      ? new SphereGeometry(3, 128, 64)
+      : new CylinderGeometry(3, 3, 6, 128, 64, true, Math.PI / 2);
+    const repair = () => {
+      const ray = new Raycaster(new Vector3(0.02, 0.02, 5), new Vector3(0, 0, -1));
+      const hit = ray.intersectObject(new Mesh(source))[0];
+      const draft = new SculptMesh(source, identity);
+      draft.dab(
+        heal({ radius: 1.25, point: hit.point, normal: hit.face!.normal, face: hit.faceIndex! }),
+      );
+      return draft.finish();
+    };
+    expect(repair()).toBeNull();
+    const p = source.getAttribute('position');
+    for (let i = 0; i < p.count; i++) {
+      const x = p.getX(i),
+        y = p.getY(i),
+        z = p.getZ(i);
+      if (z < 0) continue;
+      const noise = 0.008 * Math.sin(x * 181 + y * 18.33 + z * 117);
+      p.setZ(i, z + noise - Math.max(0, 0.25 - Math.hypot(x, y)));
+    }
+    source.computeVertexNormals();
+    const output = repair()!.getAttribute('position');
+    let error = 0;
+    for (let i = 0; i < output.count; i++) {
+      const r = Math.hypot(output.getX(i), sphere ? output.getY(i) : 0, output.getZ(i));
+      error = Math.max(error, Math.abs(r - 3));
+    }
+    expect(error).toBeLessThan(0.015);
   });
 
   it('leaves a clean, sparse plane unchanged, including its topology', () => {

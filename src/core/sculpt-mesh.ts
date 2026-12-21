@@ -19,7 +19,13 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { refitSpatialIndex } from './spatial-index';
 import { weldedVertexIndex } from './mesh-topology';
-import { curvedSurface, fitHealingSurface, healReach, type HealSurface } from './sculpt-heal';
+import {
+  fitOpeningSurface,
+  fitHealingSurface,
+  healReach,
+  maxHealOffset,
+  type HealSurface,
+} from './sculpt-heal';
 import {
   coverOpening,
   openingGuard,
@@ -382,7 +388,7 @@ const identity = new Matrix4();
 export class SculptMesh {
   readonly geometry = new BufferGeometry();
   detailLimited = false;
-  healingIssue?: 'coverage' | 'mask' | 'obstructed';
+  healingIssue?: 'coverage' | 'mask' | 'obstructed' | 'radius';
 
   private readonly world: Matrix4;
   private readonly inverse: Matrix4;
@@ -1062,7 +1068,11 @@ export class SculptMesh {
   private weight(footprint: Footprint, point: Vector3, settings: SculptDab) {
     const distance = footprint.distance(point);
     if (!(distance < 1)) return 0;
-    const weight = 1 - distance;
+    // Heal the entire center of a dent, then feather the outer half.
+    const weight =
+      footprint.heal && settings.falloff === 'soft'
+        ? Math.min(1, 2 * (1 - distance))
+        : 1 - distance;
     switch (settings.falloff) {
       case 'linear':
         return weight;
@@ -1196,7 +1206,7 @@ export class SculptMesh {
     const relative = (p: Vector3) => p.sub(center).divideScalar(radius);
     for (let i = 0; i < faces.length; i += step)
       for (const v of this.face(faces[Math.floor(i)])) samples.push(relative(this.worldAt(v)));
-    const surface = curvedSurface(samples, normal);
+    const surface = fitOpeningSurface(samples, normal);
     if (!surface) return;
     const target = Math.max(
       2 * settings.minEdge,
@@ -1388,7 +1398,7 @@ export class SculptMesh {
       case 'heal': {
         const surface = footprint.heal;
         const offset = surface?.offset(relative.divideScalar(settings.radius)) ?? 0;
-        if (!surface || Math.abs(offset) < 1e-5 || Math.abs(offset) > 0.85)
+        if (!surface || Math.abs(offset) < 5e-4 || Math.abs(offset) > maxHealOffset)
           return this.faceEdges[1].set(0, 0, 0);
         return this.faceEdges[1].copy(surface.direction).multiplyScalar(depth * offset);
       }
@@ -1760,7 +1770,12 @@ export class SculptMesh {
       for (const weld of reduce) {
         const target = targets.get(weld);
         if (!target) continue;
-        target.lerp(a.fromBufferAttribute(position, this.representative[weld]), 0.5);
+        // Leave a little height on vertical walls that would otherwise
+        // collapse exactly. Larger reversals need more conservative steps.
+        target.lerp(
+          a.fromBufferAttribute(position, this.representative[weld]),
+          pass === 0 ? 0.005 : 0.5,
+        );
         if (position.array instanceof Float32Array)
           target.set(Math.fround(target.x), Math.fround(target.y), Math.fround(target.z));
       }
@@ -1853,7 +1868,10 @@ export class SculptMesh {
           const surface = fitHealingSurface(hit.point, settings.radius, support.faces, (face) =>
             this.face(face).map((vertex) => this.worldAt(vertex)),
           );
-          if (!surface) continue;
+          if (!surface || Math.abs(surface.offset(origin)) > maxHealOffset) {
+            this.healingIssue = 'radius';
+            continue;
+          }
           const normal = surface.direction.clone().multiplyScalar(this.orientation);
           footprint = new Footprint({ ...hit, normal }, settings.radius, 1);
           footprint.heal = surface;
