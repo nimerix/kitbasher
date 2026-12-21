@@ -30,7 +30,7 @@ try {
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(new URL('/workbench/', baseURL).href);
     await page.locator('.part-select[title="Torso shell"]').waitFor();
-    await page.evaluate(async (id) => {
+    const practice = await page.evaluate(async (id) => {
       const urls = performance.getEntriesByType('resource').map((entry) => entry.name);
       const { useEditor } = await import(
         urls.find((url) => /\/src\/core\/store\.ts(?:\?.*)?$/.test(url))
@@ -80,7 +80,7 @@ try {
       const { presetLighting } = await import('/src/core/lighting.ts');
       state.setScene({
         lighting: { ...presetLighting('studio'), shadows: false },
-        name: 'Brush example',
+        name: id === 'heal' ? 'Spot heal practice' : 'Brush example',
         joints: [],
         parts: [
           {
@@ -100,12 +100,25 @@ try {
       state.select('tile');
       state.setView({ grid: false });
       window.captureEditor = useEditor;
+      if (id === 'heal') {
+        const { sceneFileBlob } = await import('/src/core/scene-file.ts');
+        const file = await sceneFileBlob(useEditor.getState().scene);
+        return Array.from(new Uint8Array(await file.arrayBuffer()));
+      }
     }, id);
+    if (practice)
+      await writeFile(
+        new URL('../public/docs/examples/spot-heal.kitbash', import.meta.url),
+        new Uint8Array(practice),
+      );
     await page
       .getByRole('toolbar', { name: 'Assembly tools' })
       .getByRole('button', { name: /^Sculpt\b/ })
       .click();
-    await page.getByRole('button', { name: label, exact: true }).click();
+    await page
+      .getByRole('group', { name: 'Brush', exact: true })
+      .getByRole('button', { name: label, exact: true })
+      .click();
     await page.addStyleTag({ content: '.camera-navigation { visibility: hidden }' });
     await page.waitForFunction(async () => {
       const urls = performance.getEntriesByType('resource').map((entry) => entry.name);

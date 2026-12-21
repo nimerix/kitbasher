@@ -573,6 +573,7 @@ export const assemblyGuides: DocArticle[] = [
     icon: 'paint',
     intro:
       'Select one visible, unlocked part and choose Sculpt. To smooth a shoulder pad without rounding its trim, paint the trim with Mask. Switch to Smooth and drag once across the rough face. Release, turn the part sideways and check the edge. Undo the stroke if the rim changed shape.',
+    practiceScene: './examples/spot-heal.kitbash',
     image: referenceImages.sculpt,
     sections: [
       {
@@ -702,6 +703,7 @@ export const assemblyGuides: DocArticle[] = [
         paragraphs: [
           'Click a dent or drag along a softened edge. Set Radius wide enough to reach intact surface on both sides. Spot heal uses that surface to estimate the missing shape. Lower Strength for a lighter pass.',
           'Fill openings is on by default. Hover over a hole to see its orange outline. Click inside if the brush covers the whole hole, or drag along a longer gap without releasing. The orange tint shows where you have brushed. Cover the entire opening, including its rim, in one stroke to close it.',
+          'To try the example below, open the practice scene and select Practice tile. Press 1 for the front view. Choose Sculpt, then Spot heal. Set Radius to 0.9 mm and drag from the lower left end of the gap to the upper right end.',
           'To keep a hole open, mask its rim or turn off Fill openings. Spot heal can patch a single enclosed opening with up to 512 rim edges. It leaves separate parts and hidden internal cavities alone.',
         ],
         image: {

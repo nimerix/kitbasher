@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
+import { readFile } from 'node:fs/promises';
 import { BoxGeometry, PlaneGeometry, type BufferGeometry } from 'three';
+import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { serializeGeometry } from '../../src/core/geometry';
 import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
 import { openBlock } from '../helpers/sculpt-heal';
@@ -26,22 +28,57 @@ async function start(page: Page, geometry: BufferGeometry, cover = false) {
       geometry: serializeGeometry(new BoxGeometry(2, 2, 0.25).translate(0, 0, 2)),
     });
   await openScene(page, { ...fixture, parts });
-  await page.locator('.part-select[title="Tile"]').click();
+  await chooseBrush(page, 'Tile', 1);
+}
+
+async function chooseBrush(page: Page, name: string, mm: number) {
+  await page.locator(`.part-select[title="${name}"]`).click();
   await page.keyboard.press('1');
   await page.keyboard.press('Home');
   await page
     .getByRole('toolbar', { name: 'Assembly tools' })
     .getByRole('button', { name: /^Sculpt\b/ })
     .click();
-  const brush = page.getByRole('button', { name: 'Spot heal', exact: true });
+  const brush = page
+    .getByRole('group', { name: 'Brush', exact: true })
+    .getByRole('button', { name: 'Spot heal', exact: true });
   await brush.click();
   await expect(brush).toHaveAttribute('aria-pressed', 'true');
-  await setRadius(page, 1);
+  await setRadius(page, mm);
 }
 
 const triangles = (page: Page) =>
   inStore(page, (state) => state.scene.parts[0].geometry.index!.count / 3);
 const strokes = (page: Page) => inStore(page, (state) => state.sculpt?.past.length);
+
+test('closes the practice scene gap and exports a closed STL', async ({ page }, testInfo) => {
+  await page.goto('/docs/?guide=sculpt#spot-heal');
+  const practice = page.waitForEvent('download');
+  await page.getByRole('link', { name: /Download practice scene/ }).click();
+  const path = testInfo.outputPath('spot-heal.kitbash');
+  await (await practice).saveAs(path);
+  const { scene } = await readSavedScene(path);
+  const before = weldedPositionIndex(scene.parts[0].geometry, 'exact');
+  expect(hasClosedEdges(before.indices, before.vertices)).toBe(false);
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  await page.getByLabel('Open Kitbasher scene').setInputFiles(path);
+  await page.getByRole('button', { name: 'Open scene', exact: true }).click();
+  await chooseBrush(page, 'Practice tile', 0.9);
+  await drag(page, [
+    [-1.55, -0.465, 0.5],
+    [1.55, 0.465, 0.5],
+  ]);
+  await expect.poll(() => strokes(page)).toBe(1);
+  await page.getByRole('button', { name: 'Export', exact: true }).click();
+  await page.getByRole('button', { name: /Print-ready geometry/ }).click();
+  const exporting = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Export assembly', exact: true }).click();
+  const bytes = await readFile(await (await exporting).path());
+  const exported = new STLLoader().parse(new Uint8Array(bytes).buffer);
+  const after = weldedPositionIndex(exported, 'exact');
+  expect(hasClosedEdges(after.indices, after.vertices)).toBe(true);
+});
 
 test('heals a hole at its empty center, cancels, undoes, redoes and saves the repair', async ({
   page,

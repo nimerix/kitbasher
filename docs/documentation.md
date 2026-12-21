@@ -69,6 +69,9 @@ The optional `preview640` is a smaller WebP for a 640-pixel-wide slot.
 
 ### Miniature practice scenes
 
+- `spot-heal.kitbash` contains the practice tile before its diagonal gap is filled.
+  Regenerate the file and the matching image with
+  `node scripts/capture-sculpt-brushes.mjs --only=heal`.
 - `snap-guides.kitbash` uses Scout’s right shoulder and two targets on the torso.
   The documentation capture script builds it with `scripts/docs-snaps.mjs`.
   Moving the shoulder to X 22 seats the point at X 21.5 mm. Release it, move
