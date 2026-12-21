@@ -89,6 +89,44 @@ describe('Spot heal openings', () => {
     expectSolid(draft.finish()!);
   });
 
+  it.each([-1, 1])('continues the curvature through an opening (sign %i)', (sign) => {
+    const block = openBlock();
+    const source = sign > 0 ? block : block.toNonIndexed();
+    const positions = source.getAttribute('position');
+    for (let i = 0; i < positions.count; i++) {
+      const height = 0.2 * (positions.getX(i) ** 2 + positions.getY(i) ** 2);
+      positions.setZ(i, positions.getZ(i) + sign * height);
+    }
+    source.computeVertexNormals();
+    source.boundsTree = new MeshBVH(source, { indirect: true });
+    const draft = new SculptMesh(source, new Matrix4().makeScale(sign, 1, 1));
+    const before = draft.pickOpening(ray())!;
+    expect(Math.abs(before.point.z - 1)).toBeGreaterThan(0.04);
+    expect(draft.dab({ ...settings, ...before })).toBe(true);
+    const repaired = draft.finish()!;
+    expectSolid(repaired);
+    const result = repaired.getAttribute('position');
+    expect(result.array.slice(0, positions.array.length)).toEqual(positions.array);
+    expect(result.count).toBeGreaterThan(positions.count);
+    expect(repaired.getAttribute('uv').count).toBe(result.count);
+    expect(draft.getMask()).toHaveLength(result.count);
+    const hit = ray().intersectObject(new Mesh(repaired))[0];
+    expect(hit.point.z).toBeCloseTo(1, 2);
+    expect(hit.face!.normal.z).toBeGreaterThan(0.95);
+    const after = new SculptMesh(repaired, new Matrix4());
+    expect(after.pickOpening(ray())).toBeNull();
+    expect(
+      after.dab({
+        ...settings,
+        brush: 'draw',
+        point: hit.point,
+        normal: hit.face!.normal,
+        face: hit.faceIndex!,
+      }),
+    ).toBe(true);
+    expectSolid(after.finish()!);
+  });
+
   it('does not target a neighboring gap just because it fits inside the brush', () => {
     const source = openBlock();
     const draft = new SculptMesh(source, new Matrix4());

@@ -99,6 +99,100 @@ export function sculptOpenings(
   return openings;
 }
 
+// Visit only internal diagonals. A pair of faces can change during the
+// walk, so leave any further work on those faces for the next pass.
+function* diagonals(triangles: Face[], count: number) {
+  const seen = new Map<number, { face: Face; index: number; tip: number }>();
+  const end = triangles.length;
+  for (let i = 0; i < end; i++) {
+    const face = triangles[i];
+    for (let k = 0; k < 3; k++) {
+      const a = face[k],
+        b = face[(k + 1) % 3],
+        c = face[(k + 2) % 3];
+      const previous = seen.get(b * count + a);
+      if (!previous) seen.set(a * count + b, { face, index: i, tip: c });
+      else if (triangles[previous.index] === previous.face) {
+        yield { a, b, c, d: previous.tip, i, j: previous.index };
+        if (triangles[i] !== face) break;
+      }
+    }
+  }
+}
+
+/** Ear clipping can leave narrow triangles along a curved rim. Flip
+ * non-Delaunay diagonals in the projected plane, keeping the rim fixed. */
+function improve(points: Vector3[], faces: Face[], normal: Vector3) {
+  const u = new Vector3(),
+    v = new Vector3(),
+    cross = new Vector3();
+  const area = (i: number, j: number, k: number) => {
+    u.subVectors(points[i], points[k]);
+    v.subVectors(points[j], points[k]);
+    return cross.crossVectors(u, v).dot(normal);
+  };
+  const cot = (i: number, j: number, k: number) => {
+    const twiceArea = area(i, j, k);
+    return (u.dot(v) - u.dot(normal) * v.dot(normal)) / twiceArea;
+  };
+  for (let pass = 0; pass < 32; pass++) {
+    let flipped = false;
+    for (const { a, b, c, d, i, j } of diagonals(faces, points.length)) {
+      if (!(cot(a, b, c) + cot(b, a, d) < -1e-6)) continue;
+      if (area(a, d, c) <= 0 || area(b, c, d) <= 0) continue;
+      faces[i] = [a, d, c];
+      faces[j] = [b, c, d];
+      flipped = true;
+    }
+    if (!flipped) break;
+  }
+}
+
+/** Refine only where a straight chord misses the surrounding surface.
+ * New points interpolate the two endpoints' attributes. All boundary
+ * positions and edges are shared with the original surface verbatim. */
+export function shapeOpening(
+  opening: Opening,
+  offset: (p: Vector3) => number,
+  target: number,
+  radius: number,
+  minEdge: number,
+) {
+  const { normal } = opening;
+  const points = opening.points.slice();
+  const triangles = opening.triangles.slice();
+  const parents: [number, number][] = [];
+  if (points.some((point) => Math.abs(offset(point)) > 0.03 * radius)) return;
+  for (let pass = 0; pass < 10 && parents.length < 128; pass++) {
+    const previous = points.length;
+    for (const { a, b, c, d, i, j } of diagonals(triangles, previous)) {
+      if (points[a].distanceToSquared(points[b]) < target * target) continue;
+      const mid = points[a].clone().lerp(points[b], 0.5);
+      const height = offset(mid);
+      if (Math.abs(height) < 0.002 * radius) continue;
+      if (!Number.isFinite(height) || Math.abs(height) > 0.5 * radius) return;
+      mid.addScaledVector(normal, height);
+      if (points.some((p) => p.distanceToSquared(mid) < minEdge * minEdge)) continue;
+      const m = points.length;
+      points.push(mid);
+      parents.push([a, b]);
+      triangles[i] = [a, m, c];
+      triangles[j] = [b, m, d];
+      triangles.push([m, b, c], [m, a, d]);
+      if (parents.length === 128) break;
+    }
+    if (previous === points.length) break;
+    improve(points, triangles, normal);
+  }
+  if (!parents.length) return;
+  const n = new Vector3();
+  for (const [a, b, c] of triangles) {
+    Triangle.getNormal(points[a], points[b], points[c], n);
+    if (n.dot(normal) < 0.4) return;
+  }
+  return { points, triangles, parents };
+}
+
 /** Project onto the loop's area-weighted plane for triangulation but keep
  * every original 3D corner. The outer border of a sheet points backwards. */
 function triangulate(rim: RimEdge[], points: Vector3[]): Opening | undefined {
@@ -127,6 +221,7 @@ function triangulate(rim: RimEdge[], points: Vector3[]): Opening | undefined {
   });
   const triangles = ShapeUtils.triangulateShape(contour, []) as Face[];
   if (triangles.length !== points.length - 2) return;
+  improve(points, triangles, normal);
   let covered = 0;
   for (const [i, j, k] of triangles) {
     const cross = a.subVectors(points[j], points[i]).cross(b.subVectors(points[k], points[i]));

@@ -118,7 +118,7 @@ function edgeSurface(a: PlaneSample, b: PlaneSample): HealSurface | undefined {
 /** Fit height in a tangent frame. Reweight the observations so that a
  * narrow scratch continuing through the sampling ring has little say.
  * With too few independent samples, fall back to a plane. */
-function curvedSurface(points: Vector3[], direction: Vector3): HealSurface | undefined {
+export function curvedSurface(points: Vector3[], direction: Vector3): HealSurface | undefined {
   const [u, v] = axes(direction);
   const rows: number[][] = [];
   const heights: number[] = [];
