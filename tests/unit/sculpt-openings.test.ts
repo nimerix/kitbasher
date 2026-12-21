@@ -89,6 +89,34 @@ describe('Spot heal openings', () => {
     expectSolid(draft.finish()!);
   });
 
+  it('does not target a neighboring gap just because it fits inside the brush', () => {
+    const source = openBlock();
+    const draft = new SculptMesh(source, new Matrix4());
+    const surface = (x: number) => {
+      const hit = ray(x).intersectObject(new Mesh(source))[0];
+      return { point: hit.point, normal: hit.face!.normal, face: hit.faceIndex! };
+    };
+    expect(draft.rimOpening(surface(0.51), 2)).toBe(draft.pickOpening(ray())!.opening);
+    expect(draft.rimOpening(surface(1.2), 2)).toBeUndefined();
+    draft.dab({ ...settings, ...surface(1.2), radius: 2 });
+    expect(draft.pickOpening(ray())).toBeTruthy();
+    const openFace = openBlock(() => true);
+    const side = new Raycaster(new Vector3(5, 0, 0.99), new Vector3(-1, 0, 0)).intersectObject(
+      new Mesh(openFace),
+    )[0];
+    const missingTop = new SculptMesh(openFace, new Matrix4());
+    expect(
+      missingTop.rimOpening(
+        {
+          point: side.point,
+          normal: side.face!.normal,
+          face: side.faceIndex!,
+        },
+        5,
+      ),
+    ).toBeUndefined();
+  });
+
   it('honors size, strength, protection and the fill switch', () => {
     const source = openBlock();
     const draft = new SculptMesh(source, new Matrix4());

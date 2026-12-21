@@ -15,6 +15,7 @@ export const maxCoverageTriangles = 4096;
 export interface Opening {
   rim: RimEdge[];
   points: Vector3[];
+  normal: Vector3;
   bounds: Box3;
   triangles: Face[];
   closed: boolean;
@@ -137,6 +138,7 @@ function triangulate(rim: RimEdge[], points: Vector3[]): Opening | undefined {
   return {
     rim,
     points,
+    normal,
     triangles,
     bounds: new Box3().setFromPoints(points),
     closed: false,

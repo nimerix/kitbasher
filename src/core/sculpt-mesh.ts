@@ -5,6 +5,7 @@ import {
   BufferGeometry,
   DynamicDrawUsage,
   FrontSide,
+  Line3,
   MathUtils,
   Matrix4,
   Mesh,
@@ -1116,6 +1117,36 @@ export class SculptMesh {
     return pickOpening(this.prepareOpenings(), caster, this.orientation);
   }
 
+  /** A stroke can start just outside a hole. Only snap to the rim on
+   * the touched face, never to a nearby opening on another surface. */
+  rimOpening(hit: SculptHit, radius: number) {
+    const openings = this.prepareOpenings();
+    if (!openings.length) return;
+    const corners = this.face(hit.face).map((v) => this.weldOf[v]);
+    const edge = new Line3();
+    const point = new Vector3();
+    let best = radius * 0.25;
+    let nearest: Opening | undefined;
+    for (const opening of openings) {
+      if (
+        opening.closed ||
+        opening.bounds.distanceToPoint(hit.point) > best ||
+        opening.normal.dot(hit.normal) * this.orientation < 0.5
+      )
+        continue;
+      for (let i = 0; i < opening.rim.length; i++) {
+        const { vertex, to } = opening.rim[i];
+        if (!corners.includes(this.weldOf[vertex]) && !corners.includes(to)) continue;
+        edge.set(opening.points[i], opening.points[(i + 1) % opening.points.length]);
+        const distance = edge.closestPointToPoint(hit.point, true, point).distanceTo(hit.point);
+        if (distance > best) continue;
+        nearest = opening;
+        best = distance;
+      }
+    }
+    return nearest;
+  }
+
   private *obstructed(patch: ReturnType<typeof openingGuard>) {
     const face = new Triangle();
     const position = this.attribute('position');
@@ -1732,28 +1763,19 @@ export class SculptMesh {
       for (const hit of hits) {
         let footprint: Footprint;
         if (settings.brush === 'heal') {
-          const openings = settings.fillOpenings !== false ? this.prepareOpenings() : [];
-          if (hit.opening) {
-            if (!openings.includes(hit.opening) || hit.opening.closed) continue;
-            if (!coverOpening(hit.opening, hit.point, settings.radius))
-              this.healingIssue = 'coverage';
-            else if (yield* this.fillOpening(hit.opening)) filled = true;
+          if (hit.opening && settings.fillOpenings === false) continue;
+          const hole =
+            settings.fillOpenings !== false
+              ? (hit.opening ?? this.rimOpening(hit, settings.radius))
+              : undefined;
+          if (hole) {
+            if (hole.closed || !this.prepareOpenings().includes(hole)) continue;
+            if (!coverOpening(hole, hit.point, settings.radius)) this.healingIssue = 'coverage';
+            else if (yield* this.fillOpening(hole)) filled = true;
             continue;
           }
           const read = new Footprint(hit, settings.radius * healReach, 1);
           const support = yield* this.patch(read, Infinity, true);
-          const hole = openings.find(
-            (candidate) =>
-              !candidate.closed &&
-              candidate.points.every(
-                (p) => p.distanceToSquared(hit.point) <= settings.radius ** 2,
-              ) &&
-              candidate.rim.some((edge) => support.faces.includes(edge.face)),
-          );
-          if (hole) {
-            if (yield* this.fillOpening(hole)) filled = true;
-            continue;
-          }
           const surface = fitHealingSurface(hit.point, settings.radius, support.faces, (face) =>
             this.face(face).map((vertex) => this.worldAt(vertex)),
           );

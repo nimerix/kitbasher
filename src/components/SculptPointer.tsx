@@ -272,6 +272,13 @@ export function SculptPointer() {
         if (opening && opening.point.distanceTo(ray.ray.origin) < distance) {
           result = opening;
           distance = opening.point.distanceTo(ray.ray.origin);
+        } else if (result && draft) {
+          const radius =
+            settings.radius *
+            (settings.pressureRadius && (stroke || exactOcclusion)
+              ? Math.max(0.08, pressure(sample, settings))
+              : 1);
+          result.opening = draft.rimOpening(result, radius);
         }
       }
       if (!result) return null;
@@ -327,7 +334,8 @@ export function SculptPointer() {
           150_000
       )
         acceleratedRaycast.call(mirrorMesh, ray, hits);
-      const twin = hit.opening ? (stroke?.draft ?? warm?.draft)?.pickOpening(ray) : null;
+      const draft = stroke?.draft ?? warm?.draft;
+      const twin = hit.opening ? draft?.pickOpening(ray) : null;
       ray.firstHitOnly = true;
       ray.far = Infinity;
       const closest = hits.reduce<Intersection | undefined>(
@@ -342,7 +350,12 @@ export function SculptPointer() {
         (!closest || twin.point.distanceToSquared(point) < closest.point.distanceToSquared(point))
       )
         return twin;
-      return closest ? hitFrom(closest, own) : null;
+      const result = closest ? hitFrom(closest, own) : null;
+      if (result && hit.opening) {
+        result.opening = draft?.rimOpening(result, radius);
+        if (!result.opening) return null;
+      }
+      return result;
     };
     const tangentAt = (hit: Hit, angle: number) => {
       get().camera.matrixWorld.extractBasis(right, new Vector3(), new Vector3());
