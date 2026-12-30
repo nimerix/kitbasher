@@ -153,10 +153,28 @@ const countPuts = () => {
   (window as unknown as { puts: typeof counts }).puts = counts;
   const put = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: [unknown, IDBValidKey?]) {
-    counts[this.name as keyof typeof counts]++;
-    return put.apply(this, args);
+    const request = put.apply(this, args);
+    // A store that rejects Blobs can abort the first batch and retry inline.
+    this.transaction.addEventListener('complete', () => counts[this.name as keyof typeof counts]++);
+    return request;
   };
 };
+
+// The read-failure fixtures intercept Blob reads. Some temporary IndexedDB
+// stores only accept inline bytes, so expose those same bytes as a Blob.
+function readMeshesAsBlobs(onlyKey?: string) {
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    if (this.name === 'geometries' && (!onlyKey || key === onlyKey)) {
+      request.addEventListener('success', () => {
+        const record = request.result;
+        if (record?.data instanceof ArrayBuffer) record.data = new Blob([record.data]);
+      });
+    }
+    return request;
+  };
+}
 const puts = (page: Page) =>
   page.evaluate(() => (window as unknown as { puts: { scenes: number; geometries: number } }).puts);
 const saved = (page: Page) =>
@@ -246,6 +264,7 @@ test('a slow startup read leaves the workbench visible and respects newer edits'
   await page.goto('/workbench/');
   await expect.poll(async () => (await puts(page)).geometries).toBe(15);
   await saved(page);
+  await page.addInitScript(readMeshesAsBlobs);
   await page.addInitScript(() => {
     const original = Blob.prototype.arrayBuffer;
     const release = new Promise<void>((resolve) =>
@@ -277,6 +296,7 @@ test('a failed startup read preserves the previous save until another edit', asy
   await expect.poll(async () => (await puts(page)).geometries).toBe(15);
   await saved(page);
   const before = await storedRecovery(page);
+  await page.addInitScript(readMeshesAsBlobs);
   await page.addInitScript(() => {
     const original = Blob.prototype.arrayBuffer;
     Blob.prototype.arrayBuffer = function () {
@@ -339,13 +359,11 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await saved(page);
-  const result = await page.evaluate(async () => {
+  const { transactions, legacyKey } = await page.evaluate(async () => {
     const recoveryPath = '/src/core/recovery.ts';
     const storePath = '/src/core/store.ts';
     const geometryPath = '/src/core/geometry.ts';
-    const { saveRecovery, readRecovery }: typeof import('../../src/core/recovery') = await import(
-      recoveryPath
-    );
+    const { saveRecovery }: typeof import('../../src/core/recovery') = await import(recoveryPath);
     const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
     const { deserializeGeometry }: typeof import('../../src/core/geometry') = await import(
       geometryPath
@@ -367,22 +385,25 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
     };
     await saveRecovery(scene);
     // Simulate an older save that stored even a single triangle in a Blob.
-    await new Promise<void>((resolve, reject) => {
+    const key = scene.parts[1].geometry.uuid;
+    const legacyKey = await new Promise<string | null>((resolve, reject) => {
       const open = indexedDB.open('kitbasher-workbench');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result;
         const tx = db.transaction('geometries', 'readwrite');
         const store = tx.objectStore('geometries');
-        const key = scene.parts[1].geometry.uuid;
         const get = store.get(key);
         get.onsuccess = () => {
           const record = get.result;
           if (!(record.data instanceof ArrayBuffer)) return tx.abort();
           store.put({ ...record, data: new Blob([record.data]) }, key);
         };
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(tx.error ?? new Error('Expected inline bytes'));
+        tx.oncomplete = () => resolve(null);
+        tx.onabort = () => {
+          if (tx.error?.name === 'UnknownError' && /blob/i.test(tx.error.message)) resolve(key);
+          else reject(tx.error ?? new Error('Expected inline bytes'));
+        };
         db.close();
       };
     });
@@ -398,9 +419,15 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
     } finally {
       IDBDatabase.prototype.transaction = original;
     }
+    return { transactions, legacyKey };
+  });
+  expect(transactions).toBe(1);
+  if (legacyKey) await page.evaluate(readMeshesAsBlobs, legacyKey);
+  const result = await page.evaluate(async () => {
+    const recoveryPath = '/src/core/recovery.ts';
+    const { readRecovery }: typeof import('../../src/core/recovery') = await import(recoveryPath);
     const parts = (await readRecovery())!.scene.parts;
     return {
-      transactions,
       moved: parts[0].position,
       shared: parts[0].geometry === parts[2].geometry,
       distinct: parts[0].geometry !== parts[1].geometry,
@@ -411,7 +438,6 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
     };
   });
   expect(result).toEqual({
-    transactions: 1,
     moved: [7, 2, 3],
     shared: true,
     distinct: true,
@@ -423,12 +449,19 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
   });
 });
 
-test('recovers after IndexedDB rejects Blobs and keeps later batches inline in this tab', async ({
-  page,
-}) => {
+async function openWithFreshStoragePolicy(page: Page) {
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await saved(page);
+  // Start with committed meshes and reset any inline fallback learned while saving the sample.
+  await page.reload();
+  await saved(page);
+}
+
+test('recovers after IndexedDB rejects Blobs and keeps later batches inline in this tab', async ({
+  page,
+}) => {
+  await openWithFreshStoragePolicy(page);
   const result = await page.evaluate(async () => {
     const recoveryPath = '/src/core/recovery.ts';
     const storePath = '/src/core/store.ts';
@@ -485,9 +518,7 @@ test('recovers after IndexedDB rejects Blobs and keeps later batches inline in t
 test('a failed inline retry and an oversized Blob both preserve the preceding save', async ({
   page,
 }) => {
-  await page.goto('/workbench/');
-  await expect(page.locator('canvas')).toBeVisible();
-  await saved(page);
+  await openWithFreshStoragePolicy(page);
   const before = await storedRecovery(page);
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
@@ -621,9 +652,7 @@ test('a failed mesh write keeps the previous save and recovers later', async ({ 
 });
 
 test('never stores or downloads a file the browser cannot read back', async ({ page }) => {
-  await page.goto('/workbench/');
-  await expect(page.locator('canvas')).toBeVisible();
-  await saved(page);
+  await openWithFreshStoragePolicy(page);
   const before = await storedRecovery(page);
   await page.evaluate(() => {
     const arrayBuffer = Blob.prototype.arrayBuffer;
