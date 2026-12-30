@@ -1194,6 +1194,7 @@ export function RefinePointerController({ pressed }: { pressed: () => boolean })
       letGo(d);
     };
     const cancel = (event: PointerEvent) => {
+      if (event.pointerType === 'touch') touchedMode = null;
       if (gesture && !gesture.waiting && event.pointerId === gesture.pointer) discard();
     };
     const lost = (event: PointerEvent) => {
@@ -1365,8 +1366,10 @@ export function RefinePointerController({ pressed }: { pressed: () => boolean })
     let pressX: [number, number] = [0, 0];
     /** Where the last primary press went down, for telling a click from a drag. */
     let pressAt: [number, number] = [0, 0];
+    let touchedMode: HTMLButtonElement | null = null;
     let unpress: (() => void) | null = null;
     const clearPress = () => {
+      touchedMode = null;
       pressedProposal = null;
       unpress?.();
       unpress = null;
@@ -1375,6 +1378,13 @@ export function RefinePointerController({ pressed }: { pressed: () => boolean })
     // the press, and before the camera does.
     const down = (event: PointerEvent) => {
       clearPress();
+      if (
+        gesture &&
+        event.pointerType === 'touch' &&
+        event.target instanceof Element &&
+        canvas().hasPointerCapture(gesture.pointer)
+      )
+        touchedMode = event.target.closest<HTMLButtonElement>('.refine-modes button');
       cancelledPointer = null;
       if (event.button === 0) pressAt = [event.clientX, event.clientY];
       if (gesture?.waiting && event.button === 0 && canvas().contains(event.target as Node))
@@ -1435,6 +1445,21 @@ export function RefinePointerController({ pressed }: { pressed: () => boolean })
       });
     };
     const click = (event: MouseEvent) => {
+      // Mouse capture can redirect a second pointer's tap to the canvas.
+      // Forward only an actual click still over the mode button the touch pressed.
+      if (
+        touchedMode &&
+        gesture &&
+        !gesture.waiting &&
+        canvas().contains(event.target as Node) &&
+        touchedMode.contains(document.elementFromPoint(event.clientX, event.clientY))
+      ) {
+        event.stopImmediatePropagation();
+        const button = touchedMode;
+        clearPress();
+        button.click();
+        return;
+      }
       if (swallowing && canvas().contains(event.target as Node)) {
         event.stopImmediatePropagation();
         return;
