@@ -2857,6 +2857,29 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     expect(session().selected).toEqual([]);
   });
 
+  it('prefers the exact triangle list and settings over the same surface area', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    const region = (triangles: number[], strength = 1): RefineProposal => ({
+      type: 'region',
+      input: { ...session().region, strength, triangles: Uint32Array.from(triangles) },
+    });
+    const { finish } = holdDetect();
+    const initial = editor().detectRefine();
+    finish([region([0, 1, 2, 3])]);
+    await initial;
+    editor().selectRefine([session().features[0].id]);
+    const again = editor().detectRefine();
+    finish([
+      region([1, 0, 2, 3]),
+      region([0, 1, 2, 3], 0.4),
+      region([0, 1, 2, 3, 4]),
+      region([0, 1, 2, 3]),
+    ]);
+    await again;
+    expect(session().selected).toEqual([session().features[3].id]);
+  });
+
   it('tells the user when leaving discards work they made, and only then', async () => {
     const notice = 'Refinement discarded. Use Apply to keep it.';
     const cases: [string, () => Promise<void> | void, boolean][] = [

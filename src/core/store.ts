@@ -8225,6 +8225,7 @@ const repeatedEdgeShare = 0.8,
  * length, or a region mostly inside another by area.
  */
 function repeatsKept(proposal: RefineProposal, kept: RefineFeature[], mesh: RefineMesh) {
+  if (!kept.length) return false;
   if (proposal.type === 'region')
     return kept.some(
       (f) =>
@@ -8274,8 +8275,21 @@ function counterparts(replaced: RefineFeature[], found: RefineFeature[], mesh: R
 }
 
 /** Whether a new detection is the very proposal it replaces. */
-const identical = (old: RefineProposal, next: RefineProposal) =>
-  JSON.stringify(old) === JSON.stringify(next);
+function identical(old: RefineProposal, next: RefineProposal) {
+  if (old.type !== next.type) return false;
+  if (old.type === 'region' && next.type === 'region') {
+    // A single surface can span most of a scan. Compare its triangle IDs
+    // directly and only stringify the settings, preserving their key order.
+    const a = old.input.triangles,
+      b = next.input.triangles;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    const settings = (p: RefineProposal) =>
+      JSON.stringify({ ...p, input: { ...p.input, triangles: null } });
+    return settings(old) === settings(next);
+  }
+  return JSON.stringify(old) === JSON.stringify(next);
+}
 
 /**
  * Whether a new detection repeats one it replaces, each covering the other: edges whose guides
@@ -8298,9 +8312,14 @@ function sameDetection(old: RefineProposal, next: RefineProposal, mesh: RefineMe
 
 /** Whether at least repeatedEdgeShare of `samples` lie within repeatedEdge of `curve`. */
 function mostlyNear(samples: Vec3[], curve: Pick<EdgeCurve, 'points' | 'closed'>) {
+  const required = samples.length * repeatedEdgeShare;
   let near = 0;
-  for (const p of samples) if (distanceToCurve(curve, p) <= repeatedEdge) near++;
-  return near >= samples.length * repeatedEdgeShare;
+  for (let i = 0; i < samples.length; i++) {
+    if (distanceToCurve(curve, samples[i]) <= repeatedEdge) {
+      if (++near >= required) return true;
+    } else if (near + samples.length - i - 1 < required) return false;
+  }
+  return near >= required;
 }
 
 /** The share of the area of `triangles` that lies in `other`. */
