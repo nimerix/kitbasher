@@ -44,6 +44,25 @@ export const draftSkippedHint = (limit: number) =>
 /** What a region's Auto shape fitted, or null when nothing was fitted. */
 export const fittedLabel = (fitted: RegionSolve['fitted']) => (fitted ? `Fits a ${fitted}` : null);
 
+/** A region can store one manual Blend. Separate regions can each keep their own. */
+export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved'> | null)[]) {
+  let mixedBlend = false;
+  let missing = 0;
+  let total = 0;
+  for (const solve of solves) {
+    if (!solve) continue;
+    let blend: number | undefined;
+    for (const patch of solve.resolved) {
+      total++;
+      // Smooth has no fitted shape, but a successful patch still has resolved settings.
+      if (!patch) missing++;
+      else if (blend === undefined) blend = patch.blend;
+      else if (patch.blend !== blend) mixedBlend = true;
+    }
+  }
+  return { mixedBlend, missing, total };
+}
+
 export const endLabels = { auto: 'Auto', taper: 'Fade', hold: 'Hold' } as const;
 
 /** The Auto choice of an end, naming what the solve chose once there is one. */

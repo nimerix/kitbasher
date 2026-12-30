@@ -46,6 +46,7 @@ import {
   manualStarts,
   piecesWarning,
   refineTargets,
+  regionPatchSummary,
   shared,
   skippedWarning,
   targetKey,
@@ -66,6 +67,7 @@ const panelView = (refine: RefineSession | null) =>
     model: refine.model,
     // A new draft means new solves to show, such as a fitted shape or an Auto end.
     draft: refine.draft,
+    draftSkipped: refine.draftSkipped,
     mode: refine.mode,
     features: refine.features,
     selected: refine.selected,
@@ -184,12 +186,14 @@ function SwitchRow({
   label,
   checked,
   mixed,
+  disabled,
   onChange,
 }: {
   title: string;
   label: string;
   checked: boolean;
   mixed: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const mixedId = useId();
@@ -207,6 +211,7 @@ function SwitchRow({
           aria-label={label}
           aria-checked={mixed ? 'mixed' : on}
           aria-describedby={mixed ? mixedId : undefined}
+          disabled={disabled}
           className={`toggle ${on ? 'on' : ''}`}
           onClick={() => onChange(!on)}
         >
@@ -226,6 +231,8 @@ function AutoSetting({
   label,
   autoValue,
   values,
+  pending = false,
+  waiting = false,
   seed,
   onSet,
   children,
@@ -233,14 +240,18 @@ function AutoSetting({
   label: string;
   autoValue?: string;
   values: readonly (number | null)[];
+  /** Show an empty manual field while keeping the automatic values until the first edit. */
+  pending?: boolean;
+  /** Wait for a preview before seeding from its resolved settings. */
+  waiting?: boolean;
   seed: () => boolean;
   onSet: (value: number | null) => void;
   children: (value: number, mixed: boolean, set: (value: number) => void) => ReactNode;
 }) {
   const [adjusted, setAdjusted] = useState(false);
-  const auto = values.every((v) => v === null);
+  const auto = !pending && values.every((v) => v === null);
   const value = values.find((v) => v !== null) ?? 0;
-  const mixed = values.some((v) => v !== values[0]);
+  const mixed = pending || values.some((v) => v !== values[0]);
   const set = (value: number) => {
     setAdjusted(false);
     onSet(value);
@@ -251,7 +262,8 @@ function AutoSetting({
         title={`Automatic ${label.toLowerCase()}${auto && autoValue ? ' · ' + autoValue : ''}`}
         label={`Choose ${label.toLowerCase()} automatically`}
         checked={auto}
-        mixed={!auto && values.includes(null)}
+        mixed={!auto && !pending && values.includes(null)}
+        disabled={auto && waiting}
         onChange={(on) => {
           setAdjusted(false);
           if (on) onSet(null);
@@ -967,6 +979,10 @@ function RegionSelection({ view, targets }: Pick<ModeProps, 'view' | 'targets'>)
 }
 
 function RegionControls({ view, targets, owned }: ModeProps) {
+  const [pendingBlend, setPendingBlend] = useState(false);
+  const undo = useEditor((s) => s.refine?.undo);
+  const building = useEditor((s) => s.refine?.draftStatus === 'building');
+  useEffect(() => setPendingBlend(false), [view.model, targets, undo]);
   const inputs = targets.map((f) => f.feature.input as RegionInput);
   const manual = view.surface.tool === 'manual';
   const selection = <RegionSelection view={view} targets={targets} />;
@@ -979,10 +995,12 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   const nearSeams = settingOf(inputs, (i) => !!i.nearSeams, true);
   const values = (pick: (input: Omit<RegionInput, 'triangles'>) => number | null) =>
     inputs.length ? inputs.map(pick) : [pick(defaults)];
-  const solve =
-    targets.length === 1
-      ? (refineSolved(editor().refine!, targets[0]) as RegionSolve | null)
-      : null;
+  // Skipped previews may have cached solves from a different selection.
+  const skipped = view.draftSkipped && targets.length > 0;
+  const solveOf = (f: RefineFeature) => refineSolved(editor().refine!, f) as RegionSolve | null;
+  const solves = skipped ? [] : targets.map(solveOf);
+  const solve = solves.length === 1 ? solves[0] : null;
+  const { mixedBlend, missing, total } = regionPatchSummary(solves);
   const model = view.model!;
   const set = (options: Partial<RefineSession['region']>) => editor().setRefineRegion(options);
   // Each selected region starts from what its own solve used; the model's rule stands in without one.
@@ -996,7 +1014,7 @@ function RegionControls({ view, targets, owned }: ModeProps) {
       }
       const { each, adjusted } = manualStarts(
         targets.map((f) => {
-          const used = (refineSolved(editor().refine!, f) as RegionSolve | null)?.resolved;
+          const used = solveOf(f)?.resolved;
           return { id: f.id, start: used?.find((patch) => patch)?.[setting] ?? rule };
         }),
         range,
@@ -1012,6 +1030,12 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   return (
     <>
       {selection}
+      {view.draft && !building && missing > 0 ? (
+        <p className="warp-warning" role="status">
+          <TriangleAlert size={13} aria-hidden="true" />
+          {missing} of {total} patches could not be fitted and will stay unchanged.
+        </p>
+      ) : null}
       {!manual ? (
         <>
           <p className="refine-fit-summary" role="status">
@@ -1110,8 +1134,17 @@ function RegionControls({ view, targets, owned }: ModeProps) {
       <AutoSetting
         label="Blend"
         values={values((i) => i.blend)}
-        seed={seed('blend', fieldRange)}
-        onSet={(blend) => set({ blend })}
+        waiting={!!targets.length && building}
+        pending={pendingBlend}
+        seed={() => {
+          if (!skipped && !mixedBlend) return seed('blend', fieldRange)();
+          setPendingBlend(true);
+          return false;
+        }}
+        onSet={(blend) => {
+          setPendingBlend(false);
+          if (!pendingBlend || blend !== null) set({ blend });
+        }}
       >
         {(blend, mixed, setBlend) => (
           <MillimetreField
@@ -1123,6 +1156,11 @@ function RegionControls({ view, targets, owned }: ModeProps) {
           />
         )}
       </AutoSetting>
+      {pendingBlend ? (
+        <p className="anchor-help" role="status">
+          Each patch keeps its current width until you enter one width for all selected patches.
+        </p>
+      ) : null}
       {smooth ? (
         <>
           <AutoSetting
