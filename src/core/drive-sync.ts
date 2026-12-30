@@ -422,23 +422,29 @@ export async function saveNewDriveScene() {
   driveAutosave.retry();
 }
 
-export async function openDriveScene(id: string, discardLocal = false) {
-  const epoch = useEditor.getState().sceneEpoch;
-  if (!discardLocal && !(await driveAutosave.flush())) return false;
-  return driveAutosave.whilePaused(async () => {
+export async function openDriveScene(id: string, discardLocal = false, signal?: AbortSignal) {
+  const { sceneEpoch, driveFile } = useEditor.getState();
+  const checkCurrent = (revision?: number) => {
+    signal?.throwIfAborted();
     const state = useEditor.getState();
-    if (state.sceneEpoch !== epoch) return false;
+    if (
+      state.sceneEpoch !== sceneEpoch ||
+      state.driveFile?.id !== driveFile?.id ||
+      (revision !== undefined && state.revision !== revision)
+    )
+      throw new Error('The workbench changed while this scene was opening. Please open it again.');
+    return state;
+  };
+  // The save belongs to the current scene. Dismissing the dialog cancels only the open.
+  const saved = discardLocal || (await driveAutosave.flush());
+  const state = checkCurrent();
+  if (!saved) return false;
+  return driveAutosave.whilePaused(async () => {
+    checkCurrent(state.revision);
     state.setBusy('Opening scene from Google Drive…');
     try {
-      const { scene, file } = await googleDrive.open(id);
-      if (
-        useEditor.getState().sceneEpoch !== state.sceneEpoch ||
-        useEditor.getState().revision !== state.revision
-      ) {
-        throw new Error(
-          'The workbench changed while this scene was opening. Please open it again.',
-        );
-      }
+      const { scene, file } = await googleDrive.open(id, signal);
+      checkCurrent(state.revision);
       state.setScene(scene, false, driveBinding(file));
       driveAutosave.acceptOpenedScene();
       state.notify('Scene opened from Google Drive');

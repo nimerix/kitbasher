@@ -78,9 +78,32 @@ function DriveDialog() {
   const [selected, setSelected] = useState<DriveFile | null>(null);
   const [discardEpoch, setDiscardEpoch] = useState<number | null>(null);
   const cancelOpen = useRef<HTMLButtonElement>(null);
+  const opening = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [resolution, setResolution] = useState<'load' | 'overwrite' | null>(null);
-  const close = () => useDrive.setState({ dialogOpen: false });
+  useEffect(() => () => opening.current?.abort(), []);
+  const close = () => {
+    opening.current?.abort();
+    useDrive.setState({ dialogOpen: false });
+  };
+  const openScene = async (id: string, discardLocal: boolean) => {
+    opening.current?.abort();
+    const epoch = useEditor.getState().sceneEpoch;
+    const controller = new AbortController();
+    opening.current = controller;
+    let opened: boolean;
+    try {
+      opened = await openDriveScene(id, discardLocal, controller.signal);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      throw failure;
+    } finally {
+      if (opening.current === controller) opening.current = null;
+    }
+    if (controller.signal.aborted) return;
+    if (opened) close();
+    else if (useEditor.getState().sceneEpoch === epoch) setDiscardEpoch(epoch);
+  };
   const failed = (failure: unknown) => {
     setError(
       failure instanceof Error ? failure.message : 'Google Drive could not complete this action.',
@@ -279,11 +302,8 @@ function DriveDialog() {
                             disabled={working}
                             onClick={() =>
                               void perform(async () => {
-                                if (resolution === 'load') {
-                                  if (await openDriveScene(binding.id, true)) close();
-                                } else if (conflict) {
-                                  await overwriteDriveScene(conflict);
-                                }
+                                if (resolution === 'load') return openScene(binding.id, true);
+                                if (conflict) await overwriteDriveScene(conflict);
                                 setResolution(null);
                               })
                             }
@@ -366,14 +386,14 @@ function DriveDialog() {
                         disabled={working}
                         onClick={() =>
                           void perform(async () => {
-                            const epoch = useEditor.getState().sceneEpoch;
-                            if (discardEpoch !== null && discardEpoch !== epoch) {
+                            if (
+                              discardEpoch !== null &&
+                              discardEpoch !== useEditor.getState().sceneEpoch
+                            ) {
                               setDiscardEpoch(null);
                               return;
                             }
-                            if (await openDriveScene(selected.id, discardEpoch !== null)) close();
-                            else if (useEditor.getState().sceneEpoch === epoch)
-                              setDiscardEpoch(epoch);
+                            await openScene(selected.id, discardEpoch !== null);
                           })
                         }
                       >
