@@ -482,3 +482,97 @@ it('keeps a partially masked boundary open after a previous stroke split its rim
   expect(dab(masked)).toBe(true);
   expectSolid(masked.finish()!);
 });
+
+// A full weld rebuild numbers fans in first-use order. Compare actual
+// vertices and faces, including rim order, independently of weld IDs.
+function rims(draft: SculptMesh) {
+  return draft
+    .prepareOpenings()
+    .filter((hole) => !hole.closed)
+    .map(({ rim, points, normal, triangles }) => ({
+      edges: rim.map(({ face, vertex, normal }) => ({ face, vertex, normal })),
+      points,
+      normal,
+      triangles,
+    }));
+}
+
+function editRim(draft: SculptMesh, x: number, brush: 'mask' | 'draw' = 'mask') {
+  const hit = ray(x, 0.07).intersectObject(new Mesh(draft.geometry))[0];
+  return draft.dab({
+    ...settings,
+    point: hit.point,
+    normal: hit.face!.normal,
+    face: hit.faceIndex!,
+    radius: 0.36,
+    strength: brush === 'mask' ? 0.5 : 0.1,
+    minEdge: brush === 'mask' ? 0.04 : 2,
+    brush,
+  });
+}
+
+it.each([true, false])(
+  'matches rebuilt rims across splits, filling and deformation (indexed %s)',
+  (indexed) => {
+    const pair = openBlock((x, y) => Math.abs(Math.abs(x) - 1) < 0.5 && Math.abs(y) < 0.5, 16);
+    const source = indexed ? pair : pair.toNonIndexed();
+    const first = new SculptMesh(source, new Matrix4());
+    const reflection = new Matrix4().makeScale(-1, 1, 1);
+    const sibling = new SculptMesh(source, reflection);
+    sibling.prepare();
+    expect(rims(first).map((o) => o.edges.length)).toEqual([16, 16]);
+    expect(editRim(first, -0.48)).toBe(true);
+    const split = first.finish()!;
+    const second = new SculptMesh(split, new Matrix4(), first.getMask());
+    expect(rims(second)).toEqual(rims(first));
+    expect(rims(second)).toEqual(rims(new SculptMesh(split.clone(), new Matrix4())));
+    expect(rims(sibling)).toEqual(rims(new SculptMesh(source.clone(), reflection)));
+
+    expect(editRim(second, 0.48)).toBe(true);
+    expect(rims(second)).toHaveLength(2);
+    expect(rims(second).every((o) => o.edges.length > 16)).toBe(true);
+    expect(dab(second, ray(-1))).toBe(false);
+    expect(second.healingIssue).toBe('mask');
+    second.clearMask();
+    expect(dab(second, ray(-1))).toBe(true);
+    const filled = second.finish()!;
+    const third = new SculptMesh(filled, new Matrix4());
+    expect(rims(third)).toHaveLength(1);
+    expect(rims(third)).toEqual(rims(new SculptMesh(filled.clone(), new Matrix4())));
+    expect(editRim(third, 0.48, 'draw')).toBe(true);
+    expect(rims(third)).toEqual(rims(new SculptMesh(third.finish()!.clone(), new Matrix4())));
+    expect(third.pickOpening(ray(-1))).toBeNull();
+  },
+);
+
+it('ignores subdivisions rolled back before the first gap pick', () => {
+  const source = openBlock();
+  const mask = new Float32Array(source.getAttribute('position').count).fill(1);
+  const draft = new SculptMesh(source, new Matrix4(), mask);
+  expect(editRim(draft, 0.51)).toBe(false);
+  expect(draft.geometry.index!.array.length).toBeGreaterThan(source.index!.count);
+  expect(draft.geometry.index!.count).toBe(source.index!.count);
+  expect(rims(draft)).toEqual(rims(new SculptMesh(source.clone(), new Matrix4())));
+  expect(draft.finish()).toBeNull();
+});
+
+it('keeps every other hole pickable on a perforated sheet after a fill', () => {
+  const sheet = new PlaneGeometry(34, 34, 34, 34);
+  const index = sheet.index!.array;
+  const kept: number[] = [];
+  for (let y = 0; y < 34; y++)
+    for (let x = 0; x < 34; x++) {
+      if (x % 2 && y % 2 && x < 33 && y < 33) continue;
+      const start = 6 * (y * 34 + x);
+      kept.push(...index.subarray(start, start + 6));
+    }
+  sheet.setIndex(kept);
+  const draft = new SculptMesh(sheet, new Matrix4());
+  expect(draft.prepareOpenings()).toHaveLength(256);
+  expect(dab(draft, ray(-15.5, 15.5))).toBe(true);
+  const next = new SculptMesh(draft.finish()!, new Matrix4());
+  expect(next.prepareOpenings()).toHaveLength(255);
+  for (let y = 0; y < 16; y++)
+    for (let x = 0; x < 16; x++)
+      expect(!!next.pickOpening(ray(2 * x - 15.5, 15.5 - 2 * y))).toBe(x !== 0 || y !== 0);
+});
