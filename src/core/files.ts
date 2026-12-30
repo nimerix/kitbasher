@@ -12,7 +12,7 @@ import {
   Sphere,
   Vector3,
 } from 'three';
-import { packedVectors, positionBounds } from './mesh-arrays';
+import { centerWithThree, enclosingRadius, packedVectors, positionBounds } from './mesh-arrays';
 import { strToU8, zipSync } from 'fflate';
 import {
   drawLimit,
@@ -127,14 +127,7 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
   if (!(position instanceof BufferAttribute) || !(position.array instanceof Float32Array)) {
     for (let i = 0; i < position.count; i++)
       if (!Number.isFinite(position.getX(i) + position.getY(i) + position.getZ(i))) throw invalid();
-    geometry.computeBoundingBox();
-    const center = geometry.boundingBox!.getCenter(new Vector3());
-    geometry.translate(-center.x, -center.y, -center.z);
-    // Three already took the square root here. Allow for rounding down when
-    // Sphere.containsPoint squares it again, as on interleaved glTF meshes.
-    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
-    geometry.boundingSphere!.radius *= 1 + Number.EPSILON;
-    return center;
+    return centerWithThree(geometry);
   }
   // Three's per-vertex accessors and bounds took 4 s here on 48 million triangles.
   const values = position.array;
@@ -178,12 +171,7 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
       );
   }
   geometry.boundingBox = box;
-  const radius = Math.sqrt(radiusSquared);
-  // Sphere.containsPoint squares the radius, which can round below the maximum.
-  geometry.boundingSphere = new Sphere(
-    new Vector3(),
-    radius * radius < radiusSquared ? radius * (1 + Number.EPSILON) : radius,
-  );
+  geometry.boundingSphere = new Sphere(new Vector3(), enclosingRadius(radiusSquared));
   return center;
 }
 

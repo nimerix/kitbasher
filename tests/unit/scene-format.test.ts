@@ -10,6 +10,7 @@ import {
 } from 'three';
 import { MeshoptEncoder } from 'meshoptimizer/encoder';
 import { strFromU8, unzipSync } from 'fflate';
+import { expectTightSphere } from '../helpers/mesh-bounds';
 import { export3mf, exportStl } from '../../src/core/files';
 import { computedNormals } from '../../src/core/mesh-arrays';
 import {
@@ -707,7 +708,7 @@ describe('packed meshes', () => {
     reference.computeBoundingBox();
     reference.computeBoundingSphere();
     expect(geometry.boundingBox).toEqual(reference.boundingBox);
-    expect(geometry.boundingSphere).toEqual(reference.boundingSphere);
+    expectTightSphere(geometry, reference);
   });
 
   it('stores each position once and puts every vertex back in place', async () => {

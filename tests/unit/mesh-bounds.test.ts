@@ -2,6 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { Box3, BufferAttribute, BufferGeometry, Float16BufferAttribute, Vector3 } from 'three';
 import { finiteVectors, meshBox, positionBounds, setMeshBounds } from '../../src/core/mesh-arrays';
 import * as kernels from '../../src/core/topology-kernel';
+import { expectTightSphere } from '../helpers/mesh-bounds';
 
 function scan(n: number) {
   // Use a subarray starting at a non-vector-aligned address. Padding on
@@ -18,6 +19,23 @@ function scan(n: number) {
 function geometry(points: Float32Array) {
   return new BufferGeometry().setAttribute('position', new BufferAttribute(points, 3));
 }
+
+it.each([2, 32769])('encloses the farthest of %i points without inflating exact radii', (count) => {
+  for (const [x, y] of [
+    [1, 5],
+    [3, 4],
+    [0, 0],
+  ]) {
+    const points = new Float32Array(count * 3);
+    points.set([-x, -y, 0]);
+    points.set([x, y, 0], points.length - 3);
+    const reference = geometry(points);
+    reference.computeBoundingSphere();
+    const actual = geometry(points);
+    setMeshBounds(actual);
+    expectTightSphere(actual, reference);
+  }
+});
 
 it('finds every extremum in a packed mesh, including the final one to three vertices', () => {
   const run = vi.spyOn(kernels, 'extentsKernel');

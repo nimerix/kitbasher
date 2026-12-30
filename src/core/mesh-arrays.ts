@@ -86,12 +86,37 @@ export function positionBounds(values: Float32Array) {
   return new Box3(new Vector3(minX, minY, minZ), new Vector3(maxX, maxY, maxZ));
 }
 
-/** Use the actual farthest point from the box center, as in Three. */
+/** Three squares the radius to reject rays and points. Don't round a corner out of the sphere. */
+export function enclosingRadius(radiusSquared: number) {
+  const radius = Math.sqrt(radiusSquared);
+  return radius * radius < radiusSquared ? radius * (1 + Number.EPSILON) : radius;
+}
+
+/** Center nonstandard attributes through Three's accessors and keep its updated bounds. */
+export function centerWithThree(geometry: BufferGeometry) {
+  geometry.computeBoundingBox();
+  const center = geometry.boundingBox!.getCenter(new Vector3());
+  geometry.translate(-center.x, -center.y, -center.z);
+  // Translation remeasures an existing sphere. Three has already taken the square root.
+  if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+  geometry.boundingSphere!.radius *= 1 + Number.EPSILON;
+  return center;
+}
+
+/** Use the farthest point from the box center. A packed list can omit duplicate positions. */
 export function setMeshBounds(
   geometry: BufferGeometry,
-  values: Float32Array,
-  box = positionBounds(values),
+  values = packedVectors(geometry, 'position'),
+  box?: Box3,
 ) {
+  if (!values) {
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    // Three has already taken the square root, so allow for downward rounding.
+    geometry.boundingSphere!.radius *= 1 + Number.EPSILON;
+    return;
+  }
+  box ??= positionBounds(values);
   const center = box.getCenter(new Vector3());
   let radiusSquared = radiusKernel(values, center);
   if (radiusSquared === null) {
@@ -104,7 +129,7 @@ export function setMeshBounds(
     }
   }
   geometry.boundingBox = box;
-  geometry.boundingSphere = new Sphere(center, Math.sqrt(radiusSquared));
+  geometry.boundingSphere = new Sphere(center, enclosingRadius(radiusSquared));
 }
 
 export function flatNormals(positions: Float32Array, normals: Float32Array) {

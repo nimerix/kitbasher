@@ -14,6 +14,7 @@ import {
 } from 'three';
 import { mergeGeometries, mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { STLExporter } from 'three/addons/exporters/STLExporter.js';
+import { expectTightSphere } from '../helpers/mesh-bounds';
 import {
   bakedPartGeometry,
   binaryGeometry,
@@ -107,6 +108,25 @@ describe('lossless mesh preparation', () => {
   });
 
   it.each([false, true])(
+    'keeps corners inside a centered interleaved mesh, precomputed sphere %s',
+    (precomputed) => {
+      const geometry = new BufferGeometry();
+      const buffer = new InterleavedBuffer(
+        new Float32Array([4, -2, 0, 1, 6, -2, 0, 1, 6, 8, 0, 1]),
+        4,
+      );
+      geometry.setAttribute('position', new InterleavedBufferAttribute(buffer, 3, 0));
+      if (precomputed) geometry.computeBoundingSphere();
+      expect(mergedPart(geometry, 'Plate', 'test').position).toEqual([5, 3, 0]);
+      expect(geometry.boundingSphere!.center).toEqual(new Vector3());
+      expect(geometry.boundingSphere!.containsPoint(new Vector3(1, 5, 0))).toBe(true);
+      expect(geometry.boundingSphere!.radius).toBeLessThanOrEqual(
+        Math.sqrt(26) * (1 + Number.EPSILON),
+      );
+    },
+  );
+
+  it.each([false, true])(
     'preserves exact triangle attributes and STL bytes, mixed inputs: %s',
     (mixed) => {
       const indexed = new BoxGeometry(10, 8, 6, 8, 6, 4);
@@ -136,7 +156,7 @@ describe('lossless mesh preparation', () => {
       const b = mergedPart(combined, 'Optimized', 'test');
       expect(b.position).toEqual(a.position);
       expect(b.geometry.boundingBox).toEqual(reference.boundingBox);
-      expect(b.geometry.boundingSphere).toEqual(reference.boundingSphere);
+      expectTightSphere(b.geometry, reference);
       const result = b.geometry.toNonIndexed();
       for (const name of ['position', 'normal', 'color'])
         expect(result.getAttribute(name).array).toEqual(reference.getAttribute(name).array);
@@ -195,7 +215,7 @@ describe('lossless mesh preparation', () => {
     expect(actual.position).toEqual(center.toArray());
     expect(binaryGeometry(actual.geometry)).toEqual(binaryGeometry(reference));
     expect(actual.geometry.boundingBox).toEqual(reference.boundingBox);
-    expect(actual.geometry.boundingSphere).toEqual(reference.boundingSphere);
+    expectTightSphere(actual.geometry, reference);
   });
 
   it('round-trips worker attributes without rounding Float64 positions or losing bounds', () => {
