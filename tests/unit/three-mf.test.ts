@@ -5,6 +5,7 @@ import { BoxGeometry, Euler, Quaternion, SphereGeometry } from 'three';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { arrangeForPrint, export3mf, importModels } from '../../src/core/files';
 import * as arrays from '../../src/core/mesh-arrays';
+import { readThreeMf } from '../../src/core/three-mf-reader';
 import { binaryGeometry } from '../../src/core/geometry';
 import type { Part } from '../../src/core/types';
 
@@ -176,6 +177,12 @@ it('uses the root relationship for units when an archive starts with a different
   entries[nested] = entries[path];
   entries[path] = strToU8(submodel);
   expect((await read(entries)).map(inspect)).toEqual(expected);
+  entries[rels] = strToU8(strFromU8(entries[rels]).padEnd(65537));
+  const padded = await read({ [nested]: entries[nested], ...entries });
+  expect(padded.map(inspect)).toEqual(expected);
+  expect(() => readThreeMf(zipSync(entries).slice().buffer, 65536, '')).toThrow(
+    'too much 3MF relationship data',
+  );
 });
 
 it('preserves placement with extra whitespace between and around transform values', async () => {

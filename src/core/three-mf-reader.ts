@@ -316,8 +316,21 @@ export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relations
       return true;
     },
   });
-  const rels = entries['_rels/.rels'] && strFromU8(entries['_rels/.rels']);
+  // Only multi-model packages need an oversized relationship file to choose
+  // their physical unit. Keep the small-header limit for the plain reader.
+  let packageRels = entries['_rels/.rels'];
   delete entries['_rels/.rels'];
+  if (!packageRels && models > 1) {
+    packageRels = unzipSync(new Uint8Array(buffer), {
+      filter: ({ name, originalSize }) => {
+        if (name !== '_rels/.rels') return false;
+        if (originalSize > maxTextBytes)
+          throw new ImportLimit('has too much 3MF relationship data to read.');
+        return true;
+      },
+    })['_rels/.rels'];
+  }
+  const rels = packageRels && strFromU8(packageRels);
   const name = mainModel(Object.keys(entries), rels);
   const model = name && entries[name];
   if (
