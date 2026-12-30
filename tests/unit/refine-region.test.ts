@@ -105,6 +105,19 @@ describe('solveRegion and applyRegion', () => {
     expect(solveRegion(mesh, topology, flatten(patch, { blend: 1 }), noise)).toBeNull();
   });
 
+  it('requires an explicit narrow blend if the strip is too thin even before protecting detail', () => {
+    const { geometry } = rivetedPlate({ step: 0.2, ripple: 0.04, noise: 0.008 });
+    const { mesh, topology, noise } = modelOf(geometry);
+    const strip = trianglesWhere(
+      mesh,
+      (x, y, z) => y > 0.3 && Math.abs(x) < 1.8 && Math.abs(z - 1) < 0.4,
+    );
+    const fit = (blend: number | null) =>
+      solveRegion(mesh, topology, flatten(strip, { blend }), noise);
+    expect(fit(null)).toBeNull();
+    expect(fit(0.3)?.resolved[0]?.blend).toBe(0.3);
+  });
+
   it('reports the settings it used, so taking one off Auto at that value changes nothing', () => {
     const model = modelOf(rivetedPlate().geometry);
     const region = topRegion(model.mesh);

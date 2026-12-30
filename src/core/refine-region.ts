@@ -25,7 +25,7 @@ export type Treatment = 'smooth' | 'flatten' | 'shape';
 export type RegionShape = 'auto' | 'cylinder' | 'cone' | 'sphere' | 'sweep';
 export interface RegionInput {
   triangles: Uint32Array;
-  /** Fit tolerance for a picked or expanded surface. Omitted for ordinary painted regions. */
+  /** Fit tolerance for a picked or expanded surface. Paint and standard Detect omit it. */
   reach?: SurfaceReach;
   /** Painted faces inside this region whose relief is a seam, even with Keep detail on. */
   seams?: Uint32Array;
@@ -39,8 +39,10 @@ export interface RegionInput {
   keepDetail: boolean;
   /** mm off the surface that counts as detail. Null uses 6 times the region's own roughness. */
   detail: number | null;
-  /** Fade width in mm from the border. For paint, null starts at four local edge lengths.
-   * If Flatten lacks support around detail, the depth cap for standard picks can narrow it. */
+  /**
+   * Fade width in mm from the border. Without a pick or expansion, null starts at four local
+   * edge lengths. Flatten can narrow it when protecting detail leaves too little support.
+   */
   blend: number | null;
   /**
    * Smooth's reach in mm along the surface: no vertex reads beyond it. Null or absent uses
@@ -286,8 +288,8 @@ function solvePatch(
     input.treatment === 'smooth'
       ? smoothBase(mesh, topology, region, input, noise, normals, edge)
       : fit(band.blend);
-  // Painted Flatten can borrow a standard pick's depth cap once, keeping the same fit settings.
-  if (base === 'masked' && !input.reach && input.blend == null && input.treatment === 'flatten') {
+  // Paint and standard Detect use the same fit. Retry once with the depth cap from a standard pick.
+  if (base === 'masked') {
     const capped = blendWeights(mesh, topology, region, { ...input, reach: 'standard' }, edge);
     if (capped.width < band.width) {
       band = capped;
@@ -326,8 +328,8 @@ function solvePatch(
  * every base vertex clear of detail, of eased rings and of faces turned away, weighted by its blend
  * to `fitWeightPower`, so the full-weight interior decides it and a second run over the result,
  * where that interior already lies on it, finds nearly the same surface. A vertex facing away from the surface (a wall,
- * or the far side of a thin part) stays put. 'masked' when detail alone leaves too little weight
- * for a refit, null for other failures.
+ * or the far side of a thin part) stays put. Returns 'masked' when an automatic Flatten blend
+ * can be retried after detail alone leaves too little weight, and null for other failures.
  */
 function fitBase(
   mesh: RefineMesh,
@@ -405,6 +407,9 @@ function fitBase(
       // limited by seams, creases, facing or the geometry of the available points.
       const total = (values: Float64Array) => values.reduce((sum, w) => sum + w, 0);
       if (
+        input.treatment === 'flatten' &&
+        input.blend == null &&
+        !input.reach &&
         !seam &&
         !toCrease &&
         !held.includes(1) &&
