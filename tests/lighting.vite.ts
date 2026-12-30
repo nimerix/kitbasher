@@ -32,7 +32,9 @@ export default mergeConfig(
           if (!id.endsWith('/src/main.tsx')) return;
           const workflows = process.env.KITBASHER_WORKFLOWS
             ? `
-          import { Matrix4, PlaneGeometry } from 'three';
+          import { BufferAttribute, Matrix4, Mesh, PlaneGeometry } from 'three';
+          import { MeshBVH } from 'three-mesh-bvh';
+          import { SculptMesh, clearSculptIncidence } from './core/sculpt-mesh';
           import { unzipSync } from 'fflate';
           import * as meshJob from './core/mesh-job';
           import { CutJob } from './core/cut-job';
@@ -42,7 +44,7 @@ export default mergeConfig(
           import { sceneFileBlob, readSceneFile } from './core/scene-file';
           import * as files from './core/files';
           window.__workflows = { meshJob, CutJob, unzipSync, Matrix4, PlaneGeometry, bakeProximityInWorker, saveRecovery, readRecovery, sceneFileBlob, readSceneFile, GoogleDriveClient,
-            ...files };
+            BufferAttribute, Mesh, MeshBVH, SculptMesh, clearSculptIncidence, ...files };
           `
             : '';
           return (
