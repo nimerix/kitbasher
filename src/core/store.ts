@@ -7605,18 +7605,17 @@ function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
   // the last temporary preview on screen. It fits neither the moved guide nor
   // the guides that followed it on the temporary surface. Pick their drawn
   // lines until a draft for the final selection can replace them.
-  const selected = new Set(current.selected);
   let affected = false;
   const features = current.features.map((f) => {
     if (f.id === guide.id) affected = true;
     if (!affected || f.state !== 'pending') return f;
-    const previewed = drag.previews.has(f.feature);
-    if (!previewed && !selected.has(f.id)) return f;
+    // A selection over the limit can skip every frame. Other guides then
+    // still carry their own curves and refusals from before the drag.
+    if (f.id !== guide.id && !drag.previews.has(f.feature)) return f;
     if (f.feature.type === 'edge') return displayedGuide(mesh, f, {});
     // Leave a newer Region-only preview intact.
     if (
       shown &&
-      previewed &&
       (builtDraft?.proposals === shown.proposals || !builtDraft?.proposals.includes(f.feature))
     )
       latestSolves.delete(solveKey(f.feature));

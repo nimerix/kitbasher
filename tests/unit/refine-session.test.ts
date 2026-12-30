@@ -3456,6 +3456,44 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     },
   );
 
+  it('keeps untouched curves and refusals when the entire drag skips preview', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+    const first = crestGuide(-1.6, 0);
+    editor().setRefineEdge({ strength: 0 });
+    crestGuide(0.85, 1.55);
+    for (let i = 2; i <= refineDraftLimit; i++) {
+      editor().selectRefine([]);
+      editor().addRefinePoint(top(-1, i * 0.02));
+      editor().addRefinePoint(top(1, i * 0.02));
+    }
+    editor().selectRefine(session().features.map((f) => f.id));
+    const [original, later] = session().features;
+    const notice = refineFailure(session());
+    expect(original.curve).toBeDefined();
+    expect(later.curve).toBeDefined();
+    expect(notice).toMatch(/^No edge found/);
+    const present = framedDrafts();
+    const check = () => {
+      present();
+      expect(session().draftSkipped).toBe(true);
+      expect(session().features[1].curve).toBe(later.curve);
+      expect(refineFailure(session())).toBe(notice);
+    };
+    editor().beginRefineDrag();
+    editor().moveRefinePoint(first, 0, 1, crest(1.6), true);
+    editor().endRefineDrag();
+    check();
+    expect(session().features[0].curve).toBeUndefined();
+    editor().undoRefine();
+    check();
+    expect(session().features[0].curve).toBe(original.curve);
+    editor().redoRefine();
+    check();
+    expect(session().features[0].curve).toBeUndefined();
+  });
+
   it.each(['release', 'rest', 'Region', 'Escape'] as const)(
     'removes a temporary curve and refusal across the preview limit on %s',
     async (end) => {
