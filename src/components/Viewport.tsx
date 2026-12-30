@@ -88,6 +88,7 @@ import {
   beginRefinePaint,
   beginRefinePointer,
   endingRefinePointer,
+  paintingRefineWithAnotherPointer,
   pressingRefineProposal,
   refineSurfaceAt,
   refineRegionAt,
@@ -1241,7 +1242,10 @@ function Scene({
       if (mesh.visible && mesh.parent?.visible) batchMeshUploads(mesh.geometry);
   }, -1);
   useEffect(() => {
-    const finish = () => useEditor.getState().endPaintStroke();
+    const finish = (event: PointerEvent | FocusEvent) => {
+      if ('pointerId' in event && paintingRefineWithAnotherPointer(event.pointerId)) return;
+      useEditor.getState().endPaintStroke();
+    };
     window.addEventListener('pointerup', finish);
     window.addEventListener('pointercancel', finish);
     window.addEventListener('blur', finish);
