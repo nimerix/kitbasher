@@ -402,7 +402,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
               if (event.key === 'Enter' && tab === 'parts') {
                 event.preventDefault();
                 if (order.length) {
-                  if (event.shiftKey && filtered) selectMatches();
+                  if (event.shiftKey) selectMatches();
                   else select(order[0]);
                   search.current?.select();
                 }
