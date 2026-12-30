@@ -156,15 +156,14 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
     }
   } else {
     for (let i = 0; i < values.length; i += 3) {
-      // Assignment returns a double, but the renderer sees the rounded Float32.
-      values[i] -= center.x;
-      values[i + 1] -= center.y;
-      values[i + 2] -= center.z;
-      const x = values[i],
-        y = values[i + 1],
-        z = values[i + 2];
-      const distance = x * x + y * y + z * z;
-      if (distance > radiusSquared) radiusSquared = distance;
+      // Measure the same Float32 coordinates that the renderer will see.
+      const x = Math.fround(values[i] - center.x);
+      const y = Math.fround(values[i + 1] - center.y);
+      const z = Math.fround(values[i + 2] - center.z);
+      values[i] = x;
+      values[i + 1] = y;
+      values[i + 2] = z;
+      radiusSquared = Math.max(radiusSquared, x * x + y * y + z * z);
     }
     // Subtraction and rounding are monotone, so these remain the extrema.
     for (const end of [min, max])
