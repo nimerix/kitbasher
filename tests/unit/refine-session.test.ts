@@ -3120,6 +3120,58 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     });
   });
 
+  it.each([
+    { start: 1.6, end: 0, fitted: false, cancel: 'Escape' },
+    { start: 0, end: 1.6, fitted: true, cancel: 'Escape' },
+    { start: 1.6, end: 0, fitted: false, cancel: 'mode change' },
+  ])(
+    'restores a later edge and its curve after a drag from $start to $end and $cancel',
+    async ({ start, end, fitted, cancel }) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, start);
+      const second = crestGuide(0.85, 1.55);
+      editor().setRefineMode('detect');
+      editor().selectRefine([first, second]);
+      const before = session();
+      const later = () => session().features[1];
+      const fit = () => refineSolved(session(), later());
+      const curve = later().curve;
+      const solve = fit();
+      expect(!!curve).toBe(fitted);
+      expect(!!solve).toBe(fitted);
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(end), true);
+      expect(!!later().curve).toBe(!fitted);
+      expect(!!fit()).toBe(!fitted);
+      if (cancel === 'mode change') {
+        // In a browser, Region no longer drafts the edges but still draws their curves.
+        let frame: FrameRequestCallback | undefined;
+        vi.stubGlobal('window', {});
+        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+          frame = callback;
+          return 1;
+        });
+        vi.stubGlobal('cancelAnimationFrame', () => (frame = undefined));
+        try {
+          editor().setRefineMode('region');
+          editor().cancelRefineDrag();
+          frame!(0);
+          expect(session().draft).toBeNull();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      } else {
+        editor().cancelRefineDrag();
+        expect(session().draft).toBe(before.draft);
+      }
+      expect(fit()).toBe(solve);
+      expect(later().curve).toBe(curve);
+      expect(session().features).toBe(before.features);
+    },
+  );
+
   it('cancels only the drag when detection replaces a selected proposal during it', async () => {
     setup([boxPart()], ['box']);
     await ready();

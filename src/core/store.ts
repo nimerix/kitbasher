@@ -4869,24 +4869,33 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     cancelRefineDraft();
     const { before } = drag;
-    const features = refine.features.map((f) => (f.id === drag.id ? drag.feature : f));
+    const wasDrafted = drafted({ ...refine, ...before });
+    // The overlay draws and picks a pending edge by its stored curve. An earlier
+    // guide can change that curve without changing the edge's proposal. Keep new
+    // proposals from detection, but put unchanged previewed features back intact.
+    const originals = new Map(
+      wasDrafted.length > refineDraftLimit ? [] : wasDrafted.map((f) => [f.id, f] as const),
+    );
+    const features = refine.features.map((f) => {
+      if (f.id === drag.id) return drag.feature;
+      const original = originals.get(f.id);
+      return original?.feature === f.feature && f.state === 'pending' ? original : f;
+    });
     const restored =
       features.length === before.features.length &&
       features.every((f, i) => f === before.features[i])
         ? before.features
         : features;
     const current = { ...refine, features: restored };
-    const wasDrafted = drafted({ ...refine, ...before });
     const nowDrafted = drafted(current);
     const reuse =
       wasDrafted.length === nowDrafted.length &&
       nowDrafted.every((f, i) => f.feature === wasDrafted[i].feature);
     builtDraft = reuse ? drag.built : null;
-    if (reuse) {
-      for (const { key, attempt } of drag.solves) {
-        if (attempt) latestSolves.set(key, attempt);
-        else latestSolves.delete(key);
-      }
+    // Even a mode that no longer drafts these guides draws their last solves.
+    for (const { key, attempt } of drag.solves) {
+      if (attempt) latestSolves.set(key, attempt);
+      else latestSolves.delete(key);
     }
     set({
       refine: showRefine({
