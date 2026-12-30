@@ -1805,13 +1805,18 @@ async function editSavedAssembly(page: Page, count: number) {
     const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
     const { sceneFileBlob }: typeof import('../../src/core/scene-file') = (window as any)
       .__workflows;
+    const columns = 25;
     const parts = Array.from({ length: count }, (_, i): Part => ({
       id: 'p' + i,
       name: 'Piece ' + i,
       source: 'Box',
       geometry: new BoxGeometry(2 + i / count, 2, 2, 3, 3, 3),
       color: '#d98b52',
-      position: [(i % 25) * 4 - 48, 1, Math.floor(i / 25) * 4 - (count / 25 - 1) * 2],
+      position: [
+        (i % columns) * 4 - (columns - 1) * 2,
+        1,
+        Math.floor(i / columns) * 4 - (count / columns - 1) * 2,
+      ],
       quaternion: [0, 0, 0, 1],
       scale: [1, 1, 1],
       visible: true,
@@ -1819,7 +1824,8 @@ async function editSavedAssembly(page: Page, count: number) {
     }));
     const blob = await sceneFileBlob({ name: 'Plate', parts, joints: [] });
     const file = new File([blob], 'Plate.kitbash');
-    const pixel = new Uint8Array(4);
+    const middle = Math.floor(count / 2) + Math.floor(columns / 2);
+    const id = parts[middle].id;
     return {
       async open() {
         const input = document.querySelector<HTMLInputElement>('input[accept=".kitbash"]')!;
@@ -1841,11 +1847,12 @@ async function editSavedAssembly(page: Page, count: number) {
         }
       },
       async frame(expected: number, selected?: number) {
-        await commit();
-        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        // IDs survive a reopen. Check that the main camera drew the current geometry.
+        await commit(id);
         const state = editor();
         if (
           state.scene.parts.length !== expected ||
+          part(id).geometry !== state.scene.parts[middle].geometry ||
           !part(state.scene.parts[expected - 1].id) ||
           document.querySelectorAll('.part-row[data-part-id]').length !== expected ||
           (selected !== undefined &&
