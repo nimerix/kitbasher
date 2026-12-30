@@ -1152,6 +1152,34 @@ describe('refine regions', () => {
 });
 
 describe('refine brushes', () => {
+  it.each(['endRefineStroke', 'cancelRefineStroke'] as const)(
+    'keeps an exact corner pickable after %s remeasures the preview',
+    async (finish) => {
+      const geometry = new PlaneGeometry(2, 10, 8, 40);
+      const position = geometry.getAttribute('position');
+      const centre = 20 * 9 + 4;
+      position.setZ(centre, 0.125);
+      // Opposite peaks outside the dab keep the bounds centred at the origin.
+      position.setZ(centre - 12 * 9, 0.25);
+      position.setZ(centre + 12 * 9, -0.25);
+      geometry.computeVertexNormals();
+      setup([boxPart({ geometry })], ['box']);
+      await ready();
+      editor().setRefineMode('brush');
+      editor().setRefineBrush({ kind: 'flatten', strength: 1 });
+      editor().setRefineBrushRadius(0.75);
+      const preview = session().preview!;
+      editor().beginRefineStroke(surfacePoint([0, 0, 0.125]));
+      expect(preview.attributes.position.getZ(centre)).toBeLessThan(0.125);
+      editor()[finish]();
+      expect(session().preview).toBe(preview);
+      expect(session().undo).toHaveLength(finish === 'endRefineStroke' ? 1 : 0);
+      expect(differingAttributes(preview, fresh())).toEqual([]);
+      const ray = new Raycaster(new Vector3(1, 5, 2), new Vector3(0, 0, -1));
+      expect(ray.intersectObject(new Mesh(preview)).length).toBeGreaterThan(0);
+    },
+  );
+
   it('brushes as one undo step per stroke', async () => {
     setup([boxPart()], ['box']);
     await ready();
