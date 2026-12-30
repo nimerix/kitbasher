@@ -424,6 +424,12 @@ async function changeRemote(file: CloudFile, name: string) {
   // Deliberately retain appProperties: updates outside Kitbasher can preserve them.
 }
 
+async function addSecondScene(files: Map<string, CloudFile>, name: string) {
+  const other = { ...files.get('cloud-1')!, id: 'cloud-2' };
+  await changeRemote(other, name);
+  files.set(other.id, other);
+}
+
 async function conflictingScene(page: Page) {
   const cloud = await mockGoogle(page);
   await connectAndSave(page);
@@ -433,6 +439,144 @@ async function conflictingScene(page: Page) {
   await driveButton(page).click();
   return cloud;
 }
+
+// Hold one request without interrupting the mocked service's normal response.
+async function holdDriveRequest(page: Page, url: RegExp, method: string) {
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  await page.route(url, async (route) => {
+    if (route.request().method() === method) await gate;
+    await route.fallback();
+  });
+  return release;
+}
+
+test('closing Drive during a pending save cancels the open but finishes the save', async ({
+  page,
+}) => {
+  const cloud = await mockGoogle(page);
+  await connectAndSave(page);
+  await addSecondScene(cloud.files, 'Other assembly');
+  const release = await holdDriveRequest(page, /\/drive\/v3\/files\/cloud-1(?:\?|$)/, 'PATCH');
+  await rename(page, 'Keep editing');
+  await driveButton(page).click();
+  const dialog = page.getByRole('dialog', { name: 'Google Drive' });
+  await dialog.getByRole('button', { name: 'Other assembly.kitbash' }).click();
+  const open = dialog.getByRole('button', { name: 'Open scene', exact: true });
+  await open.click();
+  await expect(open).toBeDisabled();
+  await expect(dialog.getByText('Saving to Drive…')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: 'Done', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  // Reopening the dialog must not revive the previous request.
+  await driveButton(page).click();
+  await expect(dialog).toBeVisible();
+  release();
+  await expect(dialog.getByText('Saved to Drive', { exact: true })).toBeVisible();
+  await expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: 'Cancel open', exact: true })).toHaveCount(0);
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole('link', { name: 'View in Drive' })).toHaveAttribute(
+    'href',
+    /\/cloud-1\/view$/,
+  );
+  expect(cloud.renames).toEqual(['cloud-1']);
+  expect(cloud.files.get('cloud-1')!.name).toBe('Keep editing.kitbash');
+  expect(cloud.downloads).toEqual([]);
+  await expect(page.getByTitle('Rename assembly', { exact: true })).toHaveText('Keep editing');
+});
+
+test('Escape cancels a Drive download on a narrow screen and keeps the current file', async ({
+  page,
+}) => {
+  const cloud = await mockGoogle(page);
+  await connectAndSave(page);
+  await addSecondScene(cloud.files, 'Other assembly');
+  const media = /\/drive\/v3\/files\/cloud-2\?alt=media/;
+  const release = await holdDriveRequest(page, media, 'GET');
+  const pending = page.waitForRequest(media);
+  await page.setViewportSize({ width: 375, height: 667 });
+  await driveButton(page).press('Enter');
+  const dialog = page.getByRole('dialog', { name: 'Google Drive' });
+  await dialog.getByRole('button', { name: 'Other assembly.kitbash' }).click();
+  await dialog.getByRole('button', { name: 'Open scene', exact: true }).click();
+  await pending;
+  const cancel = dialog.getByRole('button', { name: 'Cancel open', exact: true });
+  await expect(cancel).toBeInViewport({ ratio: 1 });
+  await expect(cancel).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  release();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  await saved(page);
+  await expect(driveButton(page)).toBeFocused();
+  await driveButton(page).click();
+  await expect(dialog.getByRole('link', { name: 'View in Drive' })).toHaveAttribute(
+    'href',
+    /\/cloud-1\/view$/,
+  );
+});
+
+test('cancelling an open releases the workbench while a shared Drive renewal finishes', async ({
+  page,
+}) => {
+  const cloud = await mockGoogle(page, false, true);
+  await connectAndSave(page);
+  await addSecondScene(cloud.files, 'Other assembly');
+  await driveButton(page).click();
+  const dialog = page.getByRole('dialog', { name: 'Google Drive' });
+  await dialog.getByRole('button', { name: 'Other assembly.kitbash' }).click();
+  const session = /\/api\/drive\/session$/;
+  const release = await holdDriveRequest(page, session, 'POST');
+  const renewing = page.waitForRequest(session);
+  cloud.expired = true;
+  await dialog.getByRole('button', { name: 'Open scene', exact: true }).click();
+  await renewing;
+  try {
+    await dialog.getByRole('button', { name: 'Cancel open', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.busy-overlay')).toHaveCount(0);
+    await rename(page, 'Editing while renewing');
+  } finally {
+    release();
+  }
+  await saved(page);
+  expect(cloud.renewals).toBe(1);
+  expect(cloud.renames).toEqual(['cloud-1']);
+  expect(cloud.downloads).toEqual([]);
+});
+
+test('closing Drive during a conflict download preserves the local scene and allows a retry', async ({
+  page,
+}) => {
+  const cloud = await conflictingScene(page);
+  const release = await holdDriveRequest(page, /\/drive\/v3\/files\/cloud-1\?alt=media/, 'GET');
+  const load = async () => {
+    await page.getByRole('button', { name: 'Load Drive version', exact: true }).click();
+    await page.getByRole('button', { name: 'Discard local edits and load', exact: true }).click();
+  };
+  const pending = page.waitForRequest(/\/drive\/v3\/files\/cloud-1\?alt=media/);
+  await load();
+  await pending;
+  const cancel = page.getByRole('button', { name: 'Cancel open', exact: true });
+  await expect(cancel).toBeFocused();
+  await cancel.click();
+  await expect(page.getByRole('dialog', { name: 'Google Drive' })).toHaveCount(0);
+  release();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  const title = page.getByTitle('Rename assembly', { exact: true });
+  await expect(title).toHaveText('Local assembly');
+  await expect(driveButton(page)).toHaveAccessibleName('Google Drive: Drive file changed');
+  await driveButton(page).click();
+  await load();
+  await saved(page);
+  await expect(title).toHaveText('Cloud assembly');
+  expect(cloud.uploads).toEqual(['cloud-1']);
+});
 
 test('discards a recovered Drive conflict and starts an empty assembly without loading Drive', async ({
   page,
@@ -506,9 +650,7 @@ test('discards a Drive conflict only after the selected Drive scene opens succes
   const cloud = await conflictingScene(page);
   const downloadsBeforeOpen = [...cloud.downloads];
   await page.getByRole('button', { name: 'Done', exact: true }).click();
-  const other = { ...cloud.files.get('cloud-1')!, id: 'cloud-2' };
-  await changeRemote(other, 'Another assembly');
-  cloud.files.set(other.id, other);
+  await addSecondScene(cloud.files, 'Another assembly');
 
   await driveButton(page).click();
   const dialog = page.getByRole('dialog', { name: 'Google Drive', exact: true });
@@ -579,9 +721,11 @@ test('keeps local edits and binding if loading the conflict version fails', asyn
   );
   await page.getByRole('button', { name: 'Load Drive version', exact: true }).click();
   await page.getByRole('button', { name: 'Discard local edits and load', exact: true }).click();
-  await expect(
-    page.getByRole('dialog', { name: 'Google Drive', exact: true }).getByRole('alert'),
-  ).toContainText('temporarily unavailable');
+  const failure = page
+    .getByRole('dialog', { name: 'Google Drive', exact: true })
+    .getByRole('alert');
+  await expect(failure).toContainText('temporarily unavailable');
+  await expect(failure).toBeFocused();
   await expect(page.getByTitle('Rename assembly', { exact: true })).toContainText('Local assembly');
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(

@@ -20,6 +20,7 @@ type DriveStatus =
 export const useDrive = create<{
   connected: boolean;
   dialogOpen: boolean;
+  openingScene: boolean;
   status: DriveStatus;
   progress: number;
   savedRevision: number;
@@ -28,6 +29,7 @@ export const useDrive = create<{
 }>(() => ({
   connected: false,
   dialogOpen: false,
+  openingScene: false,
   status: 'disconnected',
   progress: 0,
   savedRevision: -1,
@@ -371,12 +373,15 @@ export class DriveAutosave {
   }
 
   /** Explicit conflict resolution must not race a queued or unfinished upload. */
-  async whilePaused<T>(action: () => Promise<T>): Promise<T> {
+  async whilePaused<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (this.paused) throw new Error('A Drive action is already in progress.');
     this.paused = true;
-    this.cancel();
     try {
-      await this.inFlight;
+      // A retry can start while the user is reviewing a discard prompt.
+      // Let that write acknowledge the revision before clearing queued work.
+      await waitForDrive(() => this.inFlight, signal);
+      signal?.throwIfAborted();
+      this.cancel();
       return await action();
     } finally {
       this.paused = false;
@@ -422,31 +427,56 @@ export async function saveNewDriveScene() {
   driveAutosave.retry();
 }
 
-export async function openDriveScene(id: string, discardLocal = false) {
-  const epoch = useEditor.getState().sceneEpoch;
-  if (!discardLocal && !(await driveAutosave.flush())) return false;
-  return driveAutosave.whilePaused(async () => {
+// Dismissal must release the pause even while a write, token renewal or
+// decode is still running. Only the read request itself receives the signal.
+async function waitForDrive<T>(start: () => T, signal?: AbortSignal) {
+  if (!signal) return start();
+  signal.throwIfAborted();
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return await Promise.race([start(), cancelled]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
+export async function openDriveScene(id: string, discardLocal = false, signal?: AbortSignal) {
+  const { sceneEpoch, driveFile } = useEditor.getState();
+  const checkCurrent = (revision?: number) => {
+    signal?.throwIfAborted();
     const state = useEditor.getState();
-    if (state.sceneEpoch !== epoch) return false;
+    if (
+      state.sceneEpoch !== sceneEpoch ||
+      state.driveFile?.id !== driveFile?.id ||
+      (revision !== undefined && state.revision !== revision)
+    )
+      throw new Error('The workbench changed while this scene was opening. Please open it again.');
+    return state;
+  };
+  // The save belongs to the current scene. Dismissing the dialog cancels only the open.
+  const saved = discardLocal || (await driveAutosave.flush());
+  const state = checkCurrent();
+  if (!saved) return false;
+  return driveAutosave.whilePaused(async () => {
+    checkCurrent(state.revision);
+    useDrive.setState({ openingScene: true });
     state.setBusy('Opening scene from Google Drive…');
     try {
-      const { scene, file } = await googleDrive.open(id);
-      if (
-        useEditor.getState().sceneEpoch !== state.sceneEpoch ||
-        useEditor.getState().revision !== state.revision
-      ) {
-        throw new Error(
-          'The workbench changed while this scene was opening. Please open it again.',
-        );
-      }
+      const { scene, file } = await waitForDrive(() => googleDrive.open(id, signal), signal);
+      checkCurrent(state.revision);
       state.setScene(scene, false, driveBinding(file));
       driveAutosave.acceptOpenedScene();
       state.notify('Scene opened from Google Drive');
       return true;
     } finally {
       state.setBusy(null);
+      useDrive.setState({ openingScene: false });
     }
-  });
+  }, signal);
 }
 
 /** The confirmation names the remote version being replaced, not an unchecked force write. */

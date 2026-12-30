@@ -34,7 +34,7 @@ import { liveSession, useEditor } from '../core/store';
 import { Modal } from './ui';
 
 export function DriveButton({ disabled }: { disabled: boolean }) {
-  const { status, message } = useDrive();
+  const { status, message, openingScene } = useDrive();
   const binding = useEditor((state) => state.driveFile);
   if (liveSession) return null;
   const text = binding ? driveStatusText(status) : 'Google Drive';
@@ -51,8 +51,12 @@ export function DriveButton({ disabled }: { disabled: boolean }) {
       className={`button secondary drive-button drive-${status}`}
       title={message ?? (binding ? text : 'Save to Google Drive automatically')}
       aria-label={`Google Drive: ${text}`}
-      disabled={disabled}
-      onClick={() => useDrive.setState({ dialogOpen: true })}
+      // The modal makes this trigger inert. Keep it focusable for dismissal
+      // while the cancelled read is still clearing the workbench busy state.
+      disabled={disabled && !openingScene}
+      onClick={() => {
+        if (!disabled) useDrive.setState({ dialogOpen: true });
+      }}
     >
       <Icon size={15} className={status === 'saving' ? 'spin' : undefined} />
       <span aria-live="polite">{text}</span>
@@ -66,7 +70,7 @@ export function GoogleDriveDialog() {
 }
 
 function DriveDialog() {
-  const { connected, status, message, progress, conflict } = useDrive();
+  const { connected, status, message, progress, conflict, openingScene } = useDrive();
   const binding = useEditor((state) => state.driveFile);
   const name = useEditor((state) => state.scene.name);
   const [ready, setReady] = useState(false);
@@ -78,9 +82,36 @@ function DriveDialog() {
   const [selected, setSelected] = useState<DriveFile | null>(null);
   const [discardEpoch, setDiscardEpoch] = useState<number | null>(null);
   const cancelOpen = useRef<HTMLButtonElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
+  const failureMessage = useRef<HTMLParagraphElement>(null);
+  const opening = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [resolution, setResolution] = useState<'load' | 'overwrite' | null>(null);
-  const close = () => useDrive.setState({ dialogOpen: false });
+  useEffect(() => () => opening.current?.abort(), []);
+  const close = () => {
+    opening.current?.abort();
+    useDrive.setState({ dialogOpen: false });
+  };
+  const openScene = async (id: string, discardLocal: boolean) => {
+    // The initiating button becomes disabled while the previous save finishes.
+    done.current?.focus();
+    opening.current?.abort();
+    const epoch = useEditor.getState().sceneEpoch;
+    const controller = new AbortController();
+    opening.current = controller;
+    let opened: boolean;
+    try {
+      opened = await openDriveScene(id, discardLocal, controller.signal);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      throw failure;
+    } finally {
+      if (opening.current === controller) opening.current = null;
+    }
+    if (controller.signal.aborted) return;
+    if (opened) close();
+    else if (useEditor.getState().sceneEpoch === epoch) setDiscardEpoch(epoch);
+  };
   const failed = (failure: unknown) => {
     setError(
       failure instanceof Error ? failure.message : 'Google Drive could not complete this action.',
@@ -104,6 +135,10 @@ function DriveDialog() {
   useEffect(() => {
     if (discardEpoch !== null) cancelOpen.current?.focus();
   }, [discardEpoch]);
+  useEffect(() => {
+    // The progress view (and its focused cancel button) disappears on failure.
+    if (error && document.activeElement === document.body) failureMessage.current?.focus();
+  }, [error]);
   useEffect(() => {
     if (!googleClientId) return;
     let active = true;
@@ -146,6 +181,21 @@ function DriveDialog() {
       active = false;
     };
   }, [connected, refresh]);
+
+  if (openingScene)
+    return (
+      <Modal title="Google Drive" onClose={close}>
+        <div className="drive-inline-actions" role="status">
+          <LoaderCircle className="spin" size={16} />
+          Opening scene from Google Drive…
+        </div>
+        <div className="modal-footer">
+          <button key="cancel-open" autoFocus className="button secondary" onClick={close}>
+            Cancel open
+          </button>
+        </div>
+      </Modal>
+    );
 
   return (
     <Modal
@@ -279,11 +329,8 @@ function DriveDialog() {
                             disabled={working}
                             onClick={() =>
                               void perform(async () => {
-                                if (resolution === 'load') {
-                                  if (await openDriveScene(binding.id, true)) close();
-                                } else if (conflict) {
-                                  await overwriteDriveScene(conflict);
-                                }
+                                if (resolution === 'load') return openScene(binding.id, true);
+                                if (conflict) await overwriteDriveScene(conflict);
                                 setResolution(null);
                               })
                             }
@@ -366,14 +413,14 @@ function DriveDialog() {
                         disabled={working}
                         onClick={() =>
                           void perform(async () => {
-                            const epoch = useEditor.getState().sceneEpoch;
-                            if (discardEpoch !== null && discardEpoch !== epoch) {
+                            if (
+                              discardEpoch !== null &&
+                              discardEpoch !== useEditor.getState().sceneEpoch
+                            ) {
                               setDiscardEpoch(null);
                               return;
                             }
-                            if (await openDriveScene(selected.id, discardEpoch !== null)) close();
-                            else if (useEditor.getState().sceneEpoch === epoch)
-                              setDiscardEpoch(epoch);
+                            await openScene(selected.id, discardEpoch !== null);
                           })
                         }
                       >
@@ -431,7 +478,7 @@ function DriveDialog() {
           </>
         )}
         {error || message ? (
-          <p className="drive-error" role="alert">
+          <p className="drive-error" role="alert" ref={failureMessage} tabIndex={-1}>
             {error ?? message}
           </p>
         ) : null}
@@ -467,11 +514,15 @@ function DriveDialog() {
             Disconnect
           </button>
         ) : null}
-        <button className="button secondary" onClick={() => void downloadCurrentScene()}>
+        <button
+          className="button secondary"
+          disabled={working}
+          onClick={() => void downloadCurrentScene()}
+        >
           <Download size={14} />
           Download scene copy
         </button>
-        <button className="button primary" onClick={close}>
+        <button className="button primary" onClick={close} ref={done}>
           Done
         </button>
       </div>

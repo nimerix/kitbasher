@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DriveAutosave, useDrive } from '../../src/core/drive-sync';
+import { DriveAutosave, driveAutosave, openDriveScene, useDrive } from '../../src/core/drive-sync';
 import { DriveError } from '../../src/core/google-auth';
 import { useEditor } from '../../src/core/store';
-import type { DriveFile } from '../../src/core/google-drive';
+import { googleDrive, type DriveFile } from '../../src/core/google-drive';
 import { useActivity } from '../../src/core/activity';
 import { createSample } from '../../src/core/sample';
 
@@ -42,6 +42,7 @@ beforeEach(() => {
     savedRevision: -1,
     message: null,
     dialogOpen: false,
+    openingScene: false,
     conflict: null,
   });
   sync = new DriveAutosave({ save, rename });
@@ -49,8 +50,89 @@ beforeEach(() => {
 });
 afterEach(() => {
   stop();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('Opening a Drive scene', () => {
+  it('finishes a pending save without pausing autosave when the open was cancelled', async () => {
+    const upload = deferred();
+    vi.spyOn(driveAutosave, 'flush').mockImplementation(async () => {
+      await upload.promise;
+      return true;
+    });
+    const pause = vi.spyOn(driveAutosave, 'whilePaused');
+    const open = vi.spyOn(googleDrive, 'open');
+    const controller = new AbortController();
+    const pending = openDriveScene(file.id, false, controller.signal);
+    controller.abort();
+    upload.resolve(file);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(pause).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('checks for cancellation again after waiting for the Drive writer', async () => {
+    const controller = new AbortController();
+    const open = vi.spyOn(googleDrive, 'open');
+    const pending = openDriveScene(file.id, true, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(open).not.toHaveBeenCalled();
+    expect(useEditor.getState().busy).toBeNull();
+  });
+
+  it('does not start a download if the confirmed local revision changed while waiting', async () => {
+    const open = vi.spyOn(googleDrive, 'open').mockResolvedValue({
+      scene: { name: 'Remote', parts: [], joints: [] },
+      file,
+    });
+    const pending = openDriveScene(file.id, true);
+    edit('More local edits');
+    await expect(pending).rejects.toThrow('workbench changed');
+    expect(open).not.toHaveBeenCalled();
+    expect(useEditor.getState().scene.name).toBe('More local edits');
+  });
+
+  it.each(['dismiss', 'unbind', 'edit'])(
+    'ignores a download that completes after %s even when the client ignores cancellation',
+    async (action) => {
+      bound();
+      const download = deferred();
+      const controller = new AbortController();
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const open = vi.spyOn(googleDrive, 'open').mockImplementation(async () => {
+        started();
+        return { scene: { name: 'Remote', parts: [], joints: [] }, file: await download.promise };
+      });
+      const pending = openDriveScene(file.id, true, controller.signal);
+      await ready;
+      expect(useDrive.getState().openingScene).toBe(true);
+      expect(useEditor.getState().busy).toBeTruthy();
+      expect(open).toHaveBeenCalledWith(file.id, controller.signal);
+      if (action === 'unbind') useEditor.setState({ driveFile: null });
+      if (action === 'edit') edit('Keep this revision');
+      const { scene, sceneEpoch, driveFile } = useEditor.getState();
+      if (action === 'dismiss') {
+        controller.abort();
+        const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.advanceTimersByTimeAsync(0);
+        const busy = useEditor.getState().busy;
+        download.resolve(file);
+        await cancelled;
+        expect(busy).toBeNull();
+      } else {
+        download.resolve(file);
+        await expect(pending).rejects.toThrow('workbench changed');
+      }
+      expect(useEditor.getState()).toMatchObject({ scene, sceneEpoch, driveFile, busy: null });
+      expect(useDrive.getState().openingScene).toBe(false);
+    },
+  );
 });
 
 describe('Drive autosave coordination', () => {
@@ -164,6 +246,60 @@ describe('Drive autosave coordination', () => {
     expect(save.mock.calls[1][1].pendingWriteId).toBe(pendingId);
     expect(save.mock.calls[1][0].name).toBe('Edited while retrying');
     expect(useDrive.getState().status).toBe('saved');
+  });
+
+  it('keeps an active retry and its acknowledgement when a discard and open is cancelled', async () => {
+    const retry = deferred();
+    save
+      .mockRejectedValueOnce(new DriveError('Network', 'retryable'))
+      .mockReturnValueOnce(retry.promise);
+    bound();
+    expect(await sync.flush()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(save).toHaveBeenCalledTimes(2);
+    const writer = save.mock.calls[1][2] as AbortSignal;
+    const read = vi.fn(async () => {
+      throw new DOMException('Cancelled', 'AbortError');
+    });
+    const opening = sync.whilePaused(read);
+    expect(read).not.toHaveBeenCalled();
+    retry.resolve(file);
+    await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(writer.aborted).toBe(false);
+    expect(useDrive.getState().savedRevision).toBe(useEditor.getState().revision);
+    expect(useEditor.getState().driveFile).toEqual({ id: file.id, version: '2' });
+  });
+
+  it('lets a fresh save and open wait for the same writer after dismissal', async () => {
+    const upload = deferred();
+    save.mockReturnValueOnce(upload.promise);
+    bound();
+    await vi.advanceTimersByTimeAsync(1500);
+    const writer = save.mock.calls[0][2] as AbortSignal;
+    vi.spyOn(driveAutosave, 'whilePaused').mockImplementation(sync.whilePaused.bind(sync));
+    const read = vi.spyOn(googleDrive, 'open');
+    const controller = new AbortController();
+    const dismissed = openDriveScene('other-file', true, controller.signal);
+    controller.abort();
+    const cancelled = expect(dismissed).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(0);
+    // Neither action should get "busy" or prompt to discard while the writer is still saving.
+    const manualSave = sync.flush();
+    const retry = vi.fn(async () => true);
+    const next = sync.whilePaused(retry);
+    const resumed = Promise.allSettled([manualSave, next]);
+    expect(retry).not.toHaveBeenCalled();
+    upload.resolve(file);
+    await cancelled;
+    expect(await resumed).toEqual([
+      { status: 'fulfilled', value: true },
+      { status: 'fulfilled', value: true },
+    ]);
+    expect(read).not.toHaveBeenCalled();
+    expect(writer.aborted).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
   });
 
   it('waits for explicit reconnect after authorization expires', async () => {
