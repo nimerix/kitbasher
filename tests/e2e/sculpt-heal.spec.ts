@@ -212,7 +212,9 @@ test('covers a long gap in a single stroke and leaves a partial stroke uncommitt
 });
 
 test('finishes a gap after repairing a different rim in the same stroke', async ({ page }) => {
-  const source = openBlock((x, y) => Math.abs(Math.abs(x) - 1) < 0.5 && Math.abs(y) < 0.5);
+  // Small triangles keep the default brush from subdividing the surface.
+  // Each hole has 32 rim edges, so filling one adds 30 triangles.
+  const source = openBlock((x, y) => Math.abs(Math.abs(x) - 1) < 0.5 && Math.abs(y) < 0.5, 32);
   const before = source.index!.count / 3;
   const position = source.getAttribute('position');
   let dent = -1;
@@ -223,13 +225,6 @@ test('finishes a gap after repairing a different rim in the same stroke', async 
   source.computeVertexNormals();
   await start(page, source);
   await setRadius(page, 0.61);
-  await page.getByText('Advanced brush settings', { exact: true }).click();
-  // Keep the tessellation fixed so only the fill can add triangles.
-  for (const name of ['Minimum edge size', 'Strength']) {
-    const field = page.getByRole('spinbutton', { name, exact: true });
-    await field.fill('0.5');
-    await field.press('Enter');
-  }
   const height = () =>
     inEditor(
       page,
@@ -255,12 +250,12 @@ test('finishes a gap after repairing a different rim in the same stroke', async 
   await expect.poll(() => strokes(page)).toBe(1);
   const healed = await height();
   expect(healed).toBeGreaterThan(0.96);
-  expect(await triangles(page)).toBe(before + 6);
+  expect(await triangles(page)).toBe(before + 30);
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => triangles(page)).toBe(before);
   expect(await height()).toBeCloseTo(0.93);
   await page.keyboard.press('ControlOrMeta+Shift+z');
-  await expect.poll(() => triangles(page)).toBe(before + 6);
+  await expect.poll(() => triangles(page)).toBe(before + 30);
   expect(await height()).toBe(healed);
 });
 
