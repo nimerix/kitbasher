@@ -3081,6 +3081,45 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     expect(session()).toBe(moved);
   });
 
+  it('restores a partial fit after cancelling the guide drag that changed its surface', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+    const edge = crestGuide(-1.6, 0);
+    // The top patch fits only when the guide extends along its rim. The underside
+    // always fits. Both are in a single region solved after the edge in Detect.
+    const triangles = trianglesWhere(
+      session().model!.mesh,
+      (x, y, z) =>
+        (x > 0.45 && x < 1.35 && y > 1.4 && z > 0.45) ||
+        (y < -1.45 && Math.abs(x) < 1.2 && Math.abs(z) < 0.55),
+    );
+    editor().setRefineMode('region');
+    editor().setRefineRegion({ treatment: 'flatten' });
+    useEditor.setState({ refine: { ...session(), triangles: [...triangles] } });
+    editor().makeRefineRegion();
+    const region = session().selected[0];
+    editor().setRefineMode('detect');
+    editor().selectRefine([edge, region]);
+    const fit = () => refineSolved(session(), session().features[1]) as RegionSolve;
+    const before = session();
+    const original = fit();
+    expect(original.resolved.map(Boolean)).toEqual([true, false]);
+    editor().beginRefineDrag();
+    editor().moveRefinePoint(edge, 0, 1, crest(1.6), true);
+    expect(fit().resolved.map(Boolean)).toEqual([true, true]);
+    editor().cancelRefineDrag();
+    expect(session().draft).toBe(before.draft);
+    expect(fit().resolved.map(Boolean)).toEqual([true, false]);
+    expect(fit()).toBe(original);
+    editor().acceptRefine();
+    expect(session().features[1]).toMatchObject({
+      id: region,
+      state: 'accepted',
+      unfittedPatches: 1,
+    });
+  });
+
   it('cancels only the drag when detection replaces a selected proposal during it', async () => {
     setup([boxPart()], ['box']);
     await ready();

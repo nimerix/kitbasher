@@ -4317,6 +4317,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         draftStatus,
       };
       const built = builtDraft;
+      const solves = savedDraftSolves(built);
       // The chosen point stays chosen, so its move widget stays with it.
       commitRefine({ features, chosenPoint: refine.chosenPoint });
       refineDrag = {
@@ -4327,6 +4328,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         session: refine.id,
         before,
         built,
+        solves,
       };
     }
     restRefineDraft();
@@ -4880,6 +4882,12 @@ export const useEditor = create<EditorState>((set, get) => ({
       wasDrafted.length === nowDrafted.length &&
       nowDrafted.every((f, i) => f.feature === wasDrafted[i].feature);
     builtDraft = reuse ? drag.built : null;
+    if (reuse) {
+      for (const { key, attempt } of drag.solves) {
+        if (attempt) latestSolves.set(key, attempt);
+        else latestSolves.delete(key);
+      }
+    }
     set({
       refine: showRefine({
         ...current,
@@ -7475,6 +7483,7 @@ let refineDrag: {
     'features' | 'selected' | 'undo' | 'redo' | 'mode' | 'draft' | 'draftSkipped' | 'draftStatus'
   >;
   built: typeof builtDraft;
+  solves: ReturnType<typeof savedDraftSolves>;
 } | null = null;
 
 interface RefineStroke {
@@ -7629,6 +7638,21 @@ const refineSolves = new WeakMap<object, SolveAttempt & { mesh: RefineMesh }>();
  */
 const latestSolves = new WeakMap<object, SolveAttempt & { model: RefineMesh }>();
 
+const solveKey = (proposal: RefineProposal) =>
+  proposal.type === 'edge' ? proposal.input.segments : proposal;
+
+/** Moving an earlier edge changes the surface under later proposals without
+ * changing their keys. Keep the displayed attempts with the draft we can restore.
+ * Only the live preview's proposals (at most refineDraftLimit) are needed. */
+function savedDraftSolves(draft: typeof builtDraft) {
+  return (
+    draft?.proposals.map((proposal) => {
+      const key = solveKey(proposal);
+      return { key, attempt: latestSolves.get(key) };
+    }) ?? []
+  );
+}
+
 const sameSolveInput = (a: unknown, b: unknown) => {
   if (a === b) return true;
   const [x, y] = [a as EdgeInput, b as EdgeInput];
@@ -7656,7 +7680,7 @@ function solveProposal<P extends RefineProposal>(
   proposal: P,
 ): (P extends { type: 'edge' } ? EdgeSolve : RegionSolve) | null {
   type Solve = (P extends { type: 'edge' } ? EdgeSolve : RegionSolve) | null;
-  const key = proposal.type === 'edge' ? proposal.input.segments : proposal;
+  const key = solveKey(proposal);
   const cached = refineSolves.get(key);
   if (cached?.mesh === mesh && sameSolveInput(cached.input, proposal.input)) {
     latestSolves.set(key, { ...cached, model: model.mesh });
@@ -8491,7 +8515,7 @@ export function drawingRefineGuide(refine: RefineSession) {
  */
 export function refineSolved(refine: RefineSession, feature: RefineFeature) {
   const proposal = feature.feature;
-  const key = proposal.type === 'edge' ? proposal.input.segments : proposal;
+  const key = solveKey(proposal);
   const latest = latestSolves.get(key);
   if (latest && latest.model === refine.model?.mesh && sameSolveInput(latest.input, proposal.input))
     return latest.solve;
