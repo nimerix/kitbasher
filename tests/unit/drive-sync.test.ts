@@ -272,6 +272,36 @@ describe('Drive autosave coordination', () => {
     expect(useEditor.getState().driveFile).toEqual({ id: file.id, version: '2' });
   });
 
+  it('lets a fresh save and open wait for the same writer after dismissal', async () => {
+    const upload = deferred();
+    save.mockReturnValueOnce(upload.promise);
+    bound();
+    await vi.advanceTimersByTimeAsync(1500);
+    const writer = save.mock.calls[0][2] as AbortSignal;
+    vi.spyOn(driveAutosave, 'whilePaused').mockImplementation(sync.whilePaused.bind(sync));
+    const read = vi.spyOn(googleDrive, 'open');
+    const controller = new AbortController();
+    const dismissed = openDriveScene('other-file', true, controller.signal);
+    controller.abort();
+    const cancelled = expect(dismissed).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(0);
+    // Neither action should get "busy" or prompt to discard while the writer is still saving.
+    const manualSave = sync.flush();
+    const retry = vi.fn(async () => true);
+    const next = sync.whilePaused(retry);
+    const resumed = Promise.allSettled([manualSave, next]);
+    expect(retry).not.toHaveBeenCalled();
+    upload.resolve(file);
+    await cancelled;
+    expect(await resumed).toEqual([
+      { status: 'fulfilled', value: true },
+      { status: 'fulfilled', value: true },
+    ]);
+    expect(read).not.toHaveBeenCalled();
+    expect(writer.aborted).toBe(false);
+    expect(save).toHaveBeenCalledTimes(1);
+  });
+
   it('waits for explicit reconnect after authorization expires', async () => {
     save.mockRejectedValueOnce(new DriveError('Reconnect', 'auth'));
     bound();

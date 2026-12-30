@@ -373,13 +373,14 @@ export class DriveAutosave {
   }
 
   /** Explicit conflict resolution must not race a queued or unfinished upload. */
-  async whilePaused<T>(action: () => Promise<T>): Promise<T> {
+  async whilePaused<T>(action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
     if (this.paused) throw new Error('A Drive action is already in progress.');
     this.paused = true;
     try {
       // A retry can start while the user is reviewing a discard prompt.
       // Let that write acknowledge the revision before clearing queued work.
-      await this.inFlight;
+      await waitForDrive(() => this.inFlight, signal);
+      signal?.throwIfAborted();
       this.cancel();
       return await action();
     } finally {
@@ -426,10 +427,10 @@ export async function saveNewDriveScene() {
   driveAutosave.retry();
 }
 
-// Token renewal is shared with saves, and decoding may already be running.
-// Stop waiting for those operations without cancelling them for other callers.
-async function readDriveScene(id: string, signal?: AbortSignal) {
-  if (!signal) return googleDrive.open(id);
+// Dismissal must release the pause even while a write, token renewal or
+// decode is still running. Only the read request itself receives the signal.
+async function waitForDrive<T>(start: () => T, signal?: AbortSignal) {
+  if (!signal) return start();
   signal.throwIfAborted();
   let cancel!: () => void;
   const cancelled = new Promise<never>((_, reject) => {
@@ -437,7 +438,7 @@ async function readDriveScene(id: string, signal?: AbortSignal) {
     signal.addEventListener('abort', cancel, { once: true });
   });
   try {
-    return await Promise.race([googleDrive.open(id, signal), cancelled]);
+    return await Promise.race([start(), cancelled]);
   } finally {
     signal.removeEventListener('abort', cancel);
   }
@@ -465,7 +466,7 @@ export async function openDriveScene(id: string, discardLocal = false, signal?: 
     useDrive.setState({ openingScene: true });
     state.setBusy('Opening scene from Google Drive…');
     try {
-      const { scene, file } = await readDriveScene(id, signal);
+      const { scene, file } = await waitForDrive(() => googleDrive.open(id, signal), signal);
       checkCurrent(state.revision);
       state.setScene(scene, false, driveBinding(file));
       driveAutosave.acceptOpenedScene();
@@ -475,7 +476,7 @@ export async function openDriveScene(id: string, discardLocal = false, signal?: 
       state.setBusy(null);
       useDrive.setState({ openingScene: false });
     }
-  });
+  }, signal);
 }
 
 /** The confirmation names the remote version being replaced, not an unchecked force write. */
