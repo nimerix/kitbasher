@@ -8,6 +8,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   Object3D,
+  Quaternion,
   Sphere,
   Vector3,
 } from 'three';
@@ -19,7 +20,6 @@ import {
   isMirrored,
   partMatrix,
   sceneBounds,
-  transformFromMatrix,
   triangleCount,
   uid,
 } from './geometry';
@@ -249,6 +249,12 @@ export async function importModels(
     const correction = new Matrix4().makeScale(factor, factor, factor);
     if (up === 'z') correction.multiply(new Matrix4().makeRotationX(-Math.PI / 2));
     root.updateMatrixWorld(true);
+    // Reuse transform scratch space across all instances in this file.
+    const placement = new Matrix4();
+    const offset = new Matrix4();
+    const position = new Vector3();
+    const rotation = new Quaternion();
+    const scale = new Vector3();
     let meshIndex = 0;
     // Instances of one mesh stay one mesh, as a GLB of 10,000 bolts could not fit otherwise.
     const rebased = new Map<BufferGeometry, { geometry: BufferGeometry; center: Vector3 }>();
@@ -278,32 +284,29 @@ export async function importModels(
         object.name ||
         object.parent?.name ||
         `${file.name.replace(/\.[^.]+$/, '')}${meshIndex ? ` ${meshIndex + 1}` : ''}`;
+      placement
+        .multiplyMatrices(correction, object.matrixWorld)
+        .multiply(offset.makeTranslation(center))
+        .decompose(position, rotation, scale);
       const part: Part = {
         id: uid(),
         name,
         geometry,
-        position: [0, 0, 0],
-        quaternion: [0, 0, 0, 1],
-        scale: [1, 1, 1],
+        position: position.toArray(),
+        quaternion: rotation.toArray(),
+        scale: scale.toArray(),
         color: `#${color}`,
         visible: true,
         locked: false,
         source: file.name,
       };
-      const placed = transformFromMatrix(
-        part,
-        correction
-          .clone()
-          .multiply(object.matrixWorld)
-          .multiply(new Matrix4().makeTranslation(center.x, center.y, center.z)),
-      );
       if (
-        !placed.position.every(Number.isFinite) ||
-        !placed.quaternion.every(Number.isFinite) ||
-        !placed.scale.every(Number.isFinite)
+        !part.position.every(Number.isFinite) ||
+        !part.quaternion.every(Number.isFinite) ||
+        !part.scale.every(Number.isFinite)
       )
         throw new Error(`${file.name} contains an invalid transform for ${name}.`);
-      results.push(placed);
+      results.push(part);
       meshIndex++;
     });
   }
