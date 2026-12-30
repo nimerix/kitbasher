@@ -196,6 +196,7 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
   const partRow = (part: Part, inGroup: boolean, decorate: boolean) => {
     // On a row of a larger selection, the eye shows or hides the selection.
     const selectedRow = selected.length > 1 && chosen.has(part.id);
+    const primary = selected[0] === part.id;
     return (
       <div
         key={`part:${part.id}`}
@@ -204,7 +205,8 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
       >
         <button
           className="part-select"
-          ref={selected[0] === part.id ? primaryRow : undefined}
+          ref={primary ? primaryRow : undefined}
+          data-primary={primary || undefined}
           aria-pressed={chosen.has(part.id)}
           onClick={(e) => choose(e, [part.id])}
           onDoubleClick={() => useEditor.getState().focus()}

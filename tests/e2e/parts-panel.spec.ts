@@ -337,4 +337,8 @@ test('a long list scrolls to a distant selection and keeps ranges and keyboard f
   await expect(page.getByText('149 selected outside results')).toBeVisible();
   await page.getByRole('button', { name: 'Select 1 match', exact: true }).click();
   expect(await selectedNames(page)).toEqual(['Copy 76']);
+  await page.getByRole('button', { name: 'Reveal selection' }).click();
+  const middle = row(page, 'Copy 76');
+  await expect(middle).toBeFocused();
+  await expect(middle).toBeInViewport({ ratio: 1 });
 });

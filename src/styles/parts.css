@@ -187,6 +187,12 @@
   contain-intrinsic-block-size: calc(var(--rows) * (var(--row-height) + 1px));
   overflow-clip-margin: 5px;
 }
+/* WebKit can skip scrollIntoView inside an offscreen batch. Lay out only
+   the primary part's batch, even when the entire assembly is selected. */
+.part-rows:has(.part-select[data-primary]) {
+  content-visibility: visible;
+  contain: layout style paint;
+}
 .part-row {
   display: flex;
   align-items: center;
