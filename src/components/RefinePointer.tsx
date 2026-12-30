@@ -1651,10 +1651,13 @@ export function previewRaycast(
     if (geometry.boundsTree) return pick.call(this, raycaster, intersects);
     const dense = unindexed(geometry);
     if (dense && pointerMoving) return;
-    // Override the sphere only on a view of the geometry for this synchronous
-    // pick. Keep the hit's mesh identity and the shared preview bounds intact.
+    // Share the buffers without changing the preview or the hit's mesh identity.
+    // Keep attributes directly on the view for the per-triangle position reads.
     if (geometry.boundingBox) {
-      const view: BufferGeometry = Object.create(geometry);
+      const view: BufferGeometry = Object.assign(
+        Object.create(Object.getPrototypeOf(geometry)),
+        geometry,
+      );
       view.boundingSphere = skipSphere;
       this.geometry = view;
     }
