@@ -39,7 +39,8 @@ export interface RegionInput {
   keepDetail: boolean;
   /** mm off the surface that counts as detail. Null uses 6 times the region's own roughness. */
   detail: number | null;
-  /** mm over which the change fades in from the border. Null uses 4 * the local edge length. */
+  /** Fade width in mm from the border. For paint, null starts at four local edge lengths.
+   * If Flatten lacks support around detail, the depth cap for standard picks can narrow it. */
   blend: number | null;
   /**
    * Smooth's reach in mm along the surface: no vertex reads beyond it. Null or absent uses
@@ -259,7 +260,7 @@ function solvePatch(
   const count = vertices.length;
   if (!border.includes(0)) return null;
   const edge = medianEdge(mesh, triangles);
-  const { width, blend } = blendWeights(mesh, topology, region, input, edge);
+  let band = blendWeights(mesh, topology, region, input, edge);
   const normals = new Float32Array(count * 3);
   const normal = new Float32Array(3);
   for (let i = 0; i < count; i++) {
@@ -269,26 +270,37 @@ function solvePatch(
   const toCrease = vertices.some((v) => mesh.crease[v] !== 0)
     ? surfaceDistance(mesh, topology, region, (i) => !!mesh.crease[vertices[i]], creaseEase * edge)
     : null;
-  const base =
+  const fit = (blend: Float32Array) =>
+    fitBase(
+      mesh,
+      topology,
+      region,
+      input,
+      fitAllowance(noise, edge, input.reach),
+      normals,
+      edge,
+      blend,
+      toCrease,
+    );
+  let base =
     input.treatment === 'smooth'
       ? smoothBase(mesh, topology, region, input, noise, normals, edge)
-      : fitBase(
-          mesh,
-          topology,
-          region,
-          input,
-          fitAllowance(noise, edge, input.reach),
-          normals,
-          edge,
-          blend,
-          toCrease,
-        );
-  // On a small stud or a thin vent the blend band can leave too little interior
-  // for a weighted refit. Retry once with a narrower automatic band. A user-set
-  // width and any rejection by the triangle checks always stand.
-  if (!base && input.reach && input.blend == null && input.treatment !== 'smooth' && width > 0)
-    return solvePatch(mesh, topology, triangles, { ...input, blend: width / 2 }, noise);
-  if (!base) return null;
+      : fit(band.blend);
+  // Painted Flatten can borrow a standard pick's depth cap once, keeping the same fit settings.
+  if (base === 'masked' && !input.reach && input.blend == null && input.treatment === 'flatten') {
+    const capped = blendWeights(mesh, topology, region, { ...input, reach: 'standard' }, edge);
+    if (capped.width < band.width) {
+      band = capped;
+      base = fit(band.blend);
+    }
+  }
+  const { width, blend } = band;
+  if (!base || base === 'masked') {
+    // Picked surfaces already cap the width by depth and can halve it once on a failed fit.
+    if (input.reach && input.blend == null && input.treatment !== 'smooth' && width > 0)
+      return solvePatch(mesh, topology, triangles, { ...input, blend: width / 2 }, noise);
+    return null;
+  }
   if (input.nearSeams && input.seams?.length) {
     const seam = seamMask(mesh, region, input)!;
     const distance = surfaceDistance(mesh, topology, region, (i) => !!seam[i], width);
@@ -314,7 +326,8 @@ function solvePatch(
  * every base vertex clear of detail, of eased rings and of faces turned away, weighted by its blend
  * to `fitWeightPower`, so the full-weight interior decides it and a second run over the result,
  * where that interior already lies on it, finds nearly the same surface. A vertex facing away from the surface (a wall,
- * or the far side of a thin part) stays put. Null when the weighted base cannot fix the surface.
+ * or the far side of a thin part) stays put. 'masked' when detail alone leaves too little weight
+ * for a refit, null for other failures.
  */
 function fitBase(
   mesh: RefineMesh,
@@ -326,7 +339,7 @@ function fitBase(
   edge: number,
   blend: Float32Array,
   toCrease: Float64Array | null,
-): Base | null {
+): Base | 'masked' | null {
   const { vertices, border } = region;
   const count = vertices.length;
   const { position } = mesh;
@@ -379,7 +392,7 @@ function fitBase(
     const weights = new Float64Array(count);
     for (let i = 0; i < count; i++) {
       if (!border[i] && near[i] === Infinity && (!toCrease || toCrease[i] === Infinity))
-        weights[i] = blend[i] ** fitWeightPower;
+        weights[i] = blended[i];
     }
     // Estimate from the undamaged flanks. A stroke covering the entire patch may
     // leave too little support, in which case the ordinary robust fit still applies.
@@ -387,7 +400,21 @@ function fitBase(
       for (let i = 0; i < count; i++) if (seam[i]) weights[i] = 0;
     if (used && weights.every((w, i) => w === used![i])) break;
     const next = weightedFit(points, normals, shape, noise, weights, edge);
-    if (!next) return null;
+    if (!next) {
+      // Do not retry a patch already too small before excluding detail, or a fit
+      // limited by seams, creases, facing or the geometry of the available points.
+      const total = (values: Float64Array) => values.reduce((sum, w) => sum + w, 0);
+      if (
+        !seam &&
+        !toCrease &&
+        !held.includes(1) &&
+        detail.includes(1) &&
+        total(weights) < minimumWeight &&
+        total(blended) >= minimumWeight
+      )
+        return 'masked';
+      return null;
+    }
     shape = next;
     used = weights;
     ({ detail, held } = classify(shape));
