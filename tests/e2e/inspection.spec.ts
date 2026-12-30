@@ -17,17 +17,18 @@ test.afterEach(async ({ page }) => {
   await expect(page.locator('vite-error-overlay')).toHaveCount(0);
 });
 
-async function fixture(page: Page, open = false, thirdX = 40) {
+async function fixture(page: Page, open = false, thirdX = 40, additionalParts = 0) {
   const geometry = serializeGeometry(new BoxGeometry(10, 10, 10));
+  const extra = Array.from({ length: additionalParts }, (_, i) => thirdX + (i + 1) * 20);
   const scene = {
     format: 'kitbasher',
     version: 1,
     units: 'mm',
     name: 'Interference workbench',
     joints: [],
-    parts: [-4, 4, thirdX].map((x, i) => ({
+    parts: [-4, 4, thirdX, ...extra].map((x, i) => ({
       id: `part-${i}`,
-      name: ['Moving block', 'Target block', 'Distant block'][i],
+      name: ['Moving block', 'Target block', 'Distant block'][i] ?? `Extra block ${i}`,
       geometry: i === 0 && open ? serializeGeometry(new PlaneGeometry(10, 10)) : geometry,
       position: [x, 54, 0],
       quaternion: [0, 0, 0, 1],
@@ -40,6 +41,7 @@ async function fixture(page: Page, open = false, thirdX = 40) {
   };
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   await expect(page).toHaveTitle('Kitbasher - Assembly workbench');
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'interference.kitbash',
@@ -237,19 +239,42 @@ test('limits analysis to selected visible parts and handles insufficient selecti
   );
 });
 
-test('reuses completed work across scope, selection, visibility, and enable toggles', async ({
-  page,
-}) => {
-  await page.addInitScript(() => {
+function trackInspectionWorkers(page: Page) {
+  return page.addInitScript(() => {
     const NativeWorker = window.Worker;
-    (window as any).inspectionWorkerCount = 0;
+    const workers: { jobs: number; terminated: boolean }[] = [];
+    (window as any).inspectionWorkers = workers;
     window.Worker = class extends NativeWorker {
+      private stats?: (typeof workers)[number];
       constructor(url: string | URL, options?: WorkerOptions) {
         super(url, options);
-        if (String(url).includes('inspection.worker')) (window as any).inspectionWorkerCount++;
+        if (String(url).includes('inspection.worker')) {
+          this.stats = { jobs: 0, terminated: false };
+          workers.push(this.stats);
+        }
+      }
+      override postMessage(
+        message: unknown,
+        options?: Transferable[] | StructuredSerializeOptions,
+      ) {
+        if (this.stats) this.stats.jobs++;
+        if (Array.isArray(options)) super.postMessage(message, options);
+        else super.postMessage(message, options);
+      }
+      override terminate() {
+        if (this.stats) this.stats.terminated = true;
+        super.terminate();
       }
     };
   });
+}
+
+const workerStats = (page: Page) => page.evaluate(() => (window as any).inspectionWorkers);
+
+test('reuses completed work across scope, selection, visibility, and enable toggles', async ({
+  page,
+}) => {
+  await trackInspectionWorkers(page);
   // The middle part touches both others, so its bands must filter by pair and render together.
   await fixture(page, false, 12);
   await page.getByRole('button', { name: 'Interference', exact: true }).click();
@@ -260,9 +285,9 @@ test('reuses completed work across scope, selection, visibility, and enable togg
   );
   expect(original.filter((mesh) => mesh.name.startsWith('nearby:'))).toHaveLength(3);
   const noNewWork = async () => {
-    // Cross the debounce window so a redundant worker cannot hide behind a fast assertion.
+    // Count jobs too. Reusing a worker must not hide a cache miss.
     await page.waitForTimeout(400);
-    expect(await page.evaluate(() => (window as any).inspectionWorkerCount)).toBe(1);
+    expect(await workerStats(page)).toEqual([{ jobs: 1, terminated: false }]);
     await ready(page);
   };
 
@@ -300,11 +325,46 @@ test('reuses completed work across scope, selection, visibility, and enable togg
   // Actual input changes must still start fresh work and clear stale results.
   await moveTarget(page, 30);
   await ready(page);
-  expect(await page.evaluate(() => (window as any).inspectionWorkerCount)).toBe(2);
+  expect(await workerStats(page)).toEqual([{ jobs: 2, terminated: false }]);
   await expect(page.locator('.inspection-status')).toContainText('0 overlapping pairs');
   await distance(page, '0.75');
   await ready(page);
-  expect(await page.evaluate(() => (window as any).inspectionWorkerCount)).toBe(3);
+  expect(await workerStats(page)).toEqual([{ jobs: 3, terminated: false }]);
+});
+
+test('releases completed inspection workers on idle timeout and page hide', async ({ page }) => {
+  await trackInspectionWorkers(page);
+  await page.clock.install();
+  await fixture(page);
+  await page.getByRole('button', { name: 'Interference', exact: true }).click();
+  await ready(page);
+  expect(await workerStats(page)).toEqual([{ jobs: 1, terminated: false }]);
+  await page.clock.fastForward(16_000);
+  expect(await workerStats(page)).toEqual([{ jobs: 1, terminated: true }]);
+  await distance(page, '0.75');
+  await ready(page);
+  await expect(page.locator('.inspection-status')).toContainText('200 mm³ pairwise overlap');
+  expect(await workerStats(page)).toEqual([
+    { jobs: 1, terminated: true },
+    { jobs: 1, terminated: false },
+  ]);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  expect(await workerStats(page)).toEqual([
+    { jobs: 1, terminated: true },
+    { jobs: 1, terminated: true },
+  ]);
+});
+
+test('shows the complete result and retires the worker after a large inspection', async ({
+  page,
+}) => {
+  await trackInspectionWorkers(page);
+  await fixture(page, false, 40, 127);
+  await page.getByRole('button', { name: 'Interference', exact: true }).click();
+  await ready(page);
+  await expect(page.locator('.inspection-status')).toContainText('8385 pairs checked');
+  await expect(page.locator('.inspection-status')).toContainText('200 mm³ pairwise overlap');
+  expect(await workerStats(page)).toEqual([{ jobs: 1, terminated: true }]);
 });
 
 test('reports unavailable solid results for open scans, keeps proximity, and fits narrow screens', async ({
@@ -394,11 +454,25 @@ test('keeps long inspection work running, exposes progress, and cancels without 
   );
   await expect(page.locator('.inspection-status')).toContainText('Inspection cancelled.');
   await expect(page.locator('.inspection-status')).not.toContainText('stale');
-  await page.getByRole('button', { name: 'Try again', exact: true }).click();
-  await page.clock.runFor(350);
-  await expect(page.locator('.inspection-status')).toContainText('Indexing detailed scan');
-  expect(await page.evaluate(() => (window as any).inspectionWorkers.length)).toBe(2);
+  const retry = async (workers: number) => {
+    await page.getByRole('button', { name: 'Try again', exact: true }).click();
+    await page.clock.runFor(350);
+    await expect(page.locator('.inspection-status')).toContainText('Indexing detailed scan');
+    expect(await page.evaluate(() => (window as any).inspectionWorkers.length)).toBe(workers);
+  };
+  await retry(2);
   await page.evaluate(() => (window as any).inspectionWorkers[1].onmessageerror());
   await expect(page.locator('.inspection-status')).toContainText('unreadable result');
   expect(await page.evaluate(() => (window as any).inspectionWorkers[1].terminated)).toBe(true);
+  await retry(3);
+  await page.evaluate(() =>
+    (window as any).inspectionWorkers[2].onmessage({ data: { result: {} } }),
+  );
+  await expect(page.locator('.inspection-status')).toContainText('unreadable result');
+  expect(await page.evaluate(() => (window as any).inspectionWorkers[2].terminated)).toBe(true);
+  await retry(4);
+  await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
+  await expect(page.locator('.inspection-status')).toContainText('Inspection cancelled.');
+  expect(await page.evaluate(() => (window as any).inspectionWorkers[3].terminated)).toBe(true);
+  await retry(5);
 });

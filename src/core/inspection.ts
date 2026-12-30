@@ -1,10 +1,11 @@
-import { Box3, BufferAttribute, BufferGeometry, Matrix4, Triangle, Vector3 } from 'three';
+import { Box3, BufferAttribute, BufferGeometry, Line3, Matrix4, Triangle, Vector3 } from 'three';
 import { Evaluator, INTERSECTION } from 'three-bvh-csg';
 import { PreparedBrush as Brush } from './boolean-topology';
-import { ExtendedTriangle, type MeshBVH } from 'three-mesh-bvh';
+import { ExtendedTriangle, type HitPointInfo, type MeshBVH } from 'three-mesh-bvh';
 import { computedNormals, positionBounds } from './mesh-arrays';
 import { pointQuery } from './point-query';
 import { buildSpatialIndex } from './spatial-index';
+import { readFace } from './surfaces';
 import { assertClosed } from './merge';
 import type {
   InspectionMesh,
@@ -17,6 +18,50 @@ import type { Part } from './types';
 const identity = new Matrix4();
 const maxBandTriangles = 250000;
 const maxBandQueries = 2000000;
+
+/** Inspection geometries have one root. Check the actual split, since
+ * coincident centroids can leave even a large mesh in one leaf. */
+function singleLeaf(tree: MeshBVH) {
+  let leaf = false;
+  tree.traverse((_, isLeaf) => {
+    leaf = isLeaf;
+    return true; // Skip the root's children.
+  });
+  return leaf;
+}
+
+/** For coplanar intersections the library returns a zero gap but uses
+ * the origin as a placeholder for both points. The face IDs are in tree
+ * order. Test edges in both directions to cover crossings and containment. */
+function locateContact(treeA: MeshBVH, treeB: MeshBVH, one: HitPointInfo, two: HitPointInfo) {
+  if (one.distance !== 0 || one.point.lengthSq() || two.point.lengthSq()) return;
+  const a = new ExtendedTriangle();
+  const b = new ExtendedTriangle();
+  readFace(treeA.geometry, treeA.resolveTriangleIndex(one.faceIndex), a);
+  readFace(treeB.geometry, treeB.resolveTriangleIndex(two.faceIndex), b);
+  if (a.distanceToPoint(one.point) === 0 && b.distanceToPoint(two.point) === 0) return;
+
+  const edge = new Line3();
+  const onFace = new Vector3();
+  const onEdge = new Vector3();
+  let closest = Infinity;
+  for (const [face, other] of [
+    [a, b],
+    [b, a],
+  ]) {
+    const vertices = [other.a, other.b, other.c];
+    for (let i = 0; i < 3; i++) {
+      edge.set(vertices[i], vertices[(i + 1) % 3]);
+      const gap = face.closestPointToSegment(edge, onFace, onEdge);
+      if (gap < closest) {
+        closest = gap;
+        one.point.copy(onFace).lerp(onEdge, 0.5);
+        two.point.copy(one.point);
+        if (gap === 0) return;
+      }
+    }
+  }
+}
 
 export function inspectionGeometry(mesh: InspectionMesh, consume = false) {
   const geometry = new BufferGeometry();
@@ -372,7 +417,18 @@ export function inspectMeshes(
         if (!reach.intersectsBox(geometryB.boundingBox!)) continue;
         const one = { point: new Vector3(), distance: 0, faceIndex: 0 };
         const two = { point: new Vector3(), distance: 0, faceIndex: 0 };
-        bvh[a].closestPointToGeometry(geometryB, identity, one, two);
+        // three-mesh-bvh 0.9.18 seeds its inner bounds test while descending
+        // the outer tree. A leaf root skips that step and can prune the other
+        // tree with bounds from an earlier pair. Put the split tree first,
+        // keeping each target with its own part. Two leaves need no pruning.
+        // PreparedBrush can replace either tree while intersecting an earlier
+        // pair. The nested search reads boundsTree, so use those same trees.
+        const treeA = geometryA.boundsTree as MeshBVH;
+        const treeB = geometryB.boundsTree as MeshBVH;
+        if (singleLeaf(treeA) && !singleLeaf(treeB))
+          treeB.closestPointToGeometry(geometryA, identity, two, one);
+        else treeA.closestPointToGeometry(geometryB, identity, one, two);
+        locateContact(treeA, treeB, one, two);
         let volume: number | null = closed[a] && closed[b] ? 0 : null;
         if (volume !== null && geometryA.boundingBox!.intersectsBox(geometryB.boundingBox!)) {
           let intersection: Brush | null = null;

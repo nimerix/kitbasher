@@ -2,10 +2,11 @@ import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { strToU8, zipSync } from 'fflate';
-import { SphereGeometry } from 'three';
+import { SphereGeometry, type Mesh } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { lightingScene } from './helpers/lighting';
 import type { BinarySceneHeader, Part, SceneDocument, Vec3 } from '../../src/core/types';
+import type { InspectionResult } from '../../src/core/inspection-types';
 
 function report(samples: Record<string, number[]>) {
   const percentiles = Object.fromEntries(
@@ -596,12 +597,25 @@ test('bakes proximity previews through worker transfer and readback', async ({ p
 test('inspects a pair and a large assembly through the rendered result', async ({ page }) => {
   test.setTimeout(180_000);
   const scene = await lightingScene(page, 'sample');
-  const samples = await scene.evaluate(async ({ editor, commit, gl, root }) => {
+  const result = await scene.evaluate(async ({ editor, commit, drawMesh, root }) => {
     const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
     const samples: Record<string, number[]> = {};
     const template = editor().scene.parts[0];
     const geometry = new BoxGeometry(10, 10, 10);
-    const pixel = new Uint8Array(4);
+    // Time from the same edit to a fresh worker reply and to the rendered band.
+    // Every distance is different, so a cached answer cannot stand in for a job.
+    const replies: { at: number; result: InspectionResult }[] = [];
+    const signatures: string[] = [];
+    const NativeWorker = window.Worker;
+    window.Worker = class extends NativeWorker {
+      constructor(url: string | URL, options?: WorkerOptions) {
+        super(url, options);
+        if (String(url).includes('inspection.worker'))
+          this.addEventListener('message', ({ data }) => {
+            if (data.result) replies.push({ at: performance.now(), result: data.result });
+          });
+      }
+    };
     const tick = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     const inspect = async (
       name: string,
@@ -624,10 +638,34 @@ test('inspects a pair and a large assembly through the rendered result', async (
         if (performance.now() - start > 15000)
           throw Error(status?.textContent ?? 'Missing inspection result');
       }
-      await commit();
-      gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-      if (!root.scene.getObjectByName('nearby:0')) throw Error('Missing inspection overlay');
-      (samples[warmup ? name + 'First' : name] ??= []).push(performance.now() - start);
+      await tick();
+      await tick();
+      const overlay = root.scene.getObjectByName('nearby:0') as Mesh | undefined;
+      if (!overlay) throw Error('Missing inspection overlay');
+      drawMesh(overlay);
+      const elapsed = performance.now() - start;
+      const reply = replies.shift();
+      if (!reply || replies.length || reply.at < start)
+        throw Error('Expected one fresh inspection');
+      const { surfaces, overlaps, checkedPairs, warnings } = reply.result;
+      const band = surfaces.find((s) => s.id === '0');
+      if (
+        !band ||
+        band.positions !== overlay.geometry.attributes.position.array ||
+        !band.positions.length ||
+        checkedPairs !== pairs ||
+        warnings.length ||
+        overlaps.length !== 1
+      )
+        throw Error('Incomplete or stale inspection result');
+      const suffix = warmup ? 'First' : '';
+      (samples[name + suffix] ??= []).push(elapsed);
+      (samples[name + 'Reply' + suffix] ??= []).push(reply.at - start);
+      // Verify the geometry outside both timed intervals.
+      for (const layer of [...surfaces, ...overlaps]) {
+        const digest = await crypto.subtle.digest('SHA-256', layer.positions.slice());
+        signatures.push(Array.from(new Uint8Array(digest)).join('.'));
+      }
     };
     for (const count of [2, 100]) {
       const parts = Array.from({ length: count }, (_, i): Part => ({
@@ -657,9 +695,13 @@ test('inspects a pair and a large assembly through the rendered result', async (
         await commit();
       }
     }
-    return samples;
+    return { samples, signatures };
   });
-  report(samples);
+  const inspectionDigest = createHash('sha256')
+    .update(JSON.stringify(result.signatures))
+    .digest('hex');
+  console.log(JSON.stringify({ inspectionDigest }));
+  report(result.samples);
 });
 
 test('previews and applies painted contact and flush fits', async ({ page }) => {

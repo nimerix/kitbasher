@@ -1,5 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BoxGeometry, Matrix4, PlaneGeometry, Quaternion, Vector3 } from 'three';
+import {
+  BoxGeometry,
+  type BufferGeometry,
+  Matrix4,
+  OctahedronGeometry,
+  PlaneGeometry,
+  Quaternion,
+  TetrahedronGeometry,
+  Vector3,
+} from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { inspectMeshes, inspectionGeometry, solidVolume } from '../../src/core/inspection';
 import type {
@@ -9,18 +18,137 @@ import type {
   InspectionResponse,
 } from '../../src/core/inspection-types';
 
-function box(id: string, x = 0, size = 10): InspectionMesh {
-  const geometry = new BoxGeometry(size, size, size);
+function meshAt(id: string, geometry: BufferGeometry, x = 0, z = 0): InspectionMesh {
   return {
     id,
     name: id,
     positions: new Float32Array(geometry.getAttribute('position').array),
-    indices: new Uint32Array(geometry.index!.array),
-    matrix: new Matrix4().makeTranslation(x, 0, 0).toArray(),
+    indices: geometry.index ? new Uint32Array(geometry.index.array) : undefined,
+    matrix: new Matrix4().makeTranslation(x, 0, z).toArray(),
   };
 }
 
+function box(id: string, x = 0, size = 10) {
+  return meshAt(id, new BoxGeometry(size, size, size), x);
+}
+
 describe('interference inspection', () => {
+  it.each(['same inspection', 'previous inspection'])(
+    'finds the closest face of a small part after distant work in the %s',
+    (when) => {
+      const distant = [box('a'), box('b', 8)];
+      for (const mesh of distant) mesh.matrix[14] = -100;
+      const small = meshAt('tip', new TetrahedronGeometry(1));
+      const large = meshAt('base', new BoxGeometry(10, 10, 10, 3, 3, 3), 0, -5.7);
+      if (when === 'previous inspection') inspectMeshes({ meshes: distant, distance: 0.5 });
+      const meshes = when === 'same inspection' ? [...distant, small, large] : [small, large];
+      const result = inspectMeshes({ meshes, distance: 0.5 });
+      const pair = result.pairs.find((pair) => pair.a === 'tip' && pair.b === 'base');
+      expect(pair?.distance).toBeCloseTo(0.7 - 1 / Math.sqrt(3), 5);
+      expect(pair?.points[0][2]).toBeCloseTo(-1 / Math.sqrt(3), 5);
+      expect(pair?.points[1][2]).toBeCloseTo(-0.7, 5);
+      expect(result.surfaces.filter((s) => s.id === 'tip' || s.id === 'base')).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    { radius: 1, tip: 0.2, x: 1.3, other: 0.3, offset: -1 },
+    { radius: 5, tip: 1, x: 5.7, other: 5, offset: -4 },
+  ])(
+    'keeps the gap after a solid intersection rebuilds the radius $radius tree',
+    ({ radius, tip, x, other, offset }) => {
+      inspectMeshes({ meshes: [box('p', -100), box('q', -92)], distance: 0.5 });
+      // All three fit in a single inspection leaf. Intersecting the two
+      // octahedra prepares a more finely split tree before the tip is checked.
+      const result = inspectMeshes({
+        meshes: [
+          meshAt('other', new OctahedronGeometry(other), offset),
+          meshAt('tip', new TetrahedronGeometry(tip), x),
+          meshAt('base', new OctahedronGeometry(radius)),
+        ],
+        distance: 0.5,
+      });
+      const pair = result.pairs.find((pair) => pair.a === 'tip' && pair.b === 'base');
+      expect(pair?.distance).toBeCloseTo(x - tip / Math.sqrt(3) - radius, 5);
+      expect(pair?.points[0][0]).toBeCloseTo(x - tip / Math.sqrt(3), 5);
+      expect(pair?.points[1][0]).toBeCloseTo(radius, 5);
+      expect(result.surfaces.filter((s) => s.id === 'tip' || s.otherId === 'tip')).toHaveLength(2);
+    },
+  );
+
+  it('keeps the zero gap marker on the touching faces after intersecting another box', () => {
+    const meshes = [meshAt('a', new BoxGeometry(10, 10, 10, 2, 2, 2)), box('b'), box('c')];
+    meshes.forEach((mesh, i) => {
+      mesh.matrix = new Matrix4().makeTranslation(10, [20, 12, 30][i], 30).toArray();
+    });
+    const result = inspectMeshes({ meshes, distance: 0.5 });
+    const pair = result.pairs.find((pair) => pair.a === 'a' && pair.b === 'c')!;
+    expect(pair.distance).toBe(0);
+    expect(pair.points[0]).toEqual(pair.points[1]);
+    const [x, y, z] = pair.points[0];
+    expect(Math.abs(x - 10)).toBeLessThanOrEqual(5);
+    expect(y).toBeCloseTo(25);
+    expect(Math.abs(z - 30)).toBeLessThanOrEqual(5);
+  });
+
+  it.each([true, false])(
+    'locates coplanar crossing strips in either order, reversed %s',
+    (reverse) => {
+      const meshes = [
+        meshAt('wide', new PlaneGeometry(10, 1).toNonIndexed(), 16, 2),
+        meshAt('tall', new PlaneGeometry(1, 10, 3, 3), 16, 2),
+      ];
+      const [pair] = inspectMeshes({
+        meshes: reverse ? meshes.reverse() : meshes,
+        distance: 0.5,
+      }).pairs;
+      expect(pair.distance).toBe(0);
+      expect(pair.points[0]).toEqual(pair.points[1]);
+      const [x, y, z] = pair.points[0];
+      expect(Math.abs(x - 16)).toBeLessThanOrEqual(0.500001);
+      expect(Math.abs(y)).toBeLessThanOrEqual(0.500001);
+      expect(z).toBeCloseTo(2);
+    },
+  );
+
+  it('locates a coplanar triangle entirely inside another face in both orders', () => {
+    const triangle = (id: string, vertices: number[]): InspectionMesh => ({
+      id,
+      name: id,
+      positions: new Float32Array(vertices),
+      matrix: new Matrix4().makeTranslation(0, 0, 5).toArray(),
+    });
+    const inner = triangle('inner', [1, 1, 0, 2, 1, 0, 1, 2, 0]);
+    const outer = triangle('outer', [0, 0, 0, 10, 0, 0, 0, 10, 0]);
+    for (const meshes of [
+      [inner, outer],
+      [outer, inner],
+    ]) {
+      const [pair] = inspectMeshes({ meshes, distance: 0.5 }).pairs;
+      expect(pair.distance).toBe(0);
+      expect(pair.points[0]).toEqual(pair.points[1]);
+      const [x, y, z] = pair.points[0];
+      expect(x).toBeGreaterThanOrEqual(1);
+      expect(y).toBeGreaterThanOrEqual(1);
+      expect(x + y).toBeLessThanOrEqual(3);
+      expect(z).toBe(5);
+    }
+  });
+
+  it('keeps the marker on a translated coplanar sheet when the query is reversed', () => {
+    const sheet = meshAt('sheet', new PlaneGeometry(6, 6), 0, -45);
+    sheet.matrix[13] = 5;
+    const base = meshAt('base', new BoxGeometry(10, 10, 10, 3, 3, 3), 0, -50);
+    const [pair] = inspectMeshes({ meshes: [sheet, base], distance: 0.5 }).pairs;
+    expect(pair.distance).toBe(0);
+    expect(pair.points[0]).toEqual(pair.points[1]);
+    const [x, y, z] = pair.points[0];
+    expect(Math.abs(x)).toBeLessThanOrEqual(3);
+    expect(y).toBeGreaterThanOrEqual(2);
+    expect(y).toBeLessThanOrEqual(5);
+    expect(z).toBeCloseTo(-45);
+  });
+
   it('announces each worker part immediately while throttling repeated indexing and pair updates', async () => {
     const messages: InspectionResponse[] = [];
     const host = {
