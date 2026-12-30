@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { activeBrush } from '../core/editor-brush';
 import { joinLiveSession } from '../core/live';
 import {
@@ -107,36 +107,39 @@ export async function restoreLocalScene() {
   }
 }
 
-// A write can finish after a later edit or a change of Drive file. Only
-// that newer snapshot can clear the warning about leaving the page.
-async function saveLocalScene() {
-  const state = useEditor.getState();
-  const scene = committedScene(state);
-  const { revision, driveFile } = state;
-  const driveSavedRevision = useDrive.getState().savedRevision;
-  let recoveryStatus: 'saved' | 'error';
-  try {
-    await saveRecovery(scene, driveFile, !!driveFile && revision === driveSavedRevision);
-    recoveryStatus = 'saved';
-  } catch {
-    recoveryStatus = 'error';
-  }
-  const current = useEditor.getState();
-  if (
-    committedScene(current) === scene &&
-    current.revision === revision &&
-    current.driveFile === driveFile &&
-    useDrive.getState().savedRevision === driveSavedRevision
-  )
-    useEditor.setState({ recoveryStatus });
-}
-
 export function useRecovery(opening: Promise<boolean> | null) {
   const scene = useEditor(committedScene),
     revision = useEditor((s) => s.revision),
     driveFile = useEditor((s) => s.driveFile);
   const driveSavedRevision = useDrive((s) => s.savedRevision);
   const ready = useRef(false);
+  const lastSave = useRef(0);
+  const saveLocalScene = useCallback(async () => {
+    // Overlapping callers await the same queue. A later write can replace
+    // the first even if the user has since reverted to the original binding.
+    const attempt = ++lastSave.current;
+    const state = useEditor.getState();
+    const scene = committedScene(state);
+    const { revision, driveFile } = state;
+    const driveSavedRevision = useDrive.getState().savedRevision;
+    let recoveryStatus: 'saved' | 'error';
+    try {
+      await saveRecovery(scene, driveFile, !!driveFile && revision === driveSavedRevision);
+      recoveryStatus = 'saved';
+    } catch {
+      recoveryStatus = 'error';
+    }
+    if (attempt !== lastSave.current) return;
+    const current = useEditor.getState();
+    if (
+      committedScene(current) === scene &&
+      current.revision === revision &&
+      current.driveFile === driveFile &&
+      useDrive.getState().savedRevision === driveSavedRevision
+    )
+      useEditor.setState({ recoveryStatus });
+  }, []);
+
   useEffect(() => {
     // Shared sessions never touch local autosaves. Don't overwrite unreadable
     // data on startup either. A subsequent edit can still try saving again.
@@ -153,14 +156,16 @@ export function useRecovery(opening: Promise<boolean> | null) {
       });
     return () => {
       active = false;
+      ready.current = false;
+      lastSave.current++;
     };
-  }, [opening]);
+  }, [opening, saveLocalScene]);
   useEffect(() => {
     if (!ready.current) return;
     useEditor.setState({ recoveryStatus: 'saving' });
     const timeout = window.setTimeout(saveLocalScene, 850);
     return () => clearTimeout(timeout);
-  }, [scene, revision, driveFile, driveSavedRevision]);
+  }, [scene, revision, driveFile, driveSavedRevision, saveLocalScene]);
   useEffect(() => {
     const beforeUnload = (e: BeforeUnloadEvent) => {
       if (useEditor.getState().recoveryStatus !== 'saved') {
