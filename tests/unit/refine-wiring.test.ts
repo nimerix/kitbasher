@@ -15,6 +15,7 @@ import {
   piecesWarning,
   refineLeaveHint,
   refineTargets,
+  regionPatchSummary,
   shared,
   skippedWarning,
   targetKey,
@@ -81,6 +82,31 @@ describe('Refine panel text', () => {
     expect(fittedLabel('plane')).toBe('Fits a plane');
     expect(fittedLabel('sweep')).toBe('Fits a sweep');
     expect(fittedLabel(null)).toBeNull();
+  });
+
+  it('keeps separate starts across regions and detects different widths within one region', () => {
+    const small = { blend: 0.7, scale: 3.4, detail: null };
+    const large = { ...small, blend: 0.9 };
+    expect(regionPatchSummary([{ resolved: [small, small] }, { resolved: [large] }])).toEqual({
+      mixedBlend: false,
+      missing: 0,
+      total: 3,
+    });
+    for (const widths of [
+      [small, large],
+      [large, small],
+    ]) {
+      expect(regionPatchSummary([null, { resolved: [null, ...widths] }])).toEqual({
+        mixedBlend: true,
+        missing: 1,
+        total: 3,
+      });
+    }
+    expect(regionPatchSummary([{ resolved: [null, { ...small, blend: 0 }] }])).toEqual({
+      mixedBlend: false,
+      missing: 1,
+      total: 2,
+    });
   });
 
   it('shows what Auto chose for an end once the edge is solved', () => {

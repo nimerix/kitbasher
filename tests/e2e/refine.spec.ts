@@ -25,6 +25,8 @@ import {
   useAlongPreset,
 } from './helpers/refine';
 import { serializeGeometry } from '../../src/core/geometry';
+import { modelOf } from '../helpers/refine';
+import { trianglesWhere } from '../helpers/refine-region';
 import {
   heightField,
   ribbedBend,
@@ -1035,6 +1037,128 @@ test('Offset off Automatic moves the preview less than 0.02 mm and a large Offse
       before.height / 2,
     );
   });
+});
+
+test('separate patches keep their blend widths until a shared value is entered', async ({
+  page,
+}) => {
+  await openRefine(page, { scene: plateFixture, view: '7' });
+  await page.getByRole('radio', { name: 'Region', exact: true }).click();
+  // Paint the underside and the patch around the upper rivet as a single region.
+  const triangles = trianglesWhere(
+    modelOf(plate.geometry).mesh,
+    (x, y, z) =>
+      (y < -0.3 && Math.abs(x) < 2.6 && Math.abs(z) < 1.6) ||
+      (y > 0.3 && Math.abs(x) < 1.8 && z > 0 && z < 1.9),
+  );
+  await inEditor(
+    page,
+    ({ useEditor }, triangles) => {
+      useEditor.setState(({ refine }) => ({ refine: { ...refine!, triangles } }));
+    },
+    [...triangles],
+  );
+  await page.getByRole('button', { name: 'Make region' }).click();
+  await page.getByRole('radio', { name: 'Flatten', exact: true }).click();
+  const widths = () =>
+    inEditor(page, (store) => {
+      const r = store.useEditor.getState().refine!;
+      const f = r.features[0];
+      if (f?.feature.type !== 'region' || f.feature.input.treatment !== 'flatten') return null;
+      const result = store.refineSolved(r, f) as RegionSolve | null;
+      return result?.resolved.map((patch) => patch?.blend ?? null) ?? null;
+    });
+  await expect.poll(widths).toEqual([expect.any(Number), expect.any(Number)]);
+  const original = (await widths())!;
+  expect(original[0]).toBeGreaterThan(original[1]!);
+  await keepDraft(page);
+  const auto = page.getByRole('switch', { name: 'Choose blend automatically' });
+  const field = page.getByRole('spinbutton', { name: 'Blend', exact: true });
+  const hint = page.getByRole('status').filter({ hasText: 'Each patch keeps its current width' });
+  const warning = page
+    .getByRole('status')
+    .filter({ hasText: '1 of 2 patches could not be fitted' });
+  await auto.click();
+  await expect.poll(widths).toEqual(original);
+  await expect(field).toHaveAttribute('placeholder', 'Mixed');
+  await expect(hint).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await field.fill('1');
+  await field.press('Escape');
+  await expect(field).toHaveValue('');
+  expect(await widths()).toEqual(original);
+  expect(await previewChange(page)).toBe(0);
+
+  await field.fill('1');
+  await field.press('Enter');
+  await expect.poll(widths).toEqual([1, null]);
+  await expect(hint).toHaveCount(0);
+  await expect(warning).toBeVisible();
+  await field.fill('0');
+  await field.press('Enter');
+  await expect.poll(widths).toEqual([0, 0]);
+  await expect(warning).toHaveCount(0);
+  await auto.click();
+  await expect.poll(widths).toEqual(original);
+  await expect.poll(() => previewChange(page)).toBe(0);
+
+  // Opening the field alone must keep the original proposal when it is accepted.
+  await auto.click();
+  await expect(field).toHaveValue('');
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  await expect(page.getByText('1 accepted · 0 proposed')).toBeVisible();
+  expect(await previewChange(page)).toBe(0);
+  await undo(page);
+  await expect.poll(widths).toEqual(original);
+  await expect(auto).toBeChecked();
+  await expect(field).toHaveCount(0);
+  await redo(page);
+  await expect(page.getByText('1 accepted · 0 proposed')).toBeVisible();
+  expect(await previewChange(page)).toBe(0);
+});
+
+test('skipped previews keep automatic blends until an explicit edit', async ({ page }) => {
+  await openRefine(page);
+  await page.getByRole('radio', { name: 'Region', exact: true }).click();
+  const ids = await inEditor(page, ({ useEditor, refineDraftLimit }) => {
+    const refine = useEditor.getState().refine!;
+    const features = Array.from({ length: refineDraftLimit + 1 }, (_, i) => ({
+      id: String(i),
+      state: 'pending' as const,
+      origin: 'hand' as const,
+      feature: {
+        type: 'region' as const,
+        input: { ...refine.region, triangles: Uint32Array.of(i) },
+      },
+    }));
+    useEditor.setState({ refine: { ...refine, features } });
+    const ids = features.map((f) => f.id);
+    useEditor.getState().selectRefine(ids);
+    return ids;
+  });
+  const settings = () =>
+    inStore(page, (s) =>
+      s.refine!.features.flatMap((f) =>
+        f.feature.type === 'region' ? [f.feature.input.blend] : [],
+      ),
+    );
+  const auto = page.getByRole('switch', { name: 'Choose blend automatically' });
+  const field = page.getByRole('spinbutton', { name: 'Blend', exact: true });
+  await expect.poll(() => inStore(page, (s) => s.refine!.draftSkipped)).toBe(true);
+  await auto.click();
+  await expect(field).toHaveValue('');
+  await field.focus();
+  await field.blur();
+  expect(await settings()).toEqual(ids.map(() => null));
+  await inEditor(page, ({ useEditor }, id) => useEditor.getState().selectRefine([id]), ids[0]);
+  await expect(auto).toBeChecked();
+  await expect(field).toHaveCount(0);
+  await inEditor(page, ({ useEditor }, ids) => useEditor.getState().selectRefine(ids), ids);
+  await expect.poll(() => inStore(page, (s) => s.refine!.draftSkipped)).toBe(true);
+  await auto.click();
+  await field.fill('0.4');
+  await field.press('Enter');
+  await expect.poll(settings).toEqual(ids.map(() => 0.4));
 });
 
 test('settings with no matching selection go to the next guide and region', async ({ page }) => {
