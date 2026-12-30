@@ -70,16 +70,6 @@ export async function lightingScene(
     const root = state();
     root.setFrameloop('never');
     const draw = () => root.advance(performance.now() / 1000);
-    const commit = async () => {
-      await tick();
-      await tick();
-      draw();
-    };
-    await commit();
-    const lights: DirectionalLight[] = [];
-    root.scene.traverse((object: Object3D) => {
-      if (object instanceof three.DirectionalLight) lights.push(object);
-    });
     const gl = root.gl.getContext() as WebGL2RenderingContext;
     const pixel = new Uint8Array(4);
     const drawMesh = (mesh: Mesh) => {
@@ -97,6 +87,17 @@ export async function lightingScene(
       }
       if (!drawn) throw Error('Missing mesh in the rendered frame');
     };
+    const commit = async (verifyPart?: string) => {
+      await tick();
+      await tick();
+      if (verifyPart !== undefined) drawMesh(part(verifyPart));
+      else draw();
+    };
+    await commit();
+    const lights: DirectionalLight[] = [];
+    root.scene.traverse((object: Object3D) => {
+      if (object instanceof three.DirectionalLight) lights.push(object);
+    });
     const pixels = () => {
       const w = gl.drawingBufferWidth,
         h = gl.drawingBufferHeight;

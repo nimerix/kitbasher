@@ -5678,19 +5678,25 @@ export const useEditor = create<EditorState>((set, get) => ({
       // Reuse the scene indexes across the intermediate poses tried by No clip.
       const ordinary =
         !move &&
-        target.every(
-          (p, i) =>
-            p.id === driven[i].id && !p.locked && !p.pins?.length && !driven[i].part.pins?.length,
-        );
+        target.every((p, i) => {
+          const pins = driven[i].part.pins;
+          return (
+            p.id === driven[i].id &&
+            !p.locked &&
+            (p.pins === pins || (!p.pins?.length && !pins?.length))
+          );
+        });
+      // A pin correction validates every active joint, even in unrelated assemblies.
+      const pinned = target.some((p) => p.pins?.length);
       const independent =
         ordinary &&
         !scene.joints.some(
-          (j) => isJointConnected(j) && (ids.has(j.parentId) || ids.has(j.childId)),
+          (j) => isJointConnected(j) && (pinned || ids.has(j.parentId) || ids.has(j.childId)),
         );
-      // Pin corrections also check other assemblies, so keep the full scene for them.
       const jointMoves =
         ordinary &&
         !independent &&
+        !pinned &&
         driven.length > 1 &&
         indexes &&
         !scene.parts.some((p) => p.pins?.length)
@@ -5702,10 +5708,17 @@ export const useEditor = create<EditorState>((set, get) => ({
         driven.forEach(({ id, index }, i) => {
           if (!independent) {
             parts = transformAssembly(parts, scene.joints, id, poses[i], { moveConnected });
-          } else if (!sameTransform(parts[index], poses[i])) {
-            if (parts === scene.parts) parts = parts.slice();
-            parts[index] = poses[i];
+            return;
           }
+          // Without joints a pin can only correct its own part. Read the latest
+          // pose so repeated patches for the same part still apply in order.
+          const current = parts[index];
+          const next = current.pins?.length
+            ? transformAssembly([current], [], id, poses[i])[0]
+            : poses[i];
+          if (sameTransform(current, next)) return;
+          if (parts === scene.parts) parts = parts.slice();
+          parts[index] = next;
         });
         return solvePlaneConstraints(scene, parts);
       };

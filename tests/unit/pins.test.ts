@@ -244,6 +244,125 @@ describe('rigid pins', () => {
 });
 
 describe('pin integration', () => {
+  it('avoids a full scene scan per mover when one selected part is pinned', () => {
+    const { part, scene } = fixture();
+    const copies = Array.from({ length: 64 }, (_, i) => ({
+      ...part,
+      id: String(i),
+      pins: i % 2 ? [] : undefined,
+    }));
+    let reads = 0;
+    scene.parts.push(...copies, {
+      ...part,
+      get id() {
+        reads++;
+        return 'stationary';
+      },
+      pins: undefined,
+    });
+    const state = setup(scene);
+    const patches = [part, ...copies].map(({ id }) => ({
+      id,
+      patch: { position: [5, 0, 0] as Vec3 },
+    }));
+    reads = 0;
+    state.transformMany(patches);
+    expect(reads).toBeLessThan(patches.length);
+    const moved = useEditor.getState().scene.parts;
+    expect(moved[0]).toBe(part);
+    expect(moved.slice(1, -1).every((p) => p.position[0] === 5)).toBe(true);
+    expect(moved.at(-1)).toBe(scene.parts.at(-1));
+  });
+
+  it('matches sequential moves for mixed pins, repeated targets and locked parts', () => {
+    const { part, scene } = fixture([[3, -2, 1]]);
+    const soft = { ...fixture([[0, 0, 0]], 'soft').part, id: 'soft' };
+    const free = { ...part, id: 'free', pins: undefined };
+    const locked = { ...part, id: 'locked', locked: true };
+    scene.parts.push(soft, free, locked);
+    const state = setup(scene);
+    const patches: { id: string; patch: Partial<Part> }[] = [
+      { id: soft.id, patch: { position: [11, 0, 0] } },
+      { id: part.id, patch: { scale: [-2, 1, 0.5], quaternion: rotate([0, 0, 1], 0.8) } },
+      { id: locked.id, patch: { position: [10, 0, 0] } },
+      { id: free.id, patch: { position: [3, 4, 0] } },
+      { id: soft.id, patch: { position: [0, 0, 0] } },
+      { id: free.id, patch: { position: [0, 0, 0] } },
+    ];
+    let expected = scene.parts;
+    for (const { id, patch } of patches) {
+      const original = scene.parts.find((p) => p.id === id)!;
+      const requested = { ...original, ...patch };
+      expected = transformAssembly(expected, scene.joints, id, requested, { moveConnected: true });
+    }
+    state.transformMany(patches, true, true);
+    const result = useEditor.getState().scene;
+    expect(result.parts).toEqual(expected);
+    expect(hardPinsSatisfied(result.parts[0])).toBe(true);
+    expect(result.parts[3]).toBe(locked);
+    expect(useEditor.getState().past).toHaveLength(1);
+    state.undo();
+    expect(useEditor.getState().scene).toBe(scene);
+    state.redo();
+    expect(useEditor.getState().scene).toBe(result);
+  });
+
+  it('keeps the original scene when a later mover cannot satisfy its hard pins', () => {
+    const { part, scene } = fixture([
+      [0, 0, 0],
+      [5, 0, 0],
+    ]);
+    const free = { ...part, id: 'free', pins: undefined };
+    scene.parts.push(free);
+    const state = setup(scene);
+    state.transformMany([
+      { id: free.id, patch: { position: [5, 0, 0] } },
+      { id: part.id, patch: { scale: [2, 1, 1] } },
+    ]);
+    expect(useEditor.getState().toast?.message).toContain('hard pins');
+    expect(useEditor.getState().scene).toBe(scene);
+    expect(scene.parts[1]).toBe(free);
+    expect(useEditor.getState().past).toHaveLength(0);
+  });
+
+  it('accounts for new pins supplied with a pose in a scene with existing pins', () => {
+    const { part, scene } = fixture();
+    scene.parts.push({ ...part, id: 'free', pins: undefined });
+    const state = setup(scene);
+    const pins: Pin[] = [{ ...part.pins![0], target: [3, 0, 0] }];
+    state.transformMany([{ id: 'free', patch: { pins, position: [8, 0, 0] } }]);
+    const moved = useEditor.getState().scene.parts[1];
+    expect(moved.pins).toBe(pins);
+    expect(moved.position[0]).toBeCloseTo(3);
+  });
+
+  it('still validates unrelated active joints after correcting pins', () => {
+    const { part, scene } = fixture([[0, 0, 0]], 'soft');
+    scene.parts.push(
+      { ...part, id: 'parent', pins: undefined },
+      { ...part, id: 'child', pins: undefined, position: [1, 0, 0] },
+    );
+    scene.joints.push({
+      id: 'joint',
+      name: 'Unseated joint',
+      parentId: 'parent',
+      childId: 'child',
+      parentAnchor: [0, 0, 0],
+      childAnchor: [0, 0, 0],
+      restRotation: [0, 0, 0, 1],
+      rotationLocks: [false, false, false],
+      keepConnected: true,
+    });
+    const state = setup(scene);
+    const move = () => state.transformMany([{ id: part.id, patch: { position: [11, 0, 0] } }]);
+    move();
+    expect(useEditor.getState().scene).toBe(scene);
+    expect(useEditor.getState().past).toHaveLength(0);
+    state.removeJoint('joint');
+    move();
+    expect(useEditor.getState().scene.parts[0].position[0]).toBeCloseTo(1);
+  });
+
   it('lets soft pins resist a hinge without rotating locked axes or moving its parent', () => {
     const { part: child } = fixture([[6, 5, 4]], 'soft');
     const parent = { ...child, id: 'parent', pins: undefined, locked: true };
