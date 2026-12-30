@@ -292,9 +292,7 @@ test('a hidden selected part and its outline let clicks reach the canvas', async
   await expect(head).toHaveAttribute('aria-pressed', 'false');
 });
 
-test('a long list scrolls to a distant selection and keeps ranges and keyboard focus', async ({
-  page,
-}) => {
+async function selectLastCopy(page: Page) {
   await page.evaluate(async () => {
     const url = performance
       .getEntriesByType('resource')
@@ -311,12 +309,38 @@ test('a long list scrolls to a distant selection and keeps ranges and keyboard f
     editor.select('149');
   });
   const last = row(page, 'Copy 149');
+  await expect(last).toHaveAttribute('aria-pressed', 'true');
+  return last;
+}
+
+test('opening the phone panel reveals a part selected while the list was closed', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 730 });
+  await expect(page.locator('.parts-panel')).toBeHidden();
+  const last = await selectLastCopy(page);
+  await page.getByRole('button', { name: 'Show parts panel' }).click();
+  await expect(last).toBeInViewport({ ratio: 1 });
+});
+
+test('a long list scrolls to a distant selection and keeps ranges and keyboard focus', async ({
+  page,
+}) => {
+  const last = await selectLastCopy(page);
   await expect(last).toBeInViewport();
   await expect(last.locator('.part-preview image')).toHaveAttribute('href', /^data:image\/png/);
   await last.press('Enter');
   const first = page.locator('.part-select[title="Copy 0"]');
   await first.click({ modifiers: ['Shift'] });
   await expect(page.locator('.part-row.selected')).toHaveCount(150);
+  // A large selection should leave the other offscreen batches eligible for skipping.
+  const eager = await page
+    .locator('.part-rows')
+    .evaluateAll(
+      (batches) =>
+        batches.filter((b) => getComputedStyle(b).contentVisibility === 'visible').length,
+    );
+  expect(eager).toBe(1);
   await page.setViewportSize({ width: 1400, height: 760 });
   await last.focus();
   await expect(last).toBeInViewport();
