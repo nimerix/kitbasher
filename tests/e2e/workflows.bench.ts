@@ -1158,39 +1158,51 @@ test('flattens a ridge in Refine through the rendered preview and restores the s
     const samples: Record<string, number[]> = {};
     const hits: number[] = [];
     const history = editor().refine!.undo.length;
-    // One continuous stroke on a prepared, non-indexed scan. Follow each
-    // surface pick through solving, patching, refitting and drawing.
-    for (let i = 0; i <= 21; i++) {
-      ray.ray.origin.set(-7.31 + i * 0.7, 0.037, 5);
-      const before = points.version;
-      const began = performance.now();
-      const hit = ray.intersectObject(mesh, false)[0];
-      if (hit?.faceIndex == null) throw Error('Missed the ridge');
-      const point = { triangle: hit.faceIndex, position: hit.point.toArray() };
-      if (i === 0) editor().beginRefineStroke(point);
-      else editor().moveRefineStroke(point);
-      const patched = performance.now();
-      if (
-        editor().refine!.preview !== preview ||
-        preview.boundsTree !== tree ||
-        points.version === before
-      )
-        throw Error('Missing in-place Refine update');
-      drawMesh(mesh);
-      const elapsed = performance.now() - began;
-      const suffix = i ? '' : 'First';
-      (samples['flattenDab' + suffix] ??= []).push(patched - began);
-      (samples['flattenDabFrame' + suffix] ??= []).push(elapsed);
-      hits.push(hit.faceIndex, hit.point.z);
+    let edited = '';
+    // Repeat the same stroke from the original surface. Keep the first
+    // stroke's individual dab timings separate from repeat release costs.
+    for (let round = 0; round < 8; round++) {
+      const strokeStart = performance.now();
+      for (let i = 0; i <= 21; i++) {
+        ray.ray.origin.set(-7.31 + i * 0.7, 0.037, 5);
+        const before = points.version;
+        const began = performance.now();
+        const hit = ray.intersectObject(mesh, false)[0];
+        if (hit?.faceIndex == null) throw Error('Missed the ridge');
+        const point = { triangle: hit.faceIndex, position: hit.point.toArray() };
+        if (i === 0) editor().beginRefineStroke(point);
+        else editor().moveRefineStroke(point);
+        const patched = performance.now();
+        if (
+          editor().refine!.preview !== preview ||
+          preview.boundsTree !== tree ||
+          points.version === before
+        )
+          throw Error('Missing in-place Refine update');
+        drawMesh(mesh);
+        if (round) continue;
+        const elapsed = performance.now() - began;
+        const suffix = i ? '' : 'First';
+        (samples['flattenDab' + suffix] ??= []).push(patched - began);
+        (samples['flattenDabFrame' + suffix] ??= []).push(elapsed);
+        hits.push(hit.faceIndex, hit.point.z);
+      }
+      const release = performance.now();
+      editor().endRefineStroke();
+      const ended = performance.now();
+      const suffix = round ? '' : 'First';
+      (samples['flattenRelease' + suffix] ??= []).push(ended - release);
+      await commit(scan.id);
+      (samples['flattenStrokeFrame' + suffix] ??= []).push(performance.now() - strokeStart);
+      const result = await signature();
+      if (original === result || editor().refine!.undo.length !== history + 1)
+        throw Error('Expected one completed stroke');
+      if (round && result !== edited) throw Error('Repeated strokes produced different meshes');
+      edited = result;
+      editor().undoRefine();
+      await commit(scan.id);
+      if ((await signature()) !== original) throw Error('Undo did not restore the scan');
     }
-    editor().endRefineStroke();
-    await commit(scan.id);
-    const edited = await signature();
-    if (original === edited || editor().refine!.undo.length !== history + 1)
-      throw Error('Expected one completed stroke');
-    editor().undoRefine();
-    await commit(scan.id);
-    if ((await signature()) !== original) throw Error('Undo did not restore the scan');
     editor().redoRefine();
     await commit(scan.id);
     if ((await signature()) !== edited) throw Error('Redo did not restore the stroke');
