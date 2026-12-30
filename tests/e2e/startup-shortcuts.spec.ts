@@ -44,7 +44,12 @@ test('the editor works where crypto.randomUUID is unavailable', async ({ page })
   expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe('undefined');
   await page.locator('.part-select[title="Torso shell"]').click();
   await page.keyboard.press('ControlOrMeta+d');
-  await expect(page.locator('.part-row')).toHaveCount(16);
+  const parts = page.locator('.part-row[data-part-id]');
+  await expect(parts).toHaveCount(16);
+  const ids = await parts.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-part-id')),
+  );
+  expect(new Set(ids.filter(Boolean)).size).toBe(16);
   await page.keyboard.press('b');
   await expect(page.getByRole('combobox', { name: 'Surface relationship' })).toBeVisible();
 });

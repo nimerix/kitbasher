@@ -144,6 +144,7 @@ async function interruptedDrag(page: Page, from: { x: number; y: number }, by = 
 async function open(page: Page, scene = fixture) {
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'warp.kitbash',
     mimeType: 'application/json',
@@ -603,8 +604,12 @@ test('each radius or falloff gesture is one undo step and ends exactly once', as
   expect(switched).toMatchObject({ undo: dragged.undo + 2, dragging: false });
   expect(switched.falloff).toBeLessThan(0.6);
 
-  // Arrow keys: a step per press.
+  // A pointer drag need not focus the range. Each key on the focused slider is a step.
+  await page.getByRole('slider', { name: 'Point falloff slider', exact: true }).focus();
   await page.keyboard.press('ArrowLeft');
+  const firstKey = await sliderState(page);
+  expect(firstKey).toMatchObject({ undo: switched.undo + 1, dragging: false });
+  expect(firstKey.falloff).toBeCloseTo(switched.falloff - 0.01, 6);
   await page.keyboard.press('ArrowLeft');
   const keyed = await sliderState(page);
   expect(keyed).toMatchObject({ undo: switched.undo + 2, dragging: false });
@@ -736,7 +741,8 @@ test('selected points with different radii or falloffs show each field as mixed'
   expect(level.points.map(({ falloff }) => falloff)).toEqual([0.35, 0.35]);
   expect(level.undo).toBe(same.undo + 1);
   await expect(falloff).toHaveValue('35');
-  // Undo gives back each step, and the fields show them mixed again.
+  // Tab may have reached another form control. Undo in the viewport restores each mixed field.
+  await page.locator('.viewport').focus();
   await page.keyboard.press('ControlOrMeta+z');
   await expect(falloff).toHaveValue('');
   await page.keyboard.press('ControlOrMeta+z');
@@ -787,7 +793,7 @@ test('choosing the least value on a mixed slider sets it on every selected point
   await page.keyboard.up('Shift');
   const mixed = await pointSettings(page);
   expect(mixed.points.map(({ selected }) => selected)).toEqual([true, true]);
-  const blur = () => page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur());
+  const viewport = page.locator('.viewport');
 
   for (const [name, setting, field] of [
     ['Point radius slider', 'radius', radius],
@@ -805,9 +811,11 @@ test('choosing the least value on a mixed slider sets it on every selected point
     // Only the primary button chooses a value.
     for (const button of ['right', 'middle'] as const) {
       const box = (await slider.boundingBox())!;
-      await page.mouse.click(box.x + 1, box.y + box.height / 2, { button });
-      await page.keyboard.press('Escape');
+      await slider.click({ button, position: { x: 1, y: box.height / 2 } });
       expect(await pointSettings(page), `${setting} after a ${button} click`).toEqual(mixed);
+      // Escape on the page would exit Warp if the click left the slider unfocused.
+      await slider.press('Escape');
+      expect(await pointSettings(page)).toEqual(mixed);
     }
     for (const [gesture, act] of Object.entries(gestures)) {
       await expect(slider, gesture).toHaveAttribute('aria-valuetext', 'Mixed');
@@ -821,8 +829,7 @@ test('choosing the least value on a mixed slider sets it on every selected point
       await expect(slider).not.toHaveClass(/mixed/);
       await expect(field).toHaveValue('0');
       // Undo gives the two values back.
-      await blur();
-      await page.keyboard.press('ControlOrMeta+z');
+      await viewport.press('ControlOrMeta+z');
       expect((await pointSettings(page)).points).toEqual(mixed.points);
     }
   }
