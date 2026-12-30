@@ -75,6 +75,8 @@ test('moves and selects parts through the rendered frame', async ({ page }) => {
 test('saves, restores and exchanges full models in Chrome', async ({ page }) => {
   test.setTimeout(240_000);
   const scene = await lightingScene(page, 'sample');
+  // The fixture schedules its own save to the same recovery slot.
+  await expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
   const result = await scene.evaluate(async ({ editor }) => {
     const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
     const api: typeof import('../../src/core/recovery') &
