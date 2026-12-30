@@ -3120,6 +3120,24 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     });
   });
 
+  /** Queue and present drafts as a browser does, including cancellation on mode changes. */
+  function framedDrafts() {
+    let frame: FrameRequestCallback | undefined;
+    let id = 0;
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frame = callback;
+      return ++id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => (frame = undefined));
+    return () => {
+      const draw = frame!;
+      frame = undefined;
+      draw(0);
+      editor().presentRefineDraft(session());
+    };
+  }
+
   it.each([
     { start: 1.6, end: 0, fitted: false, cancel: 'Escape' },
     { start: 0, end: 1.6, fitted: true, cancel: 'Escape' },
@@ -3147,21 +3165,11 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       expect(!!fit()).toBe(!fitted);
       if (cancel === 'mode change') {
         // In a browser, Region no longer drafts the edges but still draws their curves.
-        let frame: FrameRequestCallback | undefined;
-        vi.stubGlobal('window', {});
-        vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
-          frame = callback;
-          return 1;
-        });
-        vi.stubGlobal('cancelAnimationFrame', () => (frame = undefined));
-        try {
-          editor().setRefineMode('region');
-          editor().cancelRefineDrag();
-          frame!(0);
-          expect(session().draft).toBeNull();
-        } finally {
-          vi.unstubAllGlobals();
-        }
+        const present = framedDrafts();
+        editor().setRefineMode('region');
+        editor().cancelRefineDrag();
+        present();
+        expect(session().draft).toBeNull();
       } else {
         editor().cancelRefineDrag();
         expect(session().draft).toBe(before.draft);
@@ -3169,6 +3177,72 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       expect(fit()).toBe(solve);
       expect(later().curve).toBe(curve);
       expect(session().features).toBe(before.features);
+    },
+  );
+
+  it.each(['awaiting a frame', 'replaced by detection'] as const)(
+    'discards temporary fits on mode change when the next guide was %s',
+    async (stage) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      editor().setRefineMode('detect');
+      const proposal = (): RefineProposal => ({
+        type: 'edge',
+        input: {
+          width: null,
+          strength: 1,
+          closed: false,
+          joints: [],
+          segments: [{ kind: 'line', points: [crest(0.85), crest(1.55)] }],
+        },
+      });
+      const { finish } = holdDetect();
+      const initial = editor().detectRefine();
+      finish([proposal()]);
+      await initial;
+      const later = () => session().features[1];
+      const second = later().id;
+      // The detection is clear of the original hand guide. Extending the hand
+      // guide first makes the later fit fail when both are previewed together.
+      editor().moveRefinePoint(first, 0, 1, crest(1.6), true);
+      editor().endRefineDrag();
+      const present = framedDrafts();
+      editor().selectRefine([first, second]);
+      const replace = stage === 'replaced by detection';
+      if (replace) present();
+      const detection = replace ? editor().detectRefine() : null;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        editor().beginRefineDrag();
+        editor().moveRefinePoint(first, 0, 1, crest(0), true);
+        if (detection) {
+          finish([proposal()]);
+          await detection;
+        }
+        vi.advanceTimersByTime(refineDragRest);
+      } finally {
+        vi.useRealTimers();
+      }
+      const published = later();
+      expect(published.id !== second).toBe(replace);
+      expect(published.curve).toBeUndefined();
+      expect(refineSolved(session(), published)).toBeNull();
+      present();
+      expect(later().curve).toBeDefined();
+      expect(refineSolved(session(), later())).toBeTruthy();
+      editor().setRefineMode('region');
+      editor().cancelRefineDrag();
+      present();
+      expect(session().selected).toEqual([first, published.id]);
+      expect(session().draft).toBeNull();
+      expect(later()).toBe(published);
+      expect(refineSolved(session(), later())).toBeNull();
+      editor().setRefineMode('detect');
+      present();
+      expect(later().curve).toBeUndefined();
+      expect(refineSolved(session(), later())).toBeNull();
     },
   );
 

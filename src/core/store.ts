@@ -4317,9 +4317,9 @@ export const useEditor = create<EditorState>((set, get) => ({
         draftStatus,
       };
       const built = builtDraft;
-      const solves = savedDraftSolves(built);
+      // Record the drag before the first solve, even without animation frames.
       // The chosen point stays chosen, so its move widget stays with it.
-      commitRefine({ features, chosenPoint: refine.chosenPoint });
+      recordRefineStep({ features, chosenPoint: refine.chosenPoint });
       refineDrag = {
         id,
         feature,
@@ -4328,7 +4328,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         session: refine.id,
         before,
         built,
-        solves,
+        previews: new WeakMap(),
       };
     }
     restRefineDraft();
@@ -4869,17 +4869,18 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     cancelRefineDraft();
     const { before } = drag;
-    const wasDrafted = drafted({ ...refine, ...before });
-    // The overlay draws and picks a pending edge by its stored curve. An earlier
-    // guide can change that curve without changing the edge's proposal. Keep new
-    // proposals from detection, but put unchanged previewed features back intact.
-    const originals = new Map(
-      wasDrafted.length > refineDraftLimit ? [] : wasDrafted.map((f) => [f.id, f] as const),
-    );
+    // Revert the temporary curves and solves, even if the new mode no longer
+    // drafts these guides. A replacement from Detect keeps its own identity.
     const features = refine.features.map((f) => {
       if (f.id === drag.id) return drag.feature;
-      const original = originals.get(f.id);
-      return original?.feature === f.feature && f.state === 'pending' ? original : f;
+      const saved = drag.previews.get(f.feature);
+      if (!saved || saved.feature.id !== f.id || f.state !== 'pending') return f;
+      const { key, latest, cached } = saved;
+      if (latest) latestSolves.set(key, latest);
+      else latestSolves.delete(key);
+      if (cached) refineSolves.set(key, cached);
+      else refineSolves.delete(key);
+      return saved.feature;
     });
     const restored =
       features.length === before.features.length &&
@@ -4887,16 +4888,12 @@ export const useEditor = create<EditorState>((set, get) => ({
         ? before.features
         : features;
     const current = { ...refine, features: restored };
+    const wasDrafted = drafted({ ...refine, ...before });
     const nowDrafted = drafted(current);
     const reuse =
       wasDrafted.length === nowDrafted.length &&
       nowDrafted.every((f, i) => f.feature === wasDrafted[i].feature);
     builtDraft = reuse ? drag.built : null;
-    // Even a mode that no longer drafts these guides draws their last solves.
-    for (const { key, attempt } of drag.solves) {
-      if (attempt) latestSolves.set(key, attempt);
-      else latestSolves.delete(key);
-    }
     set({
       refine: showRefine({
         ...current,
@@ -7207,8 +7204,13 @@ export function trimRefineSteps(
  * preview to it. Updating a clean retains the same undo entry.
  */
 export function commitRefine(next: Partial<RefineSession>, replaceLast = false) {
+  if (recordRefineStep(next, replaceLast)) scheduleRefineDraft();
+}
+
+/** A handle drag records the same step but schedules its draft when the pointer rests. */
+function recordRefineStep(next: Partial<RefineSession>, replaceLast = false) {
   const { refine } = useEditor.getState();
-  if (!refine?.model || refine.stage !== 'ready') return;
+  if (!refine?.model || refine.stage !== 'ready') return false;
   refineDrag = null;
   if (next.model) shareCrease(next.model.mesh, refine.model.mesh);
   const updated = {
@@ -7222,7 +7224,7 @@ export function commitRefine(next: Partial<RefineSession>, replaceLast = false) 
     [],
   );
   useEditor.setState({ refine: showRefine({ ...updated, ...kept }) });
-  scheduleRefineDraft();
+  return true;
 }
 
 interface RefineSubdivision {
@@ -7492,7 +7494,7 @@ let refineDrag: {
     'features' | 'selected' | 'undo' | 'redo' | 'mode' | 'draft' | 'draftSkipped' | 'draftStatus'
   >;
   built: typeof builtDraft;
-  solves: ReturnType<typeof savedDraftSolves>;
+  previews: WeakMap<RefineProposal, ReturnType<typeof saveProposalPreview>>;
 } | null = null;
 
 interface RefineStroke {
@@ -7650,16 +7652,11 @@ const latestSolves = new WeakMap<object, SolveAttempt & { model: RefineMesh }>()
 const solveKey = (proposal: RefineProposal) =>
   proposal.type === 'edge' ? proposal.input.segments : proposal;
 
-/** Moving an earlier edge changes the surface under later proposals without
- * changing their keys. Keep the displayed attempts with the draft we can restore.
- * Only the live preview's proposals (at most refineDraftLimit) are needed. */
-function savedDraftSolves(draft: typeof builtDraft) {
-  return (
-    draft?.proposals.map((proposal) => {
-      const key = solveKey(proposal);
-      return { key, attempt: latestSolves.get(key) };
-    }) ?? []
-  );
+/** An earlier guide can change the surface under a proposal without changing
+ * its key. Both caches feed the overlay, including when no draft is visible. */
+function saveProposalPreview(feature: RefineFeature) {
+  const key = solveKey(feature.feature);
+  return { feature, key, latest: latestSolves.get(key), cached: refineSolves.get(key) };
 }
 
 const sameSolveInput = (a: unknown, b: unknown) => {
@@ -8348,6 +8345,10 @@ function rebuildRefineDraft(
   const pass: { id: string; notice: string | null }[] = [];
   for (let i = 0; i < features.length; i++) {
     const { id, feature: proposal } = features[i];
+    // Capture each proposal just before its first temporary solve. Detection can
+    // replace one during a drag, or the drag can start before a selection's first frame.
+    if (refineDrag && refineDrag.id !== id && !refineDrag.previews.has(proposal))
+      refineDrag.previews.set(proposal, saveProposalPreview(features[i]));
     // Until something moves, the draft's surface is the model's, whose solves are kept.
     const on = moved.some((m) => m.length) ? mesh : model.mesh;
     if (proposal.type === 'edge') {
