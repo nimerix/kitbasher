@@ -168,6 +168,113 @@ test('drags large selections with one hard pin through the rendered frame', asyn
   report(samples);
 });
 
+test('pans across crowded pin callouts in the viewport', async ({ page }) => {
+  test.setTimeout(180_000);
+  // Compare the final layout, independent of elapsed time between animation frames.
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.addInitScript(() => {
+    localStorage.setItem(
+      'kitbasher.preferences',
+      JSON.stringify({ version: 1, markers: { style: 'callout' } }),
+    );
+  });
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ root, editor, commit, draw, gl }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const controls = root.controls as unknown as import('three-stdlib').OrbitControls;
+    const samples: Record<string, number[]> = {};
+    const layouts: Record<string, string> = {};
+    const pixel = new Uint8Array(4);
+    const plate = new BoxGeometry(120, 90, 2);
+    await document.fonts.ready;
+    for (const [columns, rows] of [
+      [4, 3],
+      [10, 5],
+      [10, 10],
+      [20, 10],
+    ]) {
+      const count = columns * rows;
+      const id = 'plate-' + count;
+      const pins = Array.from({ length: count }, (_, i) => {
+        const point: Vec3 = [
+          ((i % columns) / (columns - 1) - 0.5) * 110,
+          (Math.floor(i / columns) / (rows - 1) - 0.5) * 80,
+          1,
+        ];
+        return { id: String(i), kind: 'hard' as const, priority: 50, point, target: point };
+      });
+      const part: Part = {
+        id,
+        name: 'Pinned plate',
+        source: 'Box',
+        geometry: plate,
+        pins,
+        position: [0, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        locked: false,
+        visible: true,
+        color: '#7295bf',
+      };
+      editor().setScene({ name: 'Callouts', parts: [part], joints: [] });
+      await commit();
+      const projection = root.camera.projectionMatrix.elements;
+      const depth = 1 + Math.max(68 * projection[0], 50 * projection[5]);
+      const pan = (x: number) => {
+        controls.target.set(x, 0, 0);
+        root.camera.position.set(x, 0, depth);
+        root.camera.lookAt(controls.target);
+        controls.update();
+        draw();
+      };
+      controls.enabled = false;
+      pan(0);
+      editor().select(id);
+      await commit();
+      const labels = Array.from(
+        document.querySelectorAll<HTMLElement>('.annotation-label.anchor-marker'),
+      );
+      const lines = Array.from(document.querySelectorAll('.annotation-leader'));
+      if (labels.length !== count || lines.length !== count) throw Error('Missing pin callouts');
+      const frames: string[] = [];
+      const times: number[] = [];
+      for (let frame = 0; frame <= 15; frame++) {
+        const start = performance.now();
+        pan((frame + 1) / 4);
+        // Flush label styles and the main canvas before ending the sample.
+        const rect = labels[0].getBoundingClientRect();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        const elapsed = performance.now() - start;
+        if (frame) times.push(elapsed);
+        if (!rect.width || labels.some((label) => label.style.visibility !== 'visible'))
+          throw Error('A pin label left the viewport');
+        if (!lines.some((line) => line.getAttribute('points'))) throw Error('Missing leaders');
+        const layout = JSON.stringify(
+          labels.map((label, i) => [
+            label.textContent,
+            label.style.transform,
+            lines[i].getAttribute('points'),
+          ]),
+        );
+        if (layout === frames.at(-1)) throw Error('Callouts did not follow the camera');
+        frames.push(layout);
+      }
+      samples['pan' + count + 'Callouts'] = times;
+      const hash = await crypto.subtle.digest(
+        'SHA-256',
+        new TextEncoder().encode(frames.join('\n')),
+      );
+      layouts[id] = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join(
+        '',
+      );
+    }
+    return { samples, layouts, error: gl.getError() };
+  });
+  expect(result.error).toBe(0);
+  console.log(JSON.stringify(result.layouts));
+  report(result.samples);
+});
+
 test('saves, restores and exchanges full models in Chrome', async ({ page }) => {
   test.setTimeout(240_000);
   const scene = await lightingScene(page, 'sample');
