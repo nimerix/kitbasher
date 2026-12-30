@@ -475,6 +475,35 @@ test('mirrored parts can be moved with the gizmo', async ({ page }) => {
   );
 });
 
+test('dropping a scene over Google Drive leaves the dialog in control', async ({ page }) => {
+  const drop = async (selector: string, allowed: boolean) => {
+    const target = page.locator(selector);
+    const files = await page.evaluateHandle((data) => {
+      const files = new DataTransfer();
+      files.items.add(new File([JSON.stringify(data)], 'plate.kitbash'));
+      return files;
+    }, sideBySide());
+    await target.dispatchEvent('dragenter', { dataTransfer: files });
+    await expect(page.locator('.global-drop-overlay')).toHaveCount(allowed ? 1 : 0);
+    const result = await target.evaluate(async (target, dataTransfer) => {
+      const storePath = '/src/core/store.ts';
+      const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+      const prevented = !target.dispatchEvent(
+        new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer }),
+      );
+      return { prevented, opening: !!useEditor.getState().busy };
+    }, files);
+    expect(result).toEqual({ prevented: true, opening: allowed });
+  };
+  await page.getByRole('button', { name: /^Google Drive:/ }).click();
+  const drive = page.getByRole('dialog', { name: 'Google Drive' });
+  await expect(drive).toBeVisible();
+  await drop('.drive-dialog-content', false);
+  await drive.getByRole('button', { name: 'Close dialog' }).click();
+  await drop('.workbench', true);
+  await expect(page.getByRole('button', { name: 'Open scene', exact: true })).toBeEnabled();
+});
+
 test('dropped files are not queued again for the next import', async ({ page }) => {
   const stl =
     'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid a\n';

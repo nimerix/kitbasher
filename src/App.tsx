@@ -3,7 +3,7 @@ import { Import, LoaderCircle } from 'lucide-react';
 import { activeBrush } from './core/editor-brush';
 import { usePreferences } from './core/preferences';
 import { useEditor } from './core/store';
-import { driveAutosave } from './core/drive-sync';
+import { driveAutosave, useDrive } from './core/drive-sync';
 import { GoogleDriveDialog } from './components/GoogleDrive';
 import { NotificationToasts } from './components/ActivityCenter';
 import { isEditableTarget } from './core/context-menu';
@@ -20,6 +20,9 @@ import { Toolbar } from './components/Toolbar';
 import { Viewport } from './components/Viewport';
 import { StatusBar } from './components/StatusBar';
 import type { SceneDocument } from './core/types';
+
+// File drops bubble up from the Drive dialog, even while it is choosing a scene.
+const canAcceptFiles = () => !useEditor.getState().busy && !useDrive.getState().dialogOpen;
 
 function BusyOverlay() {
   const busy = useEditor((s) => s.busy);
@@ -138,8 +141,8 @@ export default function App() {
     };
   }, []);
   const acceptFiles = async (files: File[]) => {
+    if (!files.length || !canAcceptFiles()) return;
     const editor = useEditor.getState();
-    if (!files.length || editor.busy) return;
     if (files.length === 1 && files[0].name.toLowerCase().endsWith('.kitbash')) {
       editor.setBusy('Opening scene…');
       let percent = -1;
@@ -228,7 +231,7 @@ export default function App() {
       }}
       onDragEnter={(e) => {
         e.preventDefault();
-        if (e.dataTransfer.types.includes('Files')) {
+        if (e.dataTransfer.types.includes('Files') && canAcceptFiles()) {
           dragDepth.current++;
           setDragging(true);
         }
