@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
+import { uid } from './geometry';
 import { DriveError, endDriveSession, forgetDriveToken, restoreDriveSession } from './google-auth';
 import { DriveConflict, driveBinding, googleDrive } from './google-drive';
 import { committedScene, liveSession, useEditor } from './store';
@@ -239,7 +240,7 @@ export class DriveAutosave {
       uploaded.binding.id === binding.id &&
       uploaded.binding.md5Checksum === binding.md5Checksum &&
       renamedOnly(uploaded.scene, scene);
-    const pending = { ...binding, pendingWriteId: binding.pendingWriteId ?? crypto.randomUUID() };
+    const pending = { ...binding, pendingWriteId: binding.pendingWriteId ?? uid() };
     useEditor.setState({ driveFile: pending });
     useDrive.setState({ status: 'saving', progress: 0, message: null });
     const taskId =

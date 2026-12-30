@@ -248,6 +248,34 @@ describe('Drive autosave coordination', () => {
     expect(useDrive.getState().status).toBe('saved');
   });
 
+  it('reuses the first upload ID on retry and gives a rename a fresh ID without crypto.randomUUID', async () => {
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    save
+      .mockRejectedValueOnce(new DriveError('Network', 'retryable'))
+      .mockResolvedValueOnce({ ...file, md5Checksum });
+    useEditor.setState({ driveFile: { id: file.id, version: null } });
+    await vi.advanceTimersByTimeAsync(1500);
+    const uploadId = useEditor.getState().driveFile?.pendingWriteId;
+    expect(uploadId).toBeTruthy();
+    expect(save.mock.calls[0][1]).toEqual({ id: file.id, version: null, pendingWriteId: uploadId });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(save.mock.calls[1][1].pendingWriteId).toBe(uploadId);
+    expect(useEditor.getState().driveFile).toEqual({ id: file.id, version: '2', md5Checksum });
+
+    edit('Renamed');
+    await vi.advanceTimersByTimeAsync(1500);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(rename).toHaveBeenCalledTimes(1);
+    const renameId = rename.mock.calls[0][1].pendingWriteId;
+    expect(renameId).toBeTruthy();
+    expect(renameId).not.toBe(uploadId);
+    expect(useEditor.getState().driveFile).toEqual({ id: file.id, version: '3', md5Checksum });
+    expect(useDrive.getState()).toMatchObject({
+      status: 'saved',
+      savedRevision: useEditor.getState().revision,
+    });
+  });
+
   it('keeps an active retry and its acknowledgement when a discard and open is cancelled', async () => {
     const retry = deferred();
     save
