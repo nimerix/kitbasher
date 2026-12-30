@@ -803,7 +803,8 @@ interface EditorState {
   setRefineRegion: (
     options: Partial<RefineSession['region']>,
     each?: Record<string, Partial<RefineSession['region']>>,
-  ) => void;
+    preserveOffsetPreview?: boolean,
+  ) => boolean;
   setRefineBrush: (options: Partial<RefineSession['brush']>) => void;
   setRefineSurface: (options: Partial<Omit<RefineSession['surface'], 'running'>>) => void;
   fitRefineSurface: (triangle?: number) => Promise<void>;
@@ -4114,18 +4115,20 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ refine: { ...refine, features } });
     scheduleRefineDraft();
   },
-  setRefineRegion: (options, each = {}) => {
+  setRefineRegion: (options, each = {}, preserveOffsetPreview = false) => {
     const { refine } = get();
-    if (!refine) return;
-    refineDrag = null;
+    if (!refine) return false;
     const features = updateSelected(refine, (proposal, id) =>
       proposal.type === 'region'
         ? { type: 'region', input: { ...proposal.input, ...options, ...each[id] } }
         : null,
     );
+    if (preserveOffsetPreview && !offsetsKeepPreview(refine, features)) return false;
+    refineDrag = null;
     const region = features === refine.features ? { ...refine.region, ...options } : refine.region;
     set({ refine: { ...refine, region, features } });
     scheduleRefineDraft();
+    return true;
   },
   setRefineBrush: (options) => {
     const { refine } = get();
@@ -7673,6 +7676,40 @@ function solveProposal<P extends RefineProposal>(
   if (mesh === model.mesh) refineSolves.set(key, { ...attempt, mesh });
   latestSolves.set(key, { ...attempt, model: model.mesh });
   return solve as Solve;
+}
+
+/**
+ * An automatic Offset is recalculated at each refit. Its final value, applied
+ * from the start, can lose a patch or move the preview by 0.02 mm or more.
+ * Check only when opening the field. The ordinary single-region draft then
+ * reuses this solve. Subsequent regions must see the preceding moves in order.
+ */
+function offsetsKeepPreview(refine: RefineSession, features: RefineFeature[]) {
+  const { model } = refine;
+  if (!model || !refine.draft || refine.draftStatus === 'building') return false;
+  const before = drafted(refine);
+  const after = drafted({ ...refine, features });
+  let mesh = model.mesh;
+  for (let i = 0; i < after.length; i++) {
+    const { feature } = after[i];
+    if (feature.type !== 'region') return false;
+    const shown = refineSolved(refine, before[i]) as RegionSolve | null;
+    const fixed = solveProposal(model, mesh, feature);
+    if (!shown || !fixed || fixed.resolved.includes(null)) return false;
+    // Identical triangle selection and vertex order. Targets at zero weight
+    // are the original positions, so a lost or newly moved vertex counts too.
+    for (let j = 0; j < shown.target.length; j += 3) {
+      const x = shown.target[j] - fixed.target[j];
+      const y = shown.target[j + 1] - fixed.target[j + 1];
+      const z = shown.target[j + 2] - fixed.target[j + 2];
+      if (x * x + y * y + z * z >= 0.02 ** 2) return false;
+    }
+    if (i + 1 < after.length) {
+      if (mesh === model.mesh) mesh = cloneRefineMesh(mesh, false);
+      refineCode!.region.applyRegion(mesh, fixed);
+    }
+  }
+  return true;
 }
 
 const edgeFailure = (input: EdgeInput) => {

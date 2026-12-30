@@ -1039,16 +1039,10 @@ test('Offset off Automatic moves the preview less than 0.02 mm and a large Offse
   });
 });
 
-async function disconnectedRegion(page: Page, undersideX: number, undersideZ: number) {
+async function plateRegion(page: Page, keep: Parameters<typeof trianglesWhere>[1]) {
   await openRefine(page, { scene: plateFixture, view: '7' });
   await page.getByRole('radio', { name: 'Region', exact: true }).click();
-  // Paint the underside and the patch around the upper rivet as a single region.
-  const triangles = trianglesWhere(
-    modelOf(plate.geometry).mesh,
-    (x, y, z) =>
-      (y < -0.3 && Math.abs(x) < undersideX && Math.abs(z) < undersideZ) ||
-      (y > 0.3 && Math.abs(x) < 1.8 && z > 0 && z < 1.9),
-  );
+  const triangles = trianglesWhere(modelOf(plate.geometry).mesh, keep);
   await inEditor(
     page,
     ({ useEditor }, triangles) => {
@@ -1073,6 +1067,78 @@ async function disconnectedRegion(page: Page, undersideX: number, undersideZ: nu
     .filter({ hasText: '1 of 2 patches could not be fitted' });
   return { widths, auto, field, warning };
 }
+
+/** Paint the underside and the patch around the upper rivet as a single region. */
+const disconnectedRegion = (page: Page, undersideX: number, undersideZ: number) =>
+  plateRegion(
+    page,
+    (x, y, z) =>
+      (y < -0.3 && Math.abs(x) < undersideX && Math.abs(z) < undersideZ) ||
+      (y > 0.3 && Math.abs(x) < 1.8 && z > 0 && z < 1.9),
+  );
+
+test('Offset and Reach keep independent automatic values on disconnected patches', async ({
+  page,
+}) => {
+  const { widths, auto, field, warning } = await plateRegion(
+    page,
+    (x, y, z) =>
+      (y < -0.3 && Math.abs(x) < 2.6 && Math.abs(z) < 1.6) ||
+      (y > 0.3 && Math.abs(x) < 2 && z > 0.2 && z < 1.8),
+  );
+  await expect.poll(widths).toEqual([expect.any(Number), expect.any(Number)]);
+  await keepDraft(page);
+  await auto.click();
+  const automatic = page.getByRole('switch', { name: 'Choose offset automatically' });
+  const offset = page.getByRole('spinbutton', { name: 'Offset', exact: true });
+  await automatic.click();
+  await expect(offset).toHaveValue('');
+  await expect(field).toHaveValue('');
+  expect(await regionDetail(page)).toEqual(['flatten', null]);
+  expect(await previewChange(page)).toBe(0);
+  // The underside's offset is too small for the upper patch.
+  await offset.fill('0.1');
+  await offset.press('Enter');
+  await expect(warning).toBeVisible();
+  await expect(field).toHaveValue('');
+  await automatic.click();
+  await expect.poll(() => previewChange(page)).toBe(0);
+  await auto.click();
+  await page.getByRole('radio', { name: 'Smooth', exact: true }).click();
+  await expect.poll(() => regionDraftReady(page)).toBe(true);
+  await keepDraft(page);
+  const reach = page.getByRole('spinbutton', { name: 'Reach', exact: true });
+  await page.getByRole('switch', { name: 'Choose reach automatically' }).click();
+  await expect(reach).toHaveValue('');
+  await expect(page.getByRole('slider', { name: 'Reach slider' })).toHaveAttribute(
+    'aria-valuetext',
+    'Mixed',
+  );
+  expect(await previewChange(page)).toBe(0);
+  await reach.fill('0.3');
+  await reach.press('Enter');
+  await expect.poll(() => previewChange(page)).toBeGreaterThan(0.001);
+});
+
+test('opening Offset keeps a single fit that depends on changing detail thresholds', async ({
+  page,
+}) => {
+  const { widths } = await plateRegion(
+    page,
+    (x, y, z) => y > 0.29 && Math.hypot(x / 2, (z - 1.2) / 0.95) < 1,
+  );
+  await expect.poll(widths).toEqual([expect.any(Number)]);
+  await keepDraft(page);
+  await page.getByRole('switch', { name: 'Choose offset automatically' }).click();
+  const offset = page.getByRole('spinbutton', { name: 'Offset', exact: true });
+  await expect(offset).toHaveValue('');
+  expect(await regionDetail(page)).toEqual(['flatten', null]);
+  expect(await previewChange(page)).toBe(0);
+  await offset.fill('0.3');
+  await offset.press('Enter');
+  await expect.poll(() => regionDetail(page)).toEqual(['flatten', 0.3]);
+  await expect.poll(() => previewChange(page)).toBeGreaterThan(0.01);
+});
 
 test('separate patches keep their blend widths until a shared value is entered', async ({
   page,

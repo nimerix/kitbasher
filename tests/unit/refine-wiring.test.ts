@@ -97,33 +97,41 @@ describe('Refine panel text', () => {
     expect(fittedLabel(null)).toBeNull();
   });
 
-  it('keeps separate starts across regions and detects different widths within one region', () => {
+  it('uses each region’s own starts and flags only settings that differ within a region', () => {
     const small = { blend: 0.7, scale: 3.4, detail: null };
     const large = { ...small, blend: 0.9 };
+    const none = { blend: false, detail: false, scale: false };
+    const all = { blend: true, detail: true, scale: true };
     expect(regionPatchSummary([{ resolved: [small, small] }, { resolved: [large] }])).toEqual({
-      mixedBlend: false,
+      mixed: none,
       missing: 0,
       total: 3,
     });
-    for (const widths of [
-      [small, large],
-      [large, small],
-    ]) {
-      expect(regionPatchSummary([null, { resolved: [null, ...widths] }])).toEqual({
-        mixedBlend: true,
-        missing: 1,
-        total: 3,
-      });
+    for (const [field, other] of [
+      ['blend', large],
+      ['detail', { ...small, detail: 0 }],
+      ['scale', { ...small, scale: 1 }],
+    ] as const) {
+      for (const resolved of [
+        [small, other],
+        [other, small],
+      ])
+        expect(regionPatchSummary([{ resolved }]).mixed).toEqual({ ...none, [field]: true });
     }
+    expect(regionPatchSummary([null, { resolved: [null, small, large] }])).toEqual({
+      mixed: all,
+      missing: 1,
+      total: 3,
+    });
     expect(regionPatchSummary([{ resolved: [null, { ...small, blend: 0 }] }])).toEqual({
-      mixedBlend: true,
+      mixed: all,
       missing: 1,
       total: 2,
     });
-    expect(regionPatchSummary([{ resolved: [small] }, null]).mixedBlend).toBe(true);
+    expect(regionPatchSummary([{ resolved: [small] }, null]).mixed).toEqual(all);
     // Keep the model's fallback for an individual region with no fit and for new regions.
-    expect(regionPatchSummary([null]).mixedBlend).toBe(false);
-    expect(regionPatchSummary([]).mixedBlend).toBe(false);
+    expect(regionPatchSummary([null]).mixed).toEqual(none);
+    expect(regionPatchSummary([]).mixed).toEqual(none);
   });
 
   it('shows what Auto chose for an end once the edge is solved', () => {

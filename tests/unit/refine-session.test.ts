@@ -23,7 +23,7 @@ import { buildTopology, writeRefinedGeometry } from '../../src/core/refine-mesh'
 import { fitCurve, GuideLengthError, type EdgeCurve } from '../../src/core/refine-curve';
 import type { GuidePoint } from '../../src/core/refine-band';
 import type { RefineProposal } from '../../src/core/refine-detect';
-import type { RegionInput } from '../../src/core/refine-region';
+import type { RegionInput, RegionSolve } from '../../src/core/refine-region';
 import * as edgeCode from '../../src/core/refine-edge';
 import { patchRefinedGeometry } from '../../src/core/refine-preview';
 import { solveEdge } from '../../src/core/refine-edge';
@@ -40,6 +40,7 @@ import {
   refineDragRest,
   refineEdited,
   refineHoldsWork,
+  refineSolved,
   refineUndoBytes,
   refineUndoLimit,
   shownRefinePreview,
@@ -54,9 +55,11 @@ import {
   closed,
   closedMesh,
   edgeNeighbours,
+  maxMove,
   modelOf,
   splitEdge,
 } from '../helpers/refine';
+import { trianglesWhere } from '../helpers/refine-region';
 import {
   alongPreset,
   boxPart,
@@ -1063,6 +1066,44 @@ describe('picking and editing scan surfaces', () => {
 });
 
 describe('refine regions', () => {
+  it('leaves the whole selection automatic if one fixed offset would flatten detail', async () => {
+    const { geometry } = rivetedPlate({ step: 0.2, ripple: 0.04, noise: 0.008 });
+    setup([boxPart({ geometry })], ['box']);
+    await ready();
+    editor().setRefineMode('region');
+    editor().setRefineRegion({ treatment: 'flatten' });
+    const { mesh } = session().model!;
+    const original = mesh.position.slice();
+    for (const triangles of [
+      trianglesWhere(mesh, (x, y, z) => y < -0.3 && Math.abs(x) < 2.6 && Math.abs(z) < 1.6),
+      trianglesWhere(
+        mesh,
+        (x, y, z) => y > 0.29 && Math.abs(x + 0.14) < 1.25 && Math.abs(z - 1.08) < 1.69,
+      ),
+    ]) {
+      useEditor.setState({ refine: { ...session(), triangles: [...triangles] } });
+      editor().makeRefineRegion();
+    }
+    editor().selectRefine(session().features.map((f) => f.id));
+    const before = session();
+    const starts = Object.fromEntries(
+      before.features.map((f) => {
+        const solve = refineSolved(before, f) as RegionSolve;
+        const detail = solve.resolved[0]!.detail;
+        expect(detail).toBeGreaterThan(0);
+        return [f.id, { detail }];
+      }),
+    );
+    expect(editor().setRefineRegion({}, starts, true)).toBe(false);
+    expect(session()).toBe(before);
+    expect(mesh.position).toEqual(original);
+    // An explicit edit must still be honored. Both regions fit, but the rivet moves.
+    expect(editor().setRefineRegion({}, starts)).toBe(true);
+    expect(session().features.every((f) => refineSolved(session(), f))).toBe(true);
+    expect(maxMove(before.draft!, session().draft!)).toBeGreaterThan(0.15);
+    expect(mesh.position).toEqual(original);
+  });
+
   it('paints a region, makes it pending, and flattens on accept', async () => {
     const { geometry, rivets } = rivetedPlate();
     setup([boxPart({ id: 'plate', name: 'Plate', geometry })], ['plate']);

@@ -1033,10 +1033,15 @@ function RegionControls({ view, targets, owned }: ModeProps) {
         }),
         range,
       );
-      editor().setRefineRegion(
+      const seeded = editor().setRefineRegion(
         {},
         Object.fromEntries(Object.entries(each).map(([id, value]) => [id, { [setting]: value }])),
+        setting === 'detail' && solves.every(Boolean),
       );
+      if (!seeded) {
+        setPending((prev) => ({ ...prev, [setting]: true }));
+        return false;
+      }
       return adjusted;
     };
     return (
