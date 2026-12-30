@@ -3225,6 +3225,111 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     },
   );
 
+  const detectedCrest = (start = 0.85, end = 1.55): RefineProposal => ({
+    type: 'edge',
+    input: {
+      width: null,
+      strength: 1,
+      closed: false,
+      joints: [],
+      segments: [{ kind: 'line', points: [crest(start), crest(end)] }],
+    },
+  });
+
+  it.each([
+    'Escape',
+    'release',
+    'moving clear',
+    'second search',
+    'new map',
+    'empty search',
+  ] as const)(
+    'filters a Detect result against the committed guide after a temporary overlap and %s',
+    async (finishDrag) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      editor().setRefineMode('detect');
+      const { finish } = holdDetect();
+      const initial = editor().detectRefine();
+      finish([detectedCrest()]);
+      await initial;
+      const second = session().features[1].id;
+      editor().selectRefine([second, first]);
+      const detection = editor().detectRefine();
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(1.6), true);
+      const replacement = detectedCrest();
+      // The negative half duplicates the guide even at its original length.
+      finish([detectedCrest(-1.55, -0.85), replacement]);
+      await detection;
+      expect(session().selected).toEqual([first]);
+      if (finishDrag === 'second search' || finishDrag === 'empty search') {
+        const again = editor().detectRefine();
+        finish(finishDrag === 'empty search' ? [] : [detectedCrest()]);
+        await again;
+      }
+      if (finishDrag === 'new map') {
+        const map = editor().detectRefine('surface-map');
+        finish([{ type: 'region', input: { ...session().region, triangles: Uint32Array.of(10) } }]);
+        await map;
+      }
+      if (finishDrag === 'moving clear') editor().moveRefinePoint(first, 0, 1, crest(0.05));
+      if (finishDrag === 'release' || finishDrag === 'moving clear') editor().endRefineDrag();
+      else editor().cancelRefineDrag();
+      if (finishDrag === 'release' || finishDrag === 'empty search') {
+        expect(session().features.map((f) => f.id)).toEqual([first]);
+        expect(session().selected).toEqual([first]);
+      } else {
+        const features = session().features;
+        expect(features).toHaveLength(finishDrag === 'new map' ? 3 : 2);
+        if (finishDrag === 'new map') expect(features[2].feature.type).toBe('region');
+        expect(features[1].id).not.toBe(second);
+        expect(features[1].feature).toEqual(replacement);
+        expect(session().selected).toEqual([features[1].id, first]);
+        expect(refineSolved(session(), features[1])).toBeTruthy();
+      }
+    },
+  );
+
+  it.each(['Escape', 'release'] as const)(
+    'hands the selection to the best remaining match after a partial overlap and %s',
+    async (end) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      editor().setRefineMode('detect');
+      const { finish } = holdDetect();
+      const initial = editor().detectRefine();
+      finish([detectedCrest()]);
+      await initial;
+      editor().selectRefine([first, session().features[1].id]);
+      const detection = editor().detectRefine();
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(1.3), true);
+      // The exact match is covered at four of five samples. A nearby match
+      // is covered at only three and can take its place while it is hidden.
+      const exact = detectedCrest();
+      const nearby = detectedCrest(0.99, 1.69);
+      finish([nearby, exact]);
+      await detection;
+      expect(session().features).toHaveLength(2);
+      const visible = session().features[1];
+      expect(visible.feature).toEqual(nearby);
+      expect(session().selected).toEqual([first, visible.id]);
+      if (end === 'Escape') {
+        editor().cancelRefineDrag();
+        expect(session().features[2].feature).toEqual(exact);
+        expect(session().selected).toEqual([first, session().features[2].id]);
+      } else {
+        editor().endRefineDrag();
+        expect(session().selected).toEqual([first, visible.id]);
+      }
+    },
+  );
+
   it.each(['awaiting a frame', 'replaced by detection'] as const)(
     'discards temporary fits on mode change when the next guide was %s',
     async (stage) => {
@@ -3233,19 +3338,9 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       editor().setRefineEdge({ ...alongPreset, width: 0.6 });
       const first = crestGuide(-1.6, 0);
       editor().setRefineMode('detect');
-      const proposal = (): RefineProposal => ({
-        type: 'edge',
-        input: {
-          width: null,
-          strength: 1,
-          closed: false,
-          joints: [],
-          segments: [{ kind: 'line', points: [crest(0.85), crest(1.55)] }],
-        },
-      });
       const { finish } = holdDetect();
       const initial = editor().detectRefine();
-      finish([proposal()]);
+      finish([detectedCrest()]);
       await initial;
       const later = () => session().features[1];
       const second = later().id;
@@ -3263,7 +3358,7 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
         editor().beginRefineDrag();
         editor().moveRefinePoint(first, 0, 1, crest(0), true);
         if (detection) {
-          finish([proposal()]);
+          finish([detectedCrest()]);
           await detection;
         }
         vi.advanceTimersByTime(refineDragRest);
