@@ -1275,27 +1275,30 @@ test('repeats Refine Detect on edited edges and regions through the rendered fra
       let reply = 0,
         published = 0,
         proposed = 0;
-      const messages = new AbortController();
+      let restore = () => {};
       const post = Worker.prototype.postMessage;
       const unsubscribe = useEditor.subscribe(({ refine }, previous) => {
         if (previous.refine?.detect.running && refine && !refine.detect.running)
           published = performance.now();
       });
-      // A pooled worker can predate the test. Capture its final reply before
-      // the job's onmessage handler reads the result and resumes Detect.
+      // The job can terminate its worker before another listener sees the reply.
+      // Wrap its own handler for this request, including on a pooled worker.
       Worker.prototype.postMessage = function (this: Worker, message) {
-        if (message?.type === 'detect')
-          this.addEventListener(
-            'message',
-            (event) => {
-              const at = performance.now();
-              if (Array.isArray(event.data?.result)) {
-                reply = at;
-                proposed = event.data.result.length;
-              }
-            },
-            { capture: true, signal: messages.signal },
-          );
+        if (message?.type === 'detect' && this.onmessage) {
+          const receive = this.onmessage;
+          const timed = (event: MessageEvent) => {
+            const at = performance.now();
+            if (Array.isArray(event.data?.result)) {
+              reply = at;
+              proposed = event.data.result.length;
+            }
+            receive.call(this, event);
+          };
+          this.onmessage = timed;
+          restore = () => {
+            if (this.onmessage === timed) this.onmessage = receive;
+          };
+        }
         Reflect.apply(post, this, arguments);
       };
       try {
@@ -1313,7 +1316,7 @@ test('repeats Refine Detect on edited edges and regions through the rendered fra
         };
       } finally {
         Worker.prototype.postMessage = post;
-        messages.abort();
+        restore();
         unsubscribe();
       }
     };
