@@ -5530,6 +5530,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       }),
     ),
   beginFreeTransform: (mode) => {
+    if (useXR.getState().session) return false;
     if (afterReleasedSculpt(() => get().beginFreeTransform(mode))) return false;
     const state = get();
     if (state.busy || state.modal || state.freeTransform) return false;

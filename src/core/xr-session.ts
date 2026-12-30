@@ -58,6 +58,8 @@ export async function enterXR(mode: XRMode) {
     });
     const blend = session.environmentBlendMode;
     setXRSettings({ mode });
+    // A desktop move can start while the browser is asking to enter the headset.
+    useEditor.getState().finishFreeTransform(false);
     useXR.setState({ session, mode, passthrough: blend ? blend !== 'opaque' : mode === 'ar' });
   } catch (error) {
     useEditor
