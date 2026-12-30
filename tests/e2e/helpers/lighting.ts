@@ -81,6 +81,22 @@ export async function lightingScene(
       if (object instanceof three.DirectionalLight) lights.push(object);
     });
     const gl = root.gl.getContext() as WebGL2RenderingContext;
+    const pixel = new Uint8Array(4);
+    const drawMesh = (mesh: Mesh) => {
+      let drawn = false;
+      const previous = mesh.onAfterRender;
+      mesh.onAfterRender = function (...args) {
+        if (args[2] === root.camera) drawn = true;
+        previous.apply(this, args);
+      };
+      try {
+        draw();
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+      } finally {
+        mesh.onAfterRender = previous;
+      }
+      if (!drawn) throw Error('Missing mesh in the rendered frame');
+    };
     const pixels = () => {
       const w = gl.drawingBufferWidth,
         h = gl.drawingBufferHeight;
@@ -129,6 +145,7 @@ export async function lightingScene(
       editor,
       lighting,
       draw,
+      drawMesh,
       commit,
       pixels,
       useDisplayPerformance,

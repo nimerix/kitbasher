@@ -4,6 +4,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { BoxGeometry, Euler, Quaternion, SphereGeometry } from 'three';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { arrangeForPrint, export3mf, importModels } from '../../src/core/files';
+import * as arrays from '../../src/core/mesh-arrays';
 import { binaryGeometry } from '../../src/core/geometry';
 import type { Part } from '../../src/core/types';
 
@@ -26,12 +27,40 @@ const copies = () => {
 const archive = (parts: Part[]) =>
   unzipSync(export3mf({ name: 'T & T', parts, joints: [] }, parts));
 const path = '3D/3dmodel.model';
+const rels = '_rels/.rels';
 const read = (entries: ReturnType<typeof archive>) =>
   importModels([new File([zipSync(entries).slice()], 'models.3mf')], {
     units: 'auto',
     up: 'auto',
     center: false,
   });
+const inspect = ({ id, geometry, ...rest }: Part) => ({
+  ...rest,
+  ...binaryGeometry(geometry),
+  box: geometry.boundingBox,
+  sphere: geometry.boundingSphere,
+});
+
+function external() {
+  const entries = archive(copies());
+  entries[rels] = strToU8(
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\n' +
+      '<Relationship Id="rId7" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model" />\n' +
+      '</Relationships>',
+  );
+  entries[path] = strToU8(
+    strFromU8(entries[path])
+      .replace('>Kitbasher<', '>Plain exporter<')
+      .replace('unit="millimeter"', 'unit="inch"')
+      .replace('A &amp; B &lt;top&gt;', 'Globe')
+      .replace('id="1" type="model"', 'id="42"')
+      .replace(/<item objectid="1"[^>]*\/>/, '<item objectid="3"/><item objectid="42"/>')
+      .replaceAll('/>', ' />')
+      .replaceAll('><', '>\r\n\t<'),
+  );
+  return entries;
+}
+
 afterEach(() => {
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -49,16 +78,106 @@ it('matches the general 3MF loader for names, placement, storage and repeated ob
   expect(fast[0].geometry.attributes.position.array).not.toBe(
     fast[1].geometry.attributes.position.array,
   );
-  entries[path] = strToU8(original.replace('>Kitbasher<', '>Another app<'));
+  entries[path] = strToU8(original + '<!-- use the general loader -->');
   const reference = await read(entries);
   expect(general).toHaveBeenCalledOnce();
-  const inspect = ({ id, geometry, ...rest }: Part) => ({
-    ...rest,
-    ...binaryGeometry(geometry),
-    box: geometry.boundingBox,
-    sphere: geometry.boundingSphere,
-  });
   expect(fast.map(inspect)).toEqual(reference.map(inspect));
+});
+
+it.each([path, '3D/plate.model'])(
+  'reads third-party meshes from %s in build order with optional transforms and shared instances',
+  async (file) => {
+    vi.stubGlobal('DOMParser', DOMParser);
+    const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');
+    const entries = external();
+    if (file !== path) {
+      entries[rels] = strToU8(strFromU8(entries[rels]).replace(path, file));
+      entries[file] = entries[path];
+      delete entries[path];
+    }
+    const fast = await read(entries);
+    expect(general).not.toHaveBeenCalled();
+    expect(fast.map((part) => part.name)).toEqual([
+      "Café's base",
+      'Globe',
+      '2.0" cap',
+      "Café's base",
+    ]);
+    expect(fast[0].geometry).toBe(fast[3].geometry);
+    expect(fast[1].geometry).not.toBe(fast[2].geometry);
+    expect(fast[0].scale).toEqual([25.4, 25.4, 25.4]);
+    entries[file] = strToU8(strFromU8(entries[file]) + '<!-- use the general loader -->');
+    const reference = await read(entries);
+    expect(general).toHaveBeenCalledOnce();
+    expect(reference[0].geometry).toBe(reference[3].geometry);
+    expect(fast.map(inspect)).toEqual(reference.map(inspect));
+  },
+);
+
+it('leaves ambiguous relationships and unsupported or malformed models to Three', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse').mockImplementation(() => {
+    throw new Error('General loader');
+  });
+  const cases = [
+    [rels, '/3D/3dmodel.model', '/3D/other.model'],
+    [rels, '</Relationships>', '<Relationship Target="/3D/other.model"/></Relationships>'],
+    [path, '<model ', '<model xmlns:m="urn:extension" '],
+    [path, 'id="42"', 'id="2"'],
+    [path, 'objectid="42"', 'objectid="7"'],
+    [path, '<vertex x="', '<vertex x="NaN'],
+    [path, '<vertex x=', '<vertex extra="x" x='],
+    [path, '<triangle v1=', '<triangle pid="1" v1='],
+    [path, 'v1="0"', 'v1="99999999"'],
+    [path, 'transform="', 'transform="junk '],
+    [path, '<mesh>', '<!-- <mesh></mesh> --><mesh>'],
+  ];
+  for (const [entry, before, after] of cases) {
+    const entries = external();
+    const original = strFromU8(entries[entry]);
+    expect(original).toContain(before);
+    entries[entry] = strToU8(original.replaceAll(before, after));
+    await expect(read(entries)).rejects.toThrow('General loader');
+  }
+  expect(general).toHaveBeenCalledTimes(cases.length);
+});
+
+it('leaves model-specific relationships to the general loader', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');
+  const entries = external();
+  entries['3D/_rels/3dmodel.model.rels'] = strToU8(
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="custom" Target="/Metadata/info.xml"/></Relationships>',
+  );
+  expect(await read(entries)).toHaveLength(4);
+  expect(general).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['<item objectid="2"', '<item printable="1" objectid="2"'],
+  ['<object id="3"', '<object pid="3" id="3"'],
+  ['transform="', 'transform=" '],
+])('checks unsupported metadata before computing any normals for %s', async (before, after) => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const normals = vi.spyOn(arrays, 'computedNormals');
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse').mockImplementation(() => {
+    throw new Error('General loader');
+  });
+  const entries = external();
+  entries[path] = strToU8(strFromU8(entries[path]).replace(before, after));
+  await expect(read(entries)).rejects.toThrow('General loader');
+  expect(general).toHaveBeenCalledOnce();
+  expect(normals).not.toHaveBeenCalled();
+});
+
+it('leaves mixed mesh tag layouts to one full XML parse', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const parser = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  const entries = external();
+  entries[path] = strToU8(strFromU8(entries[path]).replace('<mesh>', '<mesh >'));
+  expect(await read(entries)).toHaveLength(4);
+  expect(parser.mock.calls.filter(([xml]) => xml.includes('<triangle '))).toHaveLength(1);
 });
 
 it('uses Three for material properties or composite objects', async () => {

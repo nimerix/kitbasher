@@ -13,9 +13,8 @@ const units: Record<string, number> = {
   meter: 1000,
 };
 
-const open = '<mesh><vertices>';
-const split = '</vertices><triangles>';
-const close = '</triangles></mesh>';
+const open = '<mesh>';
+const close = '</mesh>';
 
 // Count tags without splitting the whole string into an array of substrings.
 function countTags(text: string, start: number, end: number) {
@@ -25,13 +24,28 @@ function countTags(text: string, start: number, end: number) {
 }
 
 function readMesh(text: string) {
-  const start = open.length;
-  const mid = text.indexOf(split, start);
-  const end = text.length - close.length;
-  if (mid < 0 || mid >= end) return;
-  const vertex = /<vertex x="([-+0-9.eE]+)" y="([-+0-9.eE]+)" z="([-+0-9.eE]+)"\/>/y;
-  const triangle = /<triangle v1="(\d+)" v2="(\d+)" v3="(\d+)"\/>/y;
+  // Consume the entire body, allowing only XML whitespace between plain tags.
+  const start = /^<mesh>[ \t\r\n]*<vertices>[ \t\r\n]*/.exec(text)?.[0].length;
+  const mid = text.indexOf('</vertices>');
+  const end = text.lastIndexOf('</triangles>');
+  const split = /<\/vertices>[ \t\r\n]*<triangles>[ \t\r\n]*/y;
+  split.lastIndex = mid;
+  if (
+    !start ||
+    mid < start ||
+    mid >= end ||
+    !split.test(text) ||
+    !/^<\/triangles>[ \t\r\n]*<\/mesh>$/.test(text.slice(end))
+  )
+    return;
+  const vertex =
+    /<vertex[ \t\r\n]+x="([-+0-9.eE]+)"[ \t\r\n]+y="([-+0-9.eE]+)"[ \t\r\n]+z="([-+0-9.eE]+)"[ \t\r\n]*\/>[ \t\r\n]*/y;
+  const triangle =
+    /<triangle[ \t\r\n]+v1="(\d+)"[ \t\r\n]+v2="(\d+)"[ \t\r\n]+v3="(\d+)"[ \t\r\n]*\/>[ \t\r\n]*/y;
+  // The shortest vertex and triangle take 27 and 32 characters. Bound both
+  // allocations even if the body contains unrelated markup.
   const count = countTags(text, start, mid);
+  if (!count || count * 27 > mid - start) return;
   const positions = new Float32Array(count * 3);
   vertex.lastIndex = start;
   for (let i = 0; i < positions.length; i += 3) {
@@ -43,8 +57,10 @@ function readMesh(text: string) {
     if (!Number.isFinite(positions[i] + positions[i + 1] + positions[i + 2])) return;
   }
   if (vertex.lastIndex !== mid) return;
-  triangle.lastIndex = mid + split.length;
-  const indices = new Uint32Array(countTags(text, triangle.lastIndex, end) * 3);
+  triangle.lastIndex = split.lastIndex;
+  const faces = countTags(text, triangle.lastIndex, end);
+  if (!faces || faces * 32 > end - triangle.lastIndex) return;
+  const indices = new Uint32Array(faces * 3);
   for (let i = 0; i < indices.length; i += 3) {
     const values = triangle.exec(text);
     if (!values) return;
@@ -54,27 +70,29 @@ function readMesh(text: string) {
       indices[i + j] = index;
     }
   }
-  if (triangle.lastIndex !== end || !indices.length) return;
+  if (triangle.lastIndex !== end) return;
   return new BufferGeometry()
     .setAttribute('position', new BufferAttribute(positions, 3))
     .setAttribute('normal', new BufferAttribute(computedNormals(positions, indices), 3))
     .setIndex(new BufferAttribute(indices, 1));
 }
 
-/** Kitbasher writes independent, untextured objects. Parse only their dense
- * numeric lists directly. Keep XML parsing for names, transforms and structure,
- * and let Three handle every other layout, material, component or extension. */
+function plain(node: Element | undefined, name: string, ...attributes: string[]): node is Element {
+  return (
+    node?.nodeName === name && Array.from(node.attributes).every((a) => attributes.includes(a.name))
+  );
+}
+
+/** Parse only dense numeric lists directly. Keep XML parsing for names,
+ * transforms and structure. Leave materials, components, extensions and
+ * markup that could hide a mesh tag inside other text to Three. */
 function simpleModel(text: string) {
-  if (
-    !text.includes('<metadata name="Application">Kitbasher</metadata>') ||
-    text.includes('<!') ||
-    text.includes('xmlns:')
-  )
-    return;
   const meshes: string[] = [];
   const skeleton: string[] = [];
   let from = 0;
-  for (let at = text.indexOf(open); at >= 0; at = text.indexOf(open, from)) {
+  for (let at = text.indexOf('<mesh'); at >= 0; at = text.indexOf('<mesh', from)) {
+    // Never send unstripped mesh data through both XML parsers.
+    if (!text.startsWith(open, at)) return;
     const end = text.indexOf(close, at + open.length);
     if (end < 0) return;
     skeleton.push(text.slice(from, at), '<mesh/>');
@@ -83,69 +101,137 @@ function simpleModel(text: string) {
   }
   if (!meshes.length) return;
   skeleton.push(text.slice(from));
-  const doc = new DOMParser().parseFromString(skeleton.join(''), 'application/xml');
-  const model = doc.documentElement;
-  const resources = model?.querySelector('resources'),
-    build = model?.querySelector('build');
+  // The removed bodies must match readMesh's complete grammar. Inspect just
+  // the remaining XML for constructs that can contain literal markup.
+  const xml = skeleton.join('');
   if (
-    model?.nodeName !== 'model' ||
-    !resources ||
-    !build ||
-    resources.children.length !== meshes.length ||
-    build.children.length !== meshes.length ||
-    model.querySelectorAll('mesh').length !== meshes.length
+    xml.includes('xmlns:') ||
+    xml.includes('<!') ||
+    xml.includes('<?', 1) ||
+    (xml.startsWith('<?') && !/^<\?xml[ \t\r\n][^<>?]*\?>/.test(xml))
   )
     return;
-  const root = new Group();
-  const parsed = new Map<string, BufferGeometry>();
-  const material = new MeshStandardMaterial();
+  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  const model = doc.documentElement;
+  if (
+    !plain(model, 'model', 'unit', 'xml:lang', 'xmlns') ||
+    model.getAttribute('xmlns') !== 'http://schemas.microsoft.com/3dmanufacturing/core/2015/02'
+  )
+    return;
+  const children = Array.from(model.children);
+  const build = children.pop();
+  const resources = children.pop();
+  if (
+    !plain(resources, 'resources') ||
+    !plain(build, 'build') ||
+    children.some(
+      (child) => !plain(child, 'metadata', 'name', 'xml:lang') || child.children.length,
+    ) ||
+    resources.children.length !== meshes.length ||
+    !build.children.length ||
+    resources.textContent?.trim() ||
+    build.textContent?.trim()
+  )
+    return;
+  const nodes = Array.from(resources.children);
+  const objects = new Map<string, number>();
   for (let i = 0; i < meshes.length; i++) {
-    const object = resources.children[i],
-      item = build.children[i];
+    const object = nodes[i];
+    const id = object.getAttribute('id');
     if (
-      object.nodeName !== 'object' ||
+      !plain(object, 'object', 'id', 'name', 'type', 'partnumber') ||
+      !id ||
+      !/^[1-9]\d*$/.test(id) ||
+      objects.has(id) ||
+      (object.getAttribute('type') ?? 'model') !== 'model' ||
       object.children.length !== 1 ||
-      object.children[0].nodeName !== 'mesh' ||
-      object.getAttribute('id') !== String(i + 1) ||
-      object.getAttribute('type') !== 'model' ||
-      object.hasAttribute('pid') ||
-      item.nodeName !== 'item' ||
-      item.getAttribute('objectid') !== String(i + 1)
+      !plain(object.children[0], 'mesh') ||
+      object.children[0].children.length
     )
       return;
-    const t = item.getAttribute('transform')?.split(' ').map(Number);
-    if (t?.length !== 12 || !t.every(Number.isFinite)) return;
-    // The 12 row-vector values are also Three's first three rows in column-major order.
-    const matrix = new Matrix4().fromArray([
-      ...t.slice(0, 3),
-      0,
-      ...t.slice(3, 6),
-      0,
-      ...t.slice(6, 9),
-      0,
-      ...t.slice(9),
-      1,
-    ]);
-    const body = meshes[i];
-    // Resources remain independent. Only copies pay for a second buffer.
+    objects.set(id, i);
+  }
+  const placements: { index: number; transform?: number[] }[] = [];
+  for (const item of build.children) {
+    if (!plain(item, 'item', 'objectid', 'transform', 'partnumber') || item.children.length) return;
+    const index = objects.get(item.getAttribute('objectid') ?? '');
+    if (index === undefined) return;
+    const transform = item
+      .getAttribute('transform')
+      ?.split(' ')
+      .map((s) => (/^[-+0-9.eE]+$/.test(s) ? Number(s) : NaN));
+    if (transform && (transform.length !== 12 || !transform.every(Number.isFinite))) return;
+    placements.push({ index, transform });
+  }
+
+  // Only decode after the entire object list and build are known to be plain.
+  const parsed = new Map<string, BufferGeometry>();
+  const geometries: BufferGeometry[] = [];
+  for (const body of meshes) {
+    // Distinct resources own independent buffers. Items of one resource share them.
     const previous = parsed.get(body);
     const geometry = previous ? previous.clone() : readMesh(body);
     if (!geometry) return;
     if (!previous) parsed.set(body, geometry);
-    const mesh = new Mesh(geometry, material);
-    mesh.name = object.getAttribute('name') ?? '';
+    geometries.push(geometry);
+  }
+  const root = new Group();
+  const material = new MeshStandardMaterial();
+  for (const { index, transform: t } of placements) {
+    const mesh = new Mesh(geometries[index], material);
+    mesh.name = nodes[index].getAttribute('name') ?? '';
     const group = new Group().add(mesh);
-    group.applyMatrix4(matrix);
+    if (t) {
+      // Three's column-major storage takes the 3MF row-vector values in file order.
+      group.applyMatrix4(
+        new Matrix4().fromArray([
+          ...t.slice(0, 3),
+          0,
+          ...t.slice(3, 6),
+          0,
+          ...t.slice(6, 9),
+          0,
+          ...t.slice(9),
+          1,
+        ]),
+      );
+    }
     root.add(group);
   }
   return root;
 }
 
+function singleModelRelationship(text: string, name: string) {
+  if (text.includes('<!')) return false;
+  const root = new DOMParser().parseFromString(text, 'application/xml').documentElement;
+  if (
+    !plain(root, 'Relationships', 'xmlns') ||
+    root.getAttribute('xmlns') !== 'http://schemas.openxmlformats.org/package/2006/relationships' ||
+    root.children.length !== 1
+  )
+    return false;
+  const rel = root.children[0];
+  return (
+    plain(rel, 'Relationship', 'Id', 'Type', 'Target') &&
+    !rel.children.length &&
+    !!rel.getAttribute('Id') &&
+    rel.getAttribute('Type') === 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel' &&
+    rel.getAttribute('Target') === '/' + name
+  );
+}
+
 export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relationships: string) {
+  // Count entries before unzipSync collapses duplicate names.
+  let models = 0,
+    relationshipFiles = 0;
   const entries = unzipSync(new Uint8Array(buffer), {
     filter: ({ name, originalSize }) => {
-      if (name === '_rels/.rels') return originalSize === relationships.length;
+      if (name.toLowerCase().endsWith('.rels')) {
+        relationshipFiles++;
+        return name === '_rels/.rels' && originalSize <= 65536;
+      }
       if (!name.toLowerCase().endsWith('.model')) return false;
+      models++;
       if (originalSize > maxTextBytes)
         throw new ImportLimit(
           `holds ${Math.round(originalSize / 2 ** 20)} MB of model text, more than a browser can parse as 3MF. Export it as STL, OBJ, or GLB instead.`,
@@ -153,18 +239,19 @@ export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relations
       return true;
     },
   });
-  const rels = entries['_rels/.rels'];
+  const rels = entries['_rels/.rels'] && strFromU8(entries['_rels/.rels']);
   delete entries['_rels/.rels'];
-  const models = Object.values(entries);
-  const model = models[0];
+  const name = Object.keys(entries)[0];
+  const model = entries[name];
   const unit =
     model &&
     strFromU8(model.subarray(0, 4096)).match(/<model\b[^>]*\bunit\s*=\s*["']([^"']+)["']/i)?.[1];
   if (
-    models.length === 1 &&
-    entries['3D/3dmodel.model'] &&
+    models === 1 &&
+    relationshipFiles === 1 &&
+    /^3D\/[^/]+\.model$/.test(name) &&
     rels &&
-    strFromU8(rels) === relationships
+    ((name === '3D/3dmodel.model' && rels === relationships) || singleModelRelationship(rels, name))
   ) {
     const root = simpleModel(strFromU8(model));
     if (root) return { root, factor: units[unit ?? ''] ?? 1, ownsBuffers: true };
