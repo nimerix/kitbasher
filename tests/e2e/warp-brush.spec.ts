@@ -33,6 +33,25 @@ async function brushes(page: Page) {
   });
 }
 
+test('W opens Warp as soon as the workbench canvas appears', async ({ page }) => {
+  await page.addInitScript(() => {
+    // A visibility wait can miss the gap between mounting the canvas and handling shortcuts.
+    const observer = new MutationObserver(() => {
+      if (!document.querySelector('.viewport canvas')) return;
+      observer.disconnect();
+      const key = { key: 'w', code: 'KeyW', bubbles: true, cancelable: true };
+      document.body.dispatchEvent(new KeyboardEvent('keydown', key));
+      document.body.dispatchEvent(new KeyboardEvent('keyup', key));
+    });
+    observer.observe(document, { childList: true, subtree: true });
+  });
+  await page.goto('/workbench/');
+  await expect(page.getByTitle('Warp a scanned surface (W)')).toHaveClass(/\bactive\b/);
+  await expect(page.getByRole('spinbutton', { name: 'Brush radius', exact: true })).toHaveValue(
+    '0.93',
+  );
+});
+
 test("Warp's brush is fitted to the part and has its own radius", async ({ page }) => {
   // The sample opens with its 31 mm torso selected.
   await page.goto('/workbench/');
