@@ -505,6 +505,8 @@ test('dropping a scene over Google Drive leaves the dialog in control', async ({
 });
 
 test('dropped files are not queued again for the next import', async ({ page }) => {
+  // A synthetic drop bypasses the overlay that blocks interaction during restoration.
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   const stl =
     'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid a\n';
   await page.evaluate((text) => {
