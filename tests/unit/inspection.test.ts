@@ -111,6 +111,30 @@ describe('interference inspection', () => {
     },
   );
 
+  it('locates a coplanar triangle entirely inside another face in both orders', () => {
+    const triangle = (id: string, vertices: number[]): InspectionMesh => ({
+      id,
+      name: id,
+      positions: new Float32Array(vertices),
+      matrix: new Matrix4().makeTranslation(0, 0, 5).toArray(),
+    });
+    const inner = triangle('inner', [1, 1, 0, 2, 1, 0, 1, 2, 0]);
+    const outer = triangle('outer', [0, 0, 0, 10, 0, 0, 0, 10, 0]);
+    for (const meshes of [
+      [inner, outer],
+      [outer, inner],
+    ]) {
+      const [pair] = inspectMeshes({ meshes, distance: 0.5 }).pairs;
+      expect(pair.distance).toBe(0);
+      expect(pair.points[0]).toEqual(pair.points[1]);
+      const [x, y, z] = pair.points[0];
+      expect(x).toBeGreaterThanOrEqual(1);
+      expect(y).toBeGreaterThanOrEqual(1);
+      expect(x + y).toBeLessThanOrEqual(3);
+      expect(z).toBe(5);
+    }
+  });
+
   it('keeps the marker on a translated coplanar sheet when the query is reversed', () => {
     const sheet = meshAt('sheet', new PlaneGeometry(6, 6), 0, -45);
     sheet.matrix[13] = 5;
