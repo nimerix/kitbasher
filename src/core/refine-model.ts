@@ -1,6 +1,7 @@
 import { BufferAttribute, BufferGeometry, Matrix4 } from 'three';
 import { directAttribute } from './mesh-arrays';
-import type { ReconstructionPreview } from './reconstruct/preview';
+import type { EdgeChecks } from './refine-edge-checks';
+import type { RefineWorkerPreview } from './refine-worker-preview';
 import { type CleanInput, type CleanResult, cleanSurface } from './refine-clean';
 import { type DetectOptions, type RefineProposal, detectFeatures } from './refine-detect';
 import { solveEdge } from './refine-edge';
@@ -120,13 +121,17 @@ export function keepSolvable(
   proposals: RefineProposal[],
   report: (fraction: number) => void,
   signal?: AbortSignal,
+  checks?: EdgeChecks,
 ): RefineProposal[] {
   const kept: RefineProposal[] = [];
   proposals.forEach((proposal, i) => {
     if (signal?.aborted) throw cancelled();
     const { mesh, topology, noise } = model;
-    if (proposal.type === 'region' || solveEdge(mesh, topology, proposal.input, noise))
-      kept.push(proposal);
+    if (proposal.type === 'region') kept.push(proposal);
+    else {
+      const solve = () => !!solveEdge(mesh, topology, proposal.input, noise);
+      if (checks ? checks.check(proposal.input, solve) : solve()) kept.push(proposal);
+    }
     report(i + 1 === proposals.length ? 1 : 0.7 + (0.3 * (i + 1)) / proposals.length);
   });
   if (!proposals.length) report(1);
@@ -237,7 +242,7 @@ export function runRefineRequest(
   request: RefineRequest,
   report: (fraction: number) => void,
   signal?: AbortSignal,
-  preview?: ReconstructionPreview,
+  preview?: RefineWorkerPreview,
 ): RefineModel | RefineProposal[] | CleanResult {
   if (request.type === 'build') return buildRefineModel(request.input);
   const model = unpackRefineModel(request.model);
@@ -266,5 +271,5 @@ export function runRefineRequest(
     (f) => report(0.7 * f),
     signal,
   );
-  return keepSolvable(model, found, report, signal);
+  return keepSolvable(model, found, report, signal, preview?.edges);
 }

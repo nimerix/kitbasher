@@ -1,10 +1,15 @@
-import { equalBytes } from '../byte-equality';
-import type { RefineRequest, RefineModel } from '../refine-model';
+import { equalBytes } from './byte-equality';
+import { EdgeChecks } from './refine-edge-checks';
+import type { RefineRequest, RefineModel } from './refine-model';
 
 /** Only the unconstrained whole-scan proposal is reusable. Strength, paint and
  * excluded faces change how it is applied and checked against the input. */
 export interface ReconstructionPreview {
   fit?: { position: Float64Array; pin: Float32Array; label: Uint8Array };
+}
+
+export interface RefineWorkerPreview extends ReconstructionPreview {
+  edges?: EdgeChecks;
 }
 
 export function keepRefineWorker(request: RefineRequest) {
@@ -14,10 +19,12 @@ export function keepRefineWorker(request: RefineRequest) {
     const { positions, index, color } = request.input;
     return positions.byteLength + (index?.byteLength ?? 0) + (color?.byteLength ?? 0) <= maxBytes;
   }
-  if (request.type !== 'clean') return false;
+  if (request.type === 'detect' && request.options.kind === 'region') return false;
   const { mesh, topology } = request.model;
-  // The retained candidate needs one position, one pin and one label per weld.
-  let bytes = mesh.position.byteLength + 5 * mesh.weldedCount;
+  // Reserve space for either the bounded edge decisions or the reconstruction
+  // candidate (one position, one pin and one label per weld). Never retain both.
+  let bytes =
+    request.type === 'detect' ? 2 * 1024 * 1024 : mesh.position.byteLength + 5 * mesh.weldedCount;
   for (const value of [...Object.values(mesh), ...Object.values(topology)])
     if (ArrayBuffer.isView(value)) bytes += value.buffer.byteLength;
   return bytes <= maxBytes;
@@ -26,6 +33,7 @@ export function keepRefineWorker(request: RefineRequest) {
 function sameSnapshot(a: object, b: object) {
   if (Object.keys(a).length !== Object.keys(b).length) return false;
   for (const [name, prior] of Object.entries(a)) {
+    if (!Object.hasOwn(b, name)) return false;
     const value = (b as Record<string, unknown>)[name];
     if (ArrayBuffer.isView(prior)) {
       if (
@@ -49,14 +57,31 @@ function sameSnapshot(a: object, b: object) {
   return true;
 }
 
+function sameModel(previous: RefineModel | undefined, model: RefineModel) {
+  return (
+    !!previous &&
+    Object.is(previous.step, model.step) &&
+    Object.is(previous.noise, model.noise) &&
+    sameSnapshot(previous.mesh, model.mesh) &&
+    sameSnapshot(previous.topology, model.topology)
+  );
+}
+
 /** Worker messages own private, immutable model snapshots. Keep just the latest
  * one. Never trust object identity across edits or a hash of the position data. */
-export function reconstructionPreview() {
+export function refineWorkerPreview() {
   let previous: RefineModel | undefined;
   let detail = 0,
     bridge = false;
-  let slot: ReconstructionPreview = {};
+  let slot: RefineWorkerPreview = {};
   return (request: RefineRequest) => {
+    if (request.type === 'detect' && keepRefineWorker(request)) {
+      // A changed search can suggest some of the same edges. Their individual
+      // solves depend only on the model and each exact input, never on the search.
+      if (!slot.edges || !sameModel(previous, request.model)) slot = { edges: new EdgeChecks() };
+      previous = request.model;
+      return slot;
+    }
     const settings = request.type === 'clean' ? request.input.reconstruction : undefined;
     if (
       request.type !== 'clean' ||
@@ -71,13 +96,10 @@ export function reconstructionPreview() {
     }
     const { model } = request;
     if (
-      !previous ||
-      previous.step !== model.step ||
-      previous.noise !== model.noise ||
+      slot.edges ||
       detail !== settings.detail ||
       bridge !== settings.bridge ||
-      !sameSnapshot(previous.mesh, model.mesh) ||
-      !sameSnapshot(previous.topology, model.topology)
+      !sameModel(previous, model)
     )
       slot = {};
     previous = model;

@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { keepRefineWorker, reconstructionPreview } from '../../src/core/reconstruct/preview';
+import { keepRefineWorker, refineWorkerPreview } from '../../src/core/refine-worker-preview';
 import type { CleanResult } from '../../src/core/refine-clean';
 import { cleanDefaults, reconstructionDefaults } from '../../src/core/refine-clean-settings';
 import { buffersOf, runRefineRequest, type RefineRequest } from '../../src/core/refine-model';
@@ -16,7 +16,7 @@ function request(): Request {
 }
 
 it('rechecks paint, strength and exclusions against the unchanged scan after transferring the result', () => {
-  const get = reconstructionPreview();
+  const get = refineWorkerPreview();
   const base = request();
   const run = (req: Request, reuse: boolean) => {
     const data = structuredClone(req);
@@ -63,7 +63,7 @@ it('invalidates the proposal on a changed input, placement, topology or fit para
     (r: Request) => (r.input.reconstruction!.heal = true),
     (r: Request) => (r.input.reconstruction!.subdivide = true),
   ]) {
-    const get = reconstructionPreview();
+    const get = refineWorkerPreview();
     const original = get(structuredClone(base));
     expect(original).toBeDefined();
     const next = structuredClone(base);
@@ -77,7 +77,7 @@ it('drops a large snapshot and releases its worker instead of retaining a propos
   const data = request();
   data.model.mesh.position = new Float64Array(2 * 1024 * 1024);
   expect(keepRefineWorker(data)).toBe(false);
-  expect(reconstructionPreview()(data)).toBeUndefined();
+  expect(refineWorkerPreview()(data)).toBeUndefined();
 });
 
 it('discards a fit between sessions without sending a reply to the next job', async () => {

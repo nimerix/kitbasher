@@ -8,6 +8,7 @@ import { softBox } from '../helpers/soft-edges';
 import { lightingScene } from './helpers/lighting';
 import type { BinarySceneHeader, Part, SceneDocument, Vec3 } from '../../src/core/types';
 import type { InspectionResult } from '../../src/core/inspection-types';
+import type { RefineProposal } from '../../src/core/refine-detect';
 
 function report(samples: Record<string, number[]>) {
   const percentiles = Object.fromEntries(
@@ -1271,10 +1272,17 @@ test('repeats Refine Detect on edited edges and regions through the rendered fra
     if (triangles !== 115_376 || positions.length !== triangles * 9)
       throw Error('Unexpected number of triangles in the scan');
 
-    const detect = async () => {
+    // Hash ordered proposals, excluding the session-specific IDs assigned by the store.
+    const fingerprint = async (proposals: RefineProposal[]) => {
+      const bytes = new TextEncoder().encode(JSON.stringify(proposals));
+      const hash = await crypto.subtle.digest('SHA-256', bytes);
+      return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+    };
+    const detectPayloadDigests: Record<string, string> = {};
+    const detect = async (minLength = 1.5) => {
       let reply = 0,
-        published = 0,
-        proposed = 0;
+        published = 0;
+      let proposals: RefineProposal[] = [];
       let restore = () => {};
       const post = Worker.prototype.postMessage;
       const unsubscribe = useEditor.subscribe(({ refine }, previous) => {
@@ -1290,7 +1298,7 @@ test('repeats Refine Detect on edited edges and regions through the rendered fra
             const at = performance.now();
             if (Array.isArray(event.data?.result)) {
               reply = at;
-              proposed = event.data.result.length;
+              proposals = event.data.result;
             }
             receive.call(this, event);
           };
@@ -1301,24 +1309,40 @@ test('repeats Refine Detect on edited edges and regions through the rendered fra
         }
         Reflect.apply(post, this, arguments);
       };
+      const start = performance.now();
+      let frame: number;
       try {
-        const start = performance.now();
         await editor().detectRefine();
         await commit(scan.id);
-        const frame = performance.now();
-        if (proposed !== 72 || reply < start || published < reply || published > frame)
-          throw Error('Expected a fresh Detect reply and publication of all proposals');
-        return {
-          detectReply: reply - start,
-          detectPublish: published - reply,
-          detectRedraw: frame - reply,
-          detectFrame: frame - start,
-        };
+        frame = performance.now();
       } finally {
         Worker.prototype.postMessage = post;
         restore();
         unsubscribe();
       }
+      if (reply < start || published < reply || published > frame)
+        throw Error('Expected a fresh Detect reply and publication of all proposals');
+      // A narrower search changes the worker result even though all edited features stay.
+      // Check the payload only after the rendered frame, including each return to 1.5 mm.
+      const narrow = minLength === 2;
+      if (
+        editor().refine?.detect.minLength !== minLength ||
+        proposals.length !== (narrow ? 48 : 72) ||
+        proposals.filter((f) => f.type === 'edge').length !== (narrow ? 32 : 48) ||
+        proposals.filter((f) => f.type === 'region').length !== (narrow ? 16 : 24)
+      )
+        throw Error('Unexpected Detect proposals at ' + minLength + ' mm');
+      const digest = await fingerprint(proposals);
+      const key = minLength + 'mm';
+      detectPayloadDigests[key] ??= digest;
+      if (detectPayloadDigests[key] !== digest)
+        throw Error('Detect returned different proposals at ' + minLength + ' mm');
+      return {
+        detectReply: reply - start,
+        detectPublish: published - reply,
+        detectRedraw: frame - reply,
+        detectFrame: frame - start,
+      };
     };
     await detect();
     const initial = editor().refine!.features;
@@ -1361,23 +1385,29 @@ test('repeats Refine Detect on edited edges and regions through the rendered fra
       )
         throw Error('Detect changed the edited proposals or selection');
     };
-    // Fingerprint just the ordered inputs, excluding session-specific feature IDs.
-    const fingerprint = async () => {
-      const text = JSON.stringify(editor().refine!.features.map((f) => f.feature));
-      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
-      return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
-    };
+    const editedDigest = () => fingerprint(editor().refine!.features.map((f) => f.feature));
     check();
-    const detectDigest = await fingerprint();
+    const detectDigest = await editedDigest();
     const samples: Record<string, number[]> = {};
     for (let run = 0; run <= 7; run++) {
       const times = await detect();
       check();
       if (run) for (const [key, value] of Object.entries(times)) (samples[key] ??= []).push(value);
     }
-    if ((await fingerprint()) !== detectDigest) throw Error('The edited feature inputs changed');
+    if ((await editedDigest()) !== detectDigest) throw Error('The edited feature inputs changed');
+    for (let run = 0; run < 7; run++) {
+      for (const minLength of [2, 1.5]) {
+        editor().setRefineDetect({ minLength });
+        const { detectFrame } = await detect(minLength);
+        check();
+        const key = minLength === 2 ? 'detectNarrowFrame' : 'detectRestoreFrame';
+        (samples[key] ??= []).push(detectFrame);
+      }
+    }
+    if ((await editedDigest()) !== detectDigest)
+      throw Error('Changing minimum length altered edits');
     editor().cancelRefine();
-    return { triangles, edges, regions, detectDigest, samples };
+    return { triangles, edges, regions, detectDigest, detectPayloadDigests, samples };
   }, data);
   const { samples, ...summary } = result;
   console.log(JSON.stringify(summary));

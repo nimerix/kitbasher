@@ -15,6 +15,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { pickRaycast, prepareEditedForPicking, type BvhRequest } from '../../src/core/bvh';
 import { runRefineRequest, type RefineRequest } from '../../src/core/refine-model';
+import { releaseIdleRefineWorker } from '../../src/core/refine-job';
 import { dismissNotification, requestTaskCancellation, useActivity } from '../../src/core/activity';
 import { editorCommands, undoTarget } from '../../src/core/commands';
 import { partMatrix, triangleCount } from '../../src/core/geometry';
@@ -101,6 +102,7 @@ const initial = useEditor.getState();
 afterEach(() => {
   job.failure = null;
   editor().cancelRefine();
+  releaseIdleRefineWorker();
   useEditor.setState(initial);
   useXR.setState({ session: null });
   useActivity.setState({ tasks: [], notifications: [] });
@@ -1926,21 +1928,26 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
   const positionBytes = (model = session().model!) =>
     Buffer.from(model.mesh.position.buffer).toString('base64');
 
-  /** Holds the next detection's worker until `finish` replies with `proposals`. */
+  /** One worker may handle several searches. Finish a pending one or publish a new result. */
   function holdDetect() {
     let reply: ((proposals: RefineProposal[]) => void) | undefined;
-    const terminate = vi.fn();
     class HeldWorker {
       onmessage?: (event: { data: unknown }) => void;
       onerror = null;
       onmessageerror = null;
-      terminate = terminate;
-      postMessage() {
-        reply = (result) => this.onmessage?.({ data: { result } });
+      terminate() {}
+      postMessage(message: RefineRequest | { type: 'release' }) {
+        if (message.type === 'detect') reply = (result) => this.onmessage?.({ data: { result } });
       }
     }
     vi.stubGlobal('Worker', HeldWorker);
-    return { finish: (proposals: RefineProposal[]) => reply!(proposals), terminate };
+    const finish = (proposals: RefineProposal[]) => reply!(proposals);
+    const publish = (proposals: RefineProposal[]) => {
+      const detection = editor().detectRefine();
+      finish(structuredClone(proposals));
+      return detection;
+    };
+    return { finish, publish };
   }
   const detectTask = () =>
     useActivity.getState().tasks.find((t) => t.title === 'Finding edges and surfaces');
@@ -2438,12 +2445,7 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       type: 'region',
       input: { ...session().region, triangles: Uint32Array.of(0, 1, 2, 3) },
     };
-    const publish = async (proposals: RefineProposal[]) => {
-      const held = holdDetect();
-      const detection = editor().detectRefine();
-      held.finish(proposals);
-      await detection;
-    };
+    const { publish } = holdDetect();
     await publish([line, area, line]);
     const [a, b, c] = session().features.map((f) => f.id);
     editor().selectRefine([a, b, c]);
@@ -2593,12 +2595,7 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       type: 'region',
       input: { ...session().region, triangles: Uint32Array.of(0, 1, 2, 3) },
     };
-    const publish = async (proposals: RefineProposal[]) => {
-      const held = holdDetect();
-      const detection = editor().detectRefine();
-      held.finish(proposals);
-      await detection;
-    };
+    const { publish } = holdDetect();
     await publish([line, area]);
     const [edge, region] = session().features.map((f) => f.id);
     editor().selectRefine([edge, region]);
@@ -2864,12 +2861,7 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
         strength: 1,
       },
     };
-    const publish = async (proposals: RefineProposal[]) => {
-      const held = holdDetect();
-      const detection = editor().detectRefine();
-      held.finish(proposals);
-      await detection;
-    };
+    const { publish } = holdDetect();
     await publish([region([0, 1, 2, 3]), line]);
     const [area, edge] = session().features.map((f) => f.id);
     editor().selectRefine([area, edge]);
@@ -2985,12 +2977,7 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       });
       const whole = line(from, to);
       const short = line(at(0.4), at(0.6));
-      const publish = async (proposals: RefineProposal[]) => {
-        const held = holdDetect();
-        const detection = editor().detectRefine();
-        held.finish(proposals.map((p) => structuredClone(p)));
-        await detection;
-      };
+      const { publish } = holdDetect();
       await publish([whole]);
       editor().selectRefine([session().features[0].id]);
       await publish(order === 'short first' ? [short, whole] : [whole, short]);
@@ -3016,12 +3003,7 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
         strength: 1,
       },
     });
-    const publish = async (proposals: RefineProposal[]) => {
-      const held = holdDetect();
-      const detection = editor().detectRefine();
-      held.finish(proposals);
-      await detection;
-    };
+    const { publish } = holdDetect();
     await publish([line(crest(-1.2), crest(1.2))]);
     editor().selectRefine([session().features[0].id]);
     // The same edge drawn a little differently: each covers the other.
