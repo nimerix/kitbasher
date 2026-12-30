@@ -1659,6 +1659,19 @@ export function previewRaycast(
         geometry,
       );
       view.boundingSphere = skipSphere;
+      // At an oblique corner the box's entry and exit can differ by just
+      // rounding error. Allow for subtraction and division at the scale of
+      // the local ray and bounds. The triangle and clipping tests stay exact.
+      const origin = localRay.origin
+        .copy(raycaster.ray.origin)
+        .applyMatrix4(inverse.copy(this.matrixWorld).invert());
+      const { min, max } = geometry.boundingBox;
+      const scale = Math.max(
+        origin.manhattanLength(),
+        min.manhattanLength(),
+        max.manhattanLength(),
+      );
+      view.boundingBox = geometry.boundingBox.clone().expandByScalar(scale * 16 * Number.EPSILON);
       this.geometry = view;
     }
     try {

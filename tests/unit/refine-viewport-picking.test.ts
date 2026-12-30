@@ -5,8 +5,10 @@ import {
   type Intersection,
   Matrix4,
   Mesh,
+  PerspectiveCamera,
   PlaneGeometry,
   Raycaster,
+  Vector2,
   Vector3,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
@@ -121,6 +123,29 @@ describe('picking a Refine preview', () => {
     },
   );
 
+  it.each([1, 224])('keeps an oblique hit at the corner of a %i-segment grid', (segments) => {
+    const source = new PlaneGeometry(2, 2, segments, segments);
+    source.attributes.position.setXYZ(0, -1.25, 1.25, 0);
+    const identity = new Matrix4();
+    const preview = writeRefinedGeometry(source, identity, buildRefineMesh(source, identity));
+    const box = preview.boundingBox!.clone();
+    const object = new Mesh(preview);
+    object.raycast = viewportPick;
+    const corner = new Vector3(-1.25, 1.25, 0);
+    const camera = new PerspectiveCamera(35, 1, 1, 100);
+    camera.position.set(-2.75, 3.75, 1);
+    camera.lookAt(corner);
+    camera.updateMatrixWorld();
+    const caster = new Raycaster();
+    caster.setFromCamera(new Vector2(), camera);
+    const [hit] = caster.intersectObject(object);
+    expect(hit?.faceIndex).toBe(0);
+    expect(hit.point.distanceTo(corner)).toBeLessThan(1e-12);
+    expect(preview.boundingBox).toEqual(box);
+    caster.setFromCamera(new Vector2(-0.01, 0.01), camera);
+    expect(caster.intersectObject(object)).toHaveLength(0);
+  });
+
   it('leaves the shared bounds intact and restores the preview even when the pick throws', () => {
     const preview = new PlaneGeometry();
     preview.computeBoundingBox();
@@ -129,7 +154,7 @@ describe('picking a Refine preview', () => {
     const object = new Mesh(preview);
     object.raycast = previewRaycast(function (this: Mesh) {
       expect(preview.boundingSphere).toEqual(original);
-      expect(this.geometry.boundingBox).toBe(preview.boundingBox);
+      expect(this.geometry.boundingBox!.containsBox(preview.boundingBox!)).toBe(true);
       throw Error('Pick interrupted');
     });
     expect(() => new Raycaster().intersectObject(object)).toThrow('Pick interrupted');
