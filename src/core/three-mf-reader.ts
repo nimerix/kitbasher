@@ -13,6 +13,11 @@ const units: Record<string, number> = {
   meter: 1000,
 };
 
+function unitFactor(model: Element) {
+  const unit = model.getAttribute('unit');
+  return unit && Object.hasOwn(units, unit) ? units[unit] : 1;
+}
+
 const open = '<mesh>';
 const close = '</mesh>';
 
@@ -158,7 +163,8 @@ function simpleModel(text: string) {
     if (index === undefined) return;
     const transform = item
       .getAttribute('transform')
-      ?.split(' ')
+      ?.split(/[ \t\r\n]+/)
+      .filter(Boolean)
       .map((s) => (/^[-+0-9.eE]+$/.test(s) ? Number(s) : NaN));
     if (transform && (transform.length !== 12 || !transform.every(Number.isFinite))) return;
     placements.push({ index, transform });
@@ -198,7 +204,7 @@ function simpleModel(text: string) {
     }
     root.add(group);
   }
-  return root;
+  return { root, factor: unitFactor(model), ownsBuffers: true };
 }
 
 function singleModelRelationship(text: string, name: string) {
@@ -218,6 +224,47 @@ function singleModelRelationship(text: string, name: string) {
     rel.getAttribute('Type') === 'http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel' &&
     rel.getAttribute('Target') === '/' + name
   );
+}
+
+// Three reads the first .model target in the package relationships. A submodel
+// can precede that entry in the archive and use a different physical unit.
+function mainModel(names: string[], rels: string | undefined) {
+  if (names.length === 1) return names[0];
+  if (rels) {
+    const doc = new DOMParser().parseFromString(rels, 'application/xml');
+    for (const node of doc.querySelectorAll('Relationship')) {
+      const target = node.getAttribute('Target');
+      if (target && /\.model$/i.test(target)) return target.slice(1);
+    }
+  }
+  return names.filter((name) => /^3D\/[^/]+\.model$/.test(name)).at(-1);
+}
+
+// Three does not expose the unit after parsing. Read only the model start
+// tag, skipping comments and processing instructions that can contain markup.
+// A literal '<' cannot occur in an XML attribute, even inside quotes.
+function generalUnit(bytes: Uint8Array) {
+  const lt = 60,
+    gt = 62;
+  let at = bytes.indexOf(lt);
+  while (at >= 0) {
+    const tag = strFromU8(bytes.subarray(at, at + 6));
+    if (tag === '<model') {
+      const end = bytes.indexOf(lt, at + 1);
+      if (end < 0) break;
+      const xml = strFromU8(bytes.subarray(at, end)) + '</model>';
+      return unitFactor(new DOMParser().parseFromString(xml, 'application/xml').documentElement);
+    }
+    const instruction = tag.startsWith('<?');
+    if (!instruction && !tag.startsWith('<!--')) break;
+    // Look for the whole closing delimiter (?> or -->), not just a '>'.
+    do {
+      at = bytes.indexOf(gt, at + 1);
+      if (at < 0) return 1;
+    } while (instruction ? bytes[at - 1] !== 63 : bytes[at - 1] !== 45 || bytes[at - 2] !== 45);
+    at = bytes.indexOf(lt, at + 1);
+  }
+  return 1;
 }
 
 export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relationships: string) {
@@ -241,24 +288,23 @@ export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relations
   });
   const rels = entries['_rels/.rels'] && strFromU8(entries['_rels/.rels']);
   delete entries['_rels/.rels'];
-  const name = Object.keys(entries)[0];
-  const model = entries[name];
-  const unit =
-    model &&
-    strFromU8(model.subarray(0, 4096)).match(/<model\b[^>]*\bunit\s*=\s*["']([^"']+)["']/i)?.[1];
+  const name = mainModel(Object.keys(entries), rels);
+  const model = name && entries[name];
   if (
+    name &&
+    model &&
     models === 1 &&
     relationshipFiles === 1 &&
     /^3D\/[^/]+\.model$/.test(name) &&
     rels &&
     ((name === '3D/3dmodel.model' && rels === relationships) || singleModelRelationship(rels, name))
   ) {
-    const root = simpleModel(strFromU8(model));
-    if (root) return { root, factor: units[unit ?? ''] ?? 1, ownsBuffers: true };
+    const simple = simpleModel(strFromU8(model));
+    if (simple) return simple;
   }
   return {
     root: new ThreeMFLoader().parse(buffer),
-    factor: units[unit ?? ''] ?? 1,
+    factor: model ? generalUnit(model) : 1,
     ownsBuffers: false,
   };
 }

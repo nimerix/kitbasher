@@ -114,6 +114,78 @@ it.each([path, '3D/plate.model'])(
   },
 );
 
+it('takes the declared unit from the model element on both import paths', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');
+  const entries = external();
+  const xml = strFromU8(entries[path]);
+  const expected = (await read(entries)).map(inspect);
+  for (const header of [
+    xml.replace('"inch"', '"&#105;nch"'),
+    xml.replace('"inch"', '"&#x69;nch"'),
+    xml.replace('<model ', '<model ' + ' '.repeat(5000)),
+  ]) {
+    entries[path] = strToU8(header);
+    expect((await read(entries)).map(inspect)).toEqual(expected);
+  }
+  expect(general).not.toHaveBeenCalled();
+  const parser = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  const variants = [
+    xml.replace('<model ', '<!-- <model unit="meter"> --><model '),
+    xml.replace('<model ', '<!--' + ' '.repeat(5000) + '--><model '),
+    xml.replace('<model ', '<?info <model unit="meter"> ?><model '),
+    xml.replace('"inch"', '"&#105;nch"') + '<!-- general -->',
+    xml.replace('<model ', '<model ' + ' '.repeat(5000)) + '<!-- general -->',
+  ];
+  for (const header of variants) {
+    entries[path] = strToU8(header);
+    expect((await read(entries)).map(inspect)).toEqual(expected);
+  }
+  expect(general).toHaveBeenCalledTimes(variants.length);
+  expect(parser.mock.calls.filter(([xml]) => xml.includes('<triangle '))).toHaveLength(
+    variants.length,
+  );
+});
+
+it('uses the root relationship for units when an archive starts with a different model', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const entries = external();
+  const expected = (await read(entries)).map(inspect);
+  const submodel =
+    '<model unit="meter" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02"><resources/><build/></model>';
+  entries[rels] = strToU8(
+    strFromU8(entries[rels]).replace(
+      '<Relationship Id=',
+      '<Relationship Target="/Metadata/thumbnail.png" Id="other" Type="custom"/><Relationship Id=',
+    ),
+  );
+  const parts = await read({ '3D/Objects/sub.model': strToU8(submodel), ...entries });
+  expect(parts.map(inspect)).toEqual(expected);
+  const nested = '3D/Objects/plate.model';
+  entries[rels] = strToU8(strFromU8(entries[rels]).replace(path, nested));
+  entries[nested] = entries[path];
+  entries[path] = strToU8(submodel);
+  expect((await read(entries)).map(inspect)).toEqual(expected);
+});
+
+it('preserves placement with extra whitespace between and around transform values', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');
+  const entries = external();
+  const expected = (await read(entries)).map(inspect);
+  const original = strFromU8(entries[path]);
+  for (const separator of ['  ', '\t', '\r\n', '&#x20;']) {
+    entries[path] = strToU8(
+      original.replace(
+        /transform="([^"]+)"/g,
+        (_, values: string) => 'transform="  ' + values.replaceAll(' ', separator) + '  "',
+      ),
+    );
+    expect((await read(entries)).map(inspect)).toEqual(expected);
+  }
+  expect(general).not.toHaveBeenCalled();
+});
+
 it('leaves ambiguous relationships and unsupported or malformed models to Three', async () => {
   vi.stubGlobal('DOMParser', DOMParser);
   const general = vi.spyOn(ThreeMFLoader.prototype, 'parse').mockImplementation(() => {
@@ -157,7 +229,7 @@ it('leaves model-specific relationships to the general loader', async () => {
 it.each([
   ['<item objectid="2"', '<item printable="1" objectid="2"'],
   ['<object id="3"', '<object pid="3" id="3"'],
-  ['transform="', 'transform=" '],
+  ['transform="', 'transform="0 '],
 ])('checks unsupported metadata before computing any normals for %s', async (before, after) => {
   vi.stubGlobal('DOMParser', DOMParser);
   const normals = vi.spyOn(arrays, 'computedNormals');
