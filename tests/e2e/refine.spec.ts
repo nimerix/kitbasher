@@ -1141,12 +1141,15 @@ test('opening Blend does not extend a fit to a previously unchanged patch', asyn
   await expect.poll(() => previewChange(page)).toBeGreaterThan(0.03);
 });
 
-test('skipped previews keep automatic blends until an explicit edit', async ({ page }) => {
-  await openRefine(page);
-  await page.getByRole('radio', { name: 'Region', exact: true }).click();
+test('skipped previews preserve automatic blends and report unfitted patches on accept', async ({
+  page,
+}) => {
+  const { auto, field, warning } = await disconnectedRegion(page, 2.4, 0.57);
+  await expect(warning).toBeVisible();
   const ids = await inEditor(page, ({ useEditor, refineDraftLimit }) => {
     const refine = useEditor.getState().refine!;
-    const features = Array.from({ length: refineDraftLimit + 1 }, (_, i) => ({
+    // The small proposals fail entirely. Only the first region has a partial fit.
+    const small = Array.from({ length: refineDraftLimit }, (_, i) => ({
       id: String(i),
       state: 'pending' as const,
       origin: 'hand' as const,
@@ -1155,6 +1158,7 @@ test('skipped previews keep automatic blends until an explicit edit', async ({ p
         input: { ...refine.region, triangles: Uint32Array.of(i) },
       },
     }));
+    const features = [...refine.features, ...small];
     useEditor.setState({ refine: { ...refine, features } });
     const ids = features.map((f) => f.id);
     useEditor.getState().selectRefine(ids);
@@ -1166,9 +1170,8 @@ test('skipped previews keep automatic blends until an explicit edit', async ({ p
         f.feature.type === 'region' ? [f.feature.input.blend] : [],
       ),
     );
-  const auto = page.getByRole('switch', { name: 'Choose blend automatically' });
-  const field = page.getByRole('spinbutton', { name: 'Blend', exact: true });
   await expect.poll(() => inStore(page, (s) => s.refine!.draftSkipped)).toBe(true);
+  await expect(warning).toHaveCount(0);
   await auto.click();
   await expect(field).toHaveValue('');
   await field.focus();
@@ -1177,12 +1180,29 @@ test('skipped previews keep automatic blends until an explicit edit', async ({ p
   await inEditor(page, ({ useEditor }, id) => useEditor.getState().selectRefine([id]), ids[0]);
   await expect(auto).toBeChecked();
   await expect(field).toHaveCount(0);
+  await expect(warning).toBeVisible();
   await inEditor(page, ({ useEditor }, ids) => useEditor.getState().selectRefine(ids), ids);
   await expect.poll(() => inStore(page, (s) => s.refine!.draftSkipped)).toBe(true);
   await auto.click();
   await field.fill('0.4');
   await field.press('Enter');
   await expect.poll(settings).toEqual(ids.map(() => 0.4));
+  await auto.click();
+  await expect.poll(settings).toEqual(ids.map(() => null));
+
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  const accepted = page.getByText(`1 accepted · ${ids.length - 1} proposed`);
+  const omitted = page.getByRole('status').filter({
+    hasText: 'Accepted regions include 1 patch that could not be fitted.',
+  });
+  await expect(accepted).toBeVisible();
+  await expect(omitted).toBeVisible();
+  await undo(page);
+  await expect(accepted).toHaveCount(0);
+  await expect(omitted).toHaveCount(0);
+  await redo(page);
+  await expect(accepted).toBeVisible();
+  await expect(omitted).toBeVisible();
 });
 
 test('settings with no matching selection go to the next guide and region', async ({ page }) => {

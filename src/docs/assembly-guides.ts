@@ -972,7 +972,7 @@ export const assemblyGuides: DocArticle[] = [
         title: 'Choose a treatment and keep detail',
         paragraphs: [
           'Strength sets how loosely the area follows the treatment, from no change to fully on it. Keep detail is on by default, and the raised and recessed details it will keep in the selected region are outlined. Offset sets how far a feature must deviate from the surface, raised or recessed, to be preserved. If the outline misses shallow engraving or low rivets, turn off Automatic offset and lower Offset.',
-          'Blend sets how wide the transition at the region’s border is. Separate patches can have different automatic widths. If Blend shows Mixed, each patch keeps its width until you enter one value for the selection. If a patch cannot be fitted, try a narrower blend or paint a larger area.',
+          'Blend sets how wide the transition at the region’s border is. Separate patches can have different automatic widths. If Blend shows Mixed, each patch keeps its width until you enter one value for the selection. After you accept a region, the panel reports any patches it could not fit, even if the preview was off. To retry, undo and try a narrower blend or paint a larger area.',
         ],
         table: {
           headers: ['Treatment', 'Result'],

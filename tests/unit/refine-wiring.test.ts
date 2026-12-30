@@ -3,6 +3,7 @@ import { dismissNotification, useActivity } from '../../src/core/activity';
 import { keyActions } from '../../src/core/keybindings';
 import { keyTools, refineKey } from '../../src/hooks/useWorkbench';
 import {
+  acceptedPatchWarning,
   autoRule,
   draftSkippedHint,
   endOption,
@@ -69,6 +70,18 @@ describe('Refine panel text', () => {
   it('words the skipped warning for one triangle and for several', () => {
     expect(skippedWarning(1)).toBe('1 triangle could not be cut cleanly.');
     expect(skippedWarning(3)).toBe('3 triangles could not be cut cleanly.');
+  });
+
+  it('reports the patches left out of accepted regions, even after a batch', () => {
+    const one = { state: 'accepted' as const, unfittedPatches: 1 };
+    const pending = { ...one, state: 'pending' as const };
+    expect(acceptedPatchWarning([feature('accepted'), pending])).toBeNull();
+    expect(acceptedPatchWarning([one, pending])).toBe(
+      'Accepted regions include 1 patch that could not be fitted.',
+    );
+    expect(acceptedPatchWarning([one, { ...one, unfittedPatches: 2 }])).toBe(
+      'Accepted regions include 3 patches that could not be fitted.',
+    );
   });
 
   it('names the number of pieces in the cut warning', () => {

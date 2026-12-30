@@ -447,6 +447,8 @@ export interface RefineFeature {
   curve?: EdgeCurve;
   /** Pieces an accepted edge's cut came out in; more than 1 when it could not be cut whole. */
   pieces?: number;
+  /** Patches left out of a region's fit when it was accepted, including without a preview. */
+  unfittedPatches?: number;
   cutDisplay?: ReturnType<typeof import('./refine-edge').cutEdgeDisplay>;
   /** Whether the user changed it since it was made or proposed; a new Detect keeps it then. */
   edited?: boolean;
@@ -7970,7 +7972,12 @@ function acceptFeatures(
       }
       folds = union(folds, foldedTriangles(mesh, model.topology, model.mesh.position, changed));
       model = { ...model, mesh };
-      byId.set(feature.id, { ...feature, state: 'accepted' });
+      const unfittedPatches = solve.resolved.reduce((n, patch) => (patch ? n : n + 1), 0);
+      byId.set(feature.id, {
+        ...feature,
+        state: 'accepted',
+        ...(unfittedPatches ? { unfittedPatches } : {}),
+      });
     }
     for (const id of sketchIds) {
       const pending = byId.get(id)!;

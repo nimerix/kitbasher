@@ -31,6 +31,7 @@ import {
   type RefineSession,
 } from '../core/store';
 import {
+  acceptedPatchWarning,
   autoRule,
   cleanDepthMax,
   cleanSizeRange,
@@ -1784,6 +1785,7 @@ export function RefineControls() {
   );
   const features = view?.features;
   const counts = useMemo(() => (features ? featureCounts(features) : ''), [features]);
+  const unfitted = useMemo(() => (features ? acceptedPatchWarning(features) : null), [features]);
   const mode = view?.mode;
   const selected = view?.selected;
   const targets = useMemo(
@@ -1885,6 +1887,12 @@ export function RefineControls() {
                 : counts}
           {view.failure && <span className="refine-refusal">{view.failure}</span>}
         </p>
+        {unfitted ? (
+          <p className="warp-warning" role="status">
+            <TriangleAlert size={13} aria-hidden="true" />
+            {unfitted}
+          </p>
+        ) : null}
         {view.folds ? (
           <p className="warp-warning" role="status">
             <TriangleAlert size={13} aria-hidden="true" />

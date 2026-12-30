@@ -37,6 +37,16 @@ export const foldWarning = (n: number) =>
 
 export const skippedWarning = (n: number) => `${triangles(n)} could not be cut cleanly.`;
 
+export function acceptedPatchWarning(
+  features: readonly Pick<RefineFeature, 'state' | 'unfittedPatches'>[],
+) {
+  let count = 0;
+  for (const f of features) if (f.state === 'accepted') count += f.unfittedPatches ?? 0;
+  return count
+    ? `Accepted regions include ${count} ${count === 1 ? 'patch' : 'patches'} that could not be fitted.`
+    : null;
+}
+
 /** Said where features are selected when too many are for the preview to show them. */
 export const draftSkippedHint = (limit: number) =>
   `Preview is off while more than ${limit} are selected.`;
