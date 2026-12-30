@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DriveAutosave, useDrive } from '../../src/core/drive-sync';
+import { DriveAutosave, driveAutosave, openDriveScene, useDrive } from '../../src/core/drive-sync';
 import { DriveError } from '../../src/core/google-auth';
 import { useEditor } from '../../src/core/store';
-import type { DriveFile } from '../../src/core/google-drive';
+import { googleDrive, type DriveFile } from '../../src/core/google-drive';
 import { useActivity } from '../../src/core/activity';
 import { createSample } from '../../src/core/sample';
 
@@ -49,8 +49,66 @@ beforeEach(() => {
 });
 afterEach(() => {
   stop();
+  vi.restoreAllMocks();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+describe('Opening a Drive scene', () => {
+  it('finishes a pending save without pausing autosave when the open was cancelled', async () => {
+    const upload = deferred();
+    vi.spyOn(driveAutosave, 'flush').mockImplementation(async () => {
+      await upload.promise;
+      return true;
+    });
+    const pause = vi.spyOn(driveAutosave, 'whilePaused');
+    const open = vi.spyOn(googleDrive, 'open');
+    const controller = new AbortController();
+    const pending = openDriveScene(file.id, false, controller.signal);
+    controller.abort();
+    upload.resolve(file);
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(pause).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  });
+
+  it('checks for cancellation again after waiting for the Drive writer', async () => {
+    const controller = new AbortController();
+    const open = vi.spyOn(googleDrive, 'open');
+    const pending = openDriveScene(file.id, true, controller.signal);
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(open).not.toHaveBeenCalled();
+    expect(useEditor.getState().busy).toBeNull();
+  });
+
+  it.each(['dismiss', 'unbind', 'edit'])(
+    'ignores a download that completes after %s even when the client ignores cancellation',
+    async (action) => {
+      bound();
+      const download = deferred();
+      const controller = new AbortController();
+      let started!: () => void;
+      const ready = new Promise<void>((resolve) => {
+        started = resolve;
+      });
+      const open = vi.spyOn(googleDrive, 'open').mockImplementation(async () => {
+        started();
+        return { scene: { name: 'Remote', parts: [], joints: [] }, file: await download.promise };
+      });
+      const pending = openDriveScene(file.id, true, controller.signal);
+      await ready;
+      expect(open).toHaveBeenCalledWith(file.id, controller.signal);
+      if (action === 'dismiss') controller.abort();
+      if (action === 'unbind') useEditor.setState({ driveFile: null });
+      if (action === 'edit') edit('Keep this revision');
+      const { scene, sceneEpoch, driveFile } = useEditor.getState();
+      download.resolve(file);
+      if (action === 'dismiss') await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+      else await expect(pending).rejects.toThrow('workbench changed');
+      expect(useEditor.getState()).toMatchObject({ scene, sceneEpoch, driveFile, busy: null });
+    },
+  );
 });
 
 describe('Drive autosave coordination', () => {
