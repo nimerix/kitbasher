@@ -1133,8 +1133,9 @@ test.describe('stroke interruption', () => {
     await region.dispatchEvent('pointercancel', touch);
     expect(await inStore(page, (s) => s.painting)).toBe(true);
     await page.mouse.move(c.x, c.y, { steps: 24 });
-    await page.mouse.up();
+    // Release paints its own sample. Confirm that moves still paint before then.
     await expect.poll(coverage).toBeGreaterThan(start);
+    await page.mouse.up();
     expect(await inStore(page, (s) => s.painting)).toBe(false);
     expect(await steps(page)).toEqual({ undo: 1, redo: 0 });
     await undo(page);
