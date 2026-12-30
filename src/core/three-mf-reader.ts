@@ -274,6 +274,17 @@ function generalUnit(bytes: Uint8Array) {
       const xml = strFromU8(bytes.subarray(at, end)) + '</model>';
       return unitFactor(new DOMParser().parseFromString(xml, 'application/xml').documentElement);
     }
+    if (tag === '<!DOCT') {
+      // A bare declaration has no effect on units. A subset may define them.
+      const end = bytes.indexOf(gt, at + 1);
+      if (
+        end < 0 ||
+        !/^<!DOCTYPE[ \t\r\n]+model[ \t\r\n]*>$/.test(strFromU8(bytes.subarray(at, end + 1)))
+      )
+        throw new Error('The 3MF has an unsupported document type declaration.');
+      at = bytes.indexOf(lt, end + 1);
+      continue;
+    }
     const instruction = tag.startsWith('<?');
     if (!instruction && !tag.startsWith('<!--')) break;
     // Look for the whole closing delimiter (?> or -->), not just a '>'.
@@ -321,9 +332,10 @@ export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relations
     const simple = simpleModel(strFromU8(model));
     if (simple) return simple;
   }
+  const factor = model ? generalUnit(model) : 1;
   return {
     root: new ThreeMFLoader().parse(buffer),
-    factor: model ? generalUnit(model) : 1,
+    factor,
     ownsBuffers: false,
   };
 }

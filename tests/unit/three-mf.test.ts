@@ -131,6 +131,7 @@ it('takes the declared unit from the model element on both import paths', async 
   expect(general).not.toHaveBeenCalled();
   const parser = vi.spyOn(DOMParser.prototype, 'parseFromString');
   const variants = [
+    xml.replace('<model ', '<!DOCTYPE model><model '),
     xml.replace('<model ', '<!-- <model unit="meter"> --><model '),
     xml.replace('<model ', '<!--' + ' '.repeat(5000) + '--><model '),
     xml.replace('<model ', '<?info <model unit="meter"> ?><model '),
@@ -145,6 +146,15 @@ it('takes the declared unit from the model element on both import paths', async 
   expect(parser.mock.calls.filter(([xml]) => xml.includes('<triangle '))).toHaveLength(
     variants.length,
   );
+});
+
+it('reports unsupported document declarations instead of silently changing scale', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const entries = external();
+  entries[path] = strToU8(
+    strFromU8(entries[path]).replace('<model ', '<!DOCTYPE model [<!ELEMENT model ANY>]><model '),
+  );
+  await expect(read(entries)).rejects.toThrow('unsupported document type');
 });
 
 it('uses the root relationship for units when an archive starts with a different model', async () => {
