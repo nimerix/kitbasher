@@ -59,8 +59,13 @@ export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved
   const mixed = { blend: false, detail: false, scale: false };
   let missing = 0;
   let total = 0;
+  let failed = 0;
   for (const solve of solves) {
-    if (!solve) continue;
+    // A failed region has no patch list. Count it separately from partial fits.
+    if (!solve) {
+      failed++;
+      continue;
+    }
     const first = solve.resolved[0];
     for (const patch of solve.resolved) {
       total++;
@@ -75,9 +80,25 @@ export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved
   }
   // Borrowing a fitted patch's settings can make an untouched one move. The model's
   // default can do the same for a region without a fit.
-  if (missing || solves.includes(null))
-    return { mixed: { blend: true, detail: true, scale: true }, missing, total };
-  return { mixed, missing, total };
+  return {
+    mixed: missing || failed ? { blend: true, detail: true, scale: true } : mixed,
+    missing,
+    total,
+    failed,
+  };
+}
+
+export function regionFitWarning({
+  missing,
+  total,
+  failed,
+}: ReturnType<typeof regionPatchSummary>) {
+  const regions = failed
+    ? `${failed} selected ${failed === 1 ? 'region' : 'regions'} could not be fitted.`
+    : '';
+  if (!missing) return regions || null;
+  const patches = `${missing} of ${total} patches could not be fitted.`;
+  return regions ? `${regions} In the remaining regions, ${patches}` : patches;
 }
 
 export const endLabels = { auto: 'Auto', taper: 'Fade', hold: 'Hold' } as const;

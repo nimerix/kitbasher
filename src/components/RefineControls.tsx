@@ -47,6 +47,7 @@ import {
   manualStarts,
   piecesWarning,
   refineTargets,
+  regionFitWarning,
   regionPatchSummary,
   shared,
   skippedWarning,
@@ -972,10 +973,50 @@ function RegionSelection({ view, targets }: Pick<ModeProps, 'view' | 'targets'>)
 const regionLabels = { detail: 'Offset', blend: 'Blend', scale: 'Reach' } as const;
 type RegionSetting = keyof typeof regionLabels;
 
-function RegionControls({ view, targets, owned }: ModeProps) {
+/** Region and Detect can both accept a selection. Report the same fit in both,
+ * excluding edge proposals and any cached solves from an earlier selection. */
+function RegionReview(props: ModeProps) {
+  const { view, targets } = props;
+  const building = useEditor((s) => s.refine?.draftStatus === 'building');
+  const solves =
+    view.draft && !building && !view.draftSkipped
+      ? targets
+          .filter((f) => f.feature.type === 'region')
+          .map((f) => refineSolved(editor().refine!, f) as RegionSolve | null)
+      : [];
+  const summary = regionPatchSummary(solves);
+  const warning = regionFitWarning(summary);
+  return (
+    <>
+      {warning ? (
+        <p className="warp-warning" role="status">
+          <TriangleAlert size={13} aria-hidden="true" />
+          {warning}
+        </p>
+      ) : null}
+      {view.mode === 'detect' ? (
+        <DetectControls {...props} />
+      ) : (
+        <RegionControls {...props} solves={solves} mixed={summary.mixed} building={building} />
+      )}
+    </>
+  );
+}
+
+function RegionControls({
+  view,
+  targets,
+  owned,
+  solves,
+  mixed,
+  building,
+}: ModeProps & {
+  solves: (RegionSolve | null)[];
+  mixed: Record<RegionSetting, boolean>;
+  building: boolean;
+}) {
   const [pending, setPending] = useState<Partial<Record<RegionSetting, boolean>>>();
   const undo = useEditor((s) => s.refine?.undo);
-  const building = useEditor((s) => s.refine?.draftStatus === 'building');
   // The panel is keyed by target IDs. Editing one setting replaces the features
   // and rebuilds the draft, but should leave the other pending fields open.
   useEffect(() => setPending(undefined), [view.model, view.selected, undo]);
@@ -989,13 +1030,7 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   const strength = settingOf(inputs, (i) => i.strength, defaults.strength);
   const keepDetail = settingOf(inputs, (i) => i.keepDetail, defaults.keepDetail);
   const nearSeams = settingOf(inputs, (i) => !!i.nearSeams, true);
-  // Skipped previews may have cached solves from a different selection.
-  const skipped = view.draftSkipped && targets.length > 0;
-  const solves = skipped
-    ? []
-    : targets.map((f) => refineSolved(editor().refine!, f) as RegionSolve | null);
   const solve = solves.length === 1 ? solves[0] : null;
-  const { mixed, missing, total } = regionPatchSummary(solves);
   const model = view.model!;
   const set = (options: Partial<RefineSession['region']>) => editor().setRefineRegion(options);
   const autoSetting = (setting: RegionSetting) => {
@@ -1016,7 +1051,7 @@ function RegionControls({ view, targets, owned }: ModeProps) {
       }
       // A clamped value can change a fit. The model's default can even introduce
       // a new fit where the selected region has none. Wait for an explicit edit.
-      if (skipped || mixed[setting]) return defer();
+      if (!solves.length || mixed[setting]) return defer();
       const each: Record<string, Partial<RefineSession['region']>> = {};
       for (const [index, target] of targets.entries()) {
         const value = solves[index]?.resolved[0]?.[setting];
@@ -1064,12 +1099,6 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   return (
     <>
       {selection}
-      {view.draft && !building && missing > 0 ? (
-        <p className="warp-warning" role="status">
-          <TriangleAlert size={13} aria-hidden="true" />
-          {missing} of {total} patches could not be fitted and will stay unchanged.
-        </p>
-      ) : null}
       {!manual ? (
         <p className="refine-fit-summary" role="status">
           {inputs.length === 1
@@ -1814,12 +1843,10 @@ export function RefineControls() {
             {/* Keyed by target, so an edit under way is dropped when the target changes. */}
             {view.mode === 'edge' ? (
               <EdgeControls key={target} {...props} />
-            ) : view.mode === 'region' ? (
-              <RegionControls key={target} {...props} />
+            ) : view.mode === 'region' || view.mode === 'detect' ? (
+              <RegionReview key={target} {...props} />
             ) : view.mode === 'brush' ? (
               <BrushControls key={target} {...props} />
-            ) : view.mode === 'detect' ? (
-              <DetectControls key={target} {...props} />
             ) : (
               <CleanControls key={target} {...props} />
             )}

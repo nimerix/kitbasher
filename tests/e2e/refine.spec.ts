@@ -1275,12 +1275,7 @@ test('opening Blend does not extend a fit to a previously unchanged patch', asyn
   await expect.poll(() => previewChange(page)).toBeGreaterThan(0.03);
 });
 
-test('skipped previews preserve automatic blends and report unfitted patches on accept', async ({
-  page,
-}) => {
-  const { auto, field, warning } = await disconnectedRegion(page, 2.4, 0.57);
-  await expect(warning).toBeVisible();
-  const hint = page.getByText('Preview is off while more than 8 are selected.');
+async function addSmallRegions(page: Page) {
   const ids = await inEditor(page, ({ useEditor, refineDraftLimit }) => {
     const refine = useEditor.getState().refine!;
     // The small proposals fail entirely. Only the first region has a partial fit.
@@ -1295,10 +1290,56 @@ test('skipped previews preserve automatic blends and report unfitted patches on 
     }));
     const features = [...refine.features, ...small];
     useEditor.setState({ refine: { ...refine, features } });
-    const ids = features.map((f) => f.id);
-    useEditor.getState().selectRefine(ids);
-    return ids;
+    return features.map((f) => f.id);
   });
+  const select = (subset: string[]) =>
+    inEditor(page, ({ useEditor }, ids) => useEditor.getState().selectRefine(ids), subset);
+  return { ids, select };
+}
+
+test('Region and Detect distinguish failed regions from partial fits', async ({ page }) => {
+  const { warning } = await disconnectedRegion(page, 2.4, 0.57);
+  await expect(warning).toBeVisible();
+  const { ids, select } = await addSmallRegions(page);
+  const choose = (name: string) => page.getByRole('radio', { name, exact: true }).click();
+  await choose('Detect');
+  const acceptSelected = page.getByRole('button', { name: 'Accept selected', exact: true });
+  await expect(acceptSelected).toBeEnabled();
+  await expect(warning).toBeVisible();
+  // A completely failed region has no solved patches to include in the partial count.
+  const failed = page
+    .getByRole('status')
+    .filter({ hasText: '1 selected region could not be fitted' });
+  await select(ids.slice(0, 2));
+  await expect(acceptSelected).toBeEnabled();
+  await expect(warning).toBeVisible();
+  await expect(failed).toBeVisible();
+  await choose('Region');
+  await expect(failed).toBeVisible();
+  await expect(warning).toBeVisible();
+  await select(ids.slice(1, 2));
+  await expect(warning).toHaveCount(0);
+  await expect(failed).toBeVisible();
+  await select(ids.slice(0, 2));
+  await choose('Detect');
+  await expect(warning).toBeVisible();
+  await expect(failed).toBeVisible();
+  await acceptSelected.click();
+  await expect(warning).toHaveCount(0);
+  await expect(page.getByText(`1 accepted · ${ids.length - 1} proposed`)).toBeVisible();
+  await expect(
+    page.getByText('Accepted regions include 1 patch that could not be fitted.'),
+  ).toBeVisible();
+});
+
+test('skipped previews preserve automatic blends and report unfitted patches on accept', async ({
+  page,
+}) => {
+  const { auto, field, warning } = await disconnectedRegion(page, 2.4, 0.57);
+  await expect(warning).toBeVisible();
+  const hint = page.getByText('Preview is off while more than 8 are selected.');
+  const { ids, select } = await addSmallRegions(page);
+  await select(ids);
   const settings = () =>
     inStore(page, (s) =>
       s.refine!.features.flatMap((f) =>
@@ -1313,12 +1354,12 @@ test('skipped previews preserve automatic blends and report unfitted patches on 
   await field.focus();
   await field.blur();
   expect(await settings()).toEqual(ids.map(() => null));
-  await inEditor(page, ({ useEditor }, id) => useEditor.getState().selectRefine([id]), ids[0]);
+  await select([ids[0]]);
   await expect(auto).toBeChecked();
   await expect(hint).toHaveCount(0);
   await expect(field).toHaveCount(0);
   await expect(warning).toBeVisible();
-  await inEditor(page, ({ useEditor }, ids) => useEditor.getState().selectRefine(ids), ids);
+  await select(ids);
   await expect.poll(() => inStore(page, (s) => s.refine!.draftSkipped)).toBe(true);
   await expect(hint).toBeVisible();
   await auto.click();

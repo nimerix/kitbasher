@@ -16,6 +16,7 @@ import {
   piecesWarning,
   refineLeaveHint,
   refineTargets,
+  regionFitWarning,
   regionPatchSummary,
   shared,
   skippedWarning,
@@ -106,6 +107,7 @@ describe('Refine panel text', () => {
       mixed: none,
       missing: 0,
       total: 3,
+      failed: 0,
     });
     for (const [field, other] of [
       ['blend', large],
@@ -122,16 +124,34 @@ describe('Refine panel text', () => {
       mixed: all,
       missing: 1,
       total: 3,
+      failed: 1,
     });
     expect(regionPatchSummary([{ resolved: [null, { ...small, blend: 0 }] }])).toEqual({
       mixed: all,
       missing: 1,
       total: 2,
+      failed: 0,
     });
     expect(regionPatchSummary([{ resolved: [small] }, null]).mixed).toEqual(all);
     // Only new regions can safely take the model's default.
     expect(regionPatchSummary([null]).mixed).toEqual(all);
     expect(regionPatchSummary([]).mixed).toEqual(none);
+  });
+
+  it('counts failed regions separately from patches in partial fits', () => {
+    const patch = { blend: 0.7, scale: 3.4, detail: null };
+    const partial = { resolved: [patch, null] };
+    expect(regionFitWarning(regionPatchSummary([]))).toBeNull();
+    expect(regionFitWarning(regionPatchSummary([{ resolved: [patch] }]))).toBeNull();
+    expect(regionFitWarning(regionPatchSummary([null]))).toBe(
+      '1 selected region could not be fitted.',
+    );
+    expect(regionFitWarning(regionPatchSummary([partial]))).toBe(
+      '1 of 2 patches could not be fitted.',
+    );
+    expect(regionFitWarning(regionPatchSummary([null, partial, null, partial]))).toBe(
+      '2 selected regions could not be fitted. In the remaining regions, 2 of 4 patches could not be fitted.',
+    );
   });
 
   it('shows what Auto chose for an end once the edge is solved', () => {
