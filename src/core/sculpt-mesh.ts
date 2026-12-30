@@ -413,7 +413,7 @@ export class SculptMesh {
   private readonly editedPoint = new Vector3();
   private grabSamples: SculptSample[] | undefined;
   private openings?: Opening[];
-  private rimFaces?: Set<number>;
+  private rimFaces?: Map<number, Opening>;
   private changed = false;
   private readonly facePoints = [new Vector3(), new Vector3(), new Vector3()];
   private readonly faceEdges = [new Vector3(), new Vector3()];
@@ -498,10 +498,9 @@ export class SculptMesh {
   }
 
   private trackEditedFace(face: number) {
-    if (this.rimFaces?.has(face)) {
-      this.openings = undefined;
-      this.rimFaces = undefined;
-    }
+    // Keep recording touched faces until the next pick, even after the
+    // first one invalidates the list. Other rims may still carry paint.
+    if (this.rimFaces?.delete(face)) this.openings = undefined;
     const key = Math.floor(face / 128);
     let bucket = this.editedFaceBuckets.get(key);
     if (!bucket) this.editedFaceBuckets.set(key, (bucket = { bounds: new Box3(), faces: [] }));
@@ -1122,8 +1121,13 @@ export class SculptMesh {
   prepareOpenings() {
     if (this.openings) return this.openings;
     this.prepare();
-    const openings = sculptOpenings(this.rimEdges(), (vertex) => this.worldAt(vertex));
-    this.rimFaces = new Set(openings.flatMap((hole) => hole.rim.map((edge) => edge.face)));
+    const openings = sculptOpenings(
+      this.rimEdges(),
+      (vertex) => this.worldAt(vertex),
+      this.rimFaces,
+    );
+    this.rimFaces = new Map();
+    for (const hole of openings) for (const edge of hole.rim) this.rimFaces.set(edge.face, hole);
     this.openings = openings;
     return openings;
   }

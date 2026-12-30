@@ -364,10 +364,99 @@ it('targets one opening at a time, and closes a symmetric pair without double ap
   expectSolid(both.finish()!);
 });
 
+function dentedPair() {
+  const source = openBlock((x, y) => Math.abs(Math.abs(x) - 1) < 0.5 && Math.abs(y) < 0.5);
+  const positions = source.getAttribute('position');
+  for (let i = 0; i < positions.count; i++)
+    if (positions.getX(i) === 0.5 && positions.getY(i) === 0 && positions.getZ(i) === 1)
+      positions.setZ(i, 0.93);
+  source.computeVertexNormals();
+  const draft = new SculptMesh(source, new Matrix4());
+  const stroke = { ...settings, radius: 0.61, minEdge: 0.5, strength: 0.5 };
+  const dent = () => {
+    const hit = ray(0.18).intersectObject(new Mesh(draft.geometry))[0];
+    return { point: hit.point, normal: hit.face!.normal, face: hit.faceIndex! };
+  };
+  return { draft, stroke, dent };
+}
+
+it('keeps coverage on the untouched opening when a stroke repairs a dent on the other rim', () => {
+  const { draft, stroke, dent } = dentedPair();
+  const left = draft.pickOpening(ray(-1.25))!;
+  const right = draft.pickOpening(ray(1.25))!;
+  expect(draft.dab({ ...stroke, ...left, mirror: right })).toBe(false);
+  const painted = left.opening.covered.map((triangle) => triangle.clone());
+  expect(painted.length).toBeGreaterThan(0);
+  expect(right.opening.covered.length).toBeGreaterThan(0);
+
+  expect(draft.dab({ ...stroke, ...dent() })).toBe(true);
+  const changed = draft.pickOpening(ray(1))!.opening;
+  expect(changed.points).not.toEqual(right.opening.points);
+  expect(changed.covered).toHaveLength(0);
+  expect(draft.dab({ ...settings, ...right })).toBe(false);
+  const unchanged = draft.pickOpening(ray(-1))!.opening;
+  expect(unchanged.covered).toEqual(painted);
+
+  const nextStroke = new SculptMesh(draft.finish()!, new Matrix4());
+  const fresh = nextStroke.pickOpening(ray(-1))!.opening;
+  expect(unchanged.rim).toEqual(fresh.rim);
+  expect(unchanged.points).toEqual(fresh.points);
+  expect(unchanged.triangles).toEqual(fresh.triangles);
+  expect(fresh.covered).toHaveLength(0);
+  expect(dab(nextStroke, ray(-1), stroke)).toBe(false);
+  expect(dab(nextStroke, ray(-0.75), stroke)).toBe(false);
+  expect(dab(draft, ray(-1), stroke)).toBe(false);
+  expect(dab(draft, ray(-0.75), stroke)).toBe(true);
+  expect(draft.dab({ ...stroke, ...dent() })).toBe(true);
+  expect(draft.pickOpening(ray(-1))).toBeNull();
+  expect(draft.dab({ ...settings, ...left })).toBe(false);
+  expect(draft.pickOpening(ray(1))).toBeTruthy();
+});
+
+it.each([true, false])(
+  'keeps paint applied in the same dab as a surface repair (opening first %s)',
+  (openingFirst) => {
+    const { draft, stroke, dent } = dentedPair();
+    const left = draft.pickOpening(ray(-1.25))!;
+    const [hit, mirror] = openingFirst ? [left, dent()] : [dent(), left];
+    expect(draft.dab({ ...stroke, ...hit, mirror })).toBe(true);
+    expect(dab(draft, ray(-1), stroke)).toBe(false);
+    expect(dab(draft, ray(-0.75), stroke)).toBe(true);
+    expect(draft.pickOpening(ray(-1))).toBeNull();
+  },
+);
+
+it('discards paint if an edited rim moves back before the next pick', () => {
+  const source = openBlock();
+  const draft = new SculptMesh(source, new Matrix4());
+  const before = draft.pickOpening(ray())!.opening;
+  expect(dab(draft, ray(-0.25), { radius: 0.61 })).toBe(false);
+  expect(before.covered.length).toBeGreaterThan(0);
+  const edge = ray(0.51, 0.51).intersectObject(new Mesh(source))[0];
+  const draw: SculptDab = {
+    ...settings,
+    point: edge.point,
+    normal: edge.face!.normal,
+    face: edge.faceIndex!,
+    brush: 'draw',
+    falloff: 'hard',
+    radius: 0.3125, // Move by exactly 1/16 in either direction.
+    minEdge: 0.5,
+  };
+  expect(draft.dab(draw)).toBe(true);
+  expect(draft.dab({ ...draw, inverted: true })).toBe(true);
+  const after = draft.pickOpening(ray())!.opening;
+  expect(after.rim).toEqual(before.rim);
+  expect(after.points).toEqual(before.points);
+  expect(after.covered).toHaveLength(0);
+});
+
 it('keeps a partially masked boundary open after a previous stroke split its rim', () => {
   const source = openBlock();
   const draft = new SculptMesh(source, new Matrix4());
   const before = draft.pickOpening(ray())!;
+  expect(dab(draft, ray(-0.25), { radius: 0.61 })).toBe(false);
+  expect(before.opening.covered.length).toBeGreaterThan(0);
   const edge = ray(0.51, 0).intersectObject(new Mesh(source))[0];
   expect(
     draft.dab({
@@ -380,7 +469,10 @@ it('keeps a partially masked boundary open after a previous stroke split its rim
       strength: 0.5,
     }),
   ).toBe(true);
-  expect(draft.pickOpening(ray())!.opening).not.toBe(before.opening);
+  const split = draft.pickOpening(ray())!.opening;
+  expect(split).not.toBe(before.opening);
+  expect(split.rim.length).toBeGreaterThan(before.opening.rim.length);
+  expect(split.covered).toHaveLength(0);
   const painted = draft.finish()!;
   const masked = new SculptMesh(painted, new Matrix4(), draft.getMask());
   expect(dab(masked)).toBe(false);
