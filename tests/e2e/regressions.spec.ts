@@ -269,6 +269,30 @@ test('Space still orbits after a mouse click leaves focus on a button', async ({
   await expect(snap).toHaveAttribute('aria-pressed', 'true');
 });
 
+test('Space follows the last input used to close a free move', async ({ page }) => {
+  await expect(page.locator('canvas[data-engine]')).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  const snap = page.locator('.snap-toggle');
+  const prompt = page.locator('.free-transform-prompt');
+  await page.keyboard.press('Tab');
+  await snap.focus();
+  await page.keyboard.press('Shift+g');
+  await expect(prompt).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(prompt).toHaveCount(0);
+  await page.keyboard.press('Space');
+  await expect(snap).toHaveAttribute('aria-pressed', 'true');
+
+  await page.keyboard.press('Shift+g');
+  await expect(prompt).toBeVisible();
+  await page.locator('.viewport canvas').click();
+  await expect(prompt).toHaveCount(0);
+  await page.keyboard.down('Space');
+  await expect(page.locator('.viewport')).toHaveClass(/\bis-orbit\b/);
+  await page.keyboard.up('Space');
+  await expect(snap).toHaveAttribute('aria-pressed', 'true');
+});
+
 test('repeating a tool shortcut keeps unfinished alignment work', async ({ page }) => {
   await openFixture(page, sideBySide());
   await page.locator('.part-select[title="Moving piece"]').click();

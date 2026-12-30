@@ -67,10 +67,19 @@ test('a first free move keeps its axis when the workbench camera takes over', as
   const prompt = page.locator('.free-transform-prompt');
   await expect(prompt).toContainText('Free move');
   await expect(prompt).toContainText('X axis');
+  const position = page.getByRole('spinbutton', { name: 'Position X', exact: true });
+  const before = await position.inputValue();
+  const box = (await page.locator('.viewport canvas').boundingBox())!;
+  const x = box.x + box.width / 2;
+  const y = box.y + box.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.move(x + 40, y, { steps: 4 });
+  await expect(position).not.toHaveValue(before);
   await page.keyboard.press('y');
   await expect(prompt).toContainText('Y axis');
   await page.keyboard.press('Escape');
   await expect(prompt).toHaveCount(0);
+  await expect(position).toHaveValue(before);
 });
 
 test('Escape cancels a first free rotation even before the renderer starts', async ({ page }) => {

@@ -105,7 +105,8 @@ export function useFreeTransformInput() {
       if (document.hidden) cancel();
     };
     window.addEventListener('pointermove', move, true);
-    window.addEventListener('pointerdown', down, true);
+    // Let the window record mouse use before we swallow the placement click.
+    document.addEventListener('pointerdown', down, true);
     window.addEventListener('pointerup', end, true);
     window.addEventListener('click', end, true);
     window.addEventListener('auxclick', end, true);
@@ -118,7 +119,7 @@ export function useFreeTransformInput() {
     document.addEventListener('visibilitychange', visibility);
     return () => {
       window.removeEventListener('pointermove', move, true);
-      window.removeEventListener('pointerdown', down, true);
+      document.removeEventListener('pointerdown', down, true);
       window.removeEventListener('pointerup', end, true);
       window.removeEventListener('click', end, true);
       window.removeEventListener('auxclick', end, true);
