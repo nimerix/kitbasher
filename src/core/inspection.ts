@@ -345,7 +345,6 @@ export function inspectMeshes(
     geometries.forEach((geometry, i) => {
       geometry.boundsTree = bvh[i];
     });
-    const leaves = bvh.map(singleLeaf);
     const closed = geometries.map((geometry, i) => {
       report(
         'validating',
@@ -388,8 +387,13 @@ export function inspectMeshes(
         // the outer tree. A leaf root skips that step and can prune the other
         // tree with bounds from an earlier pair. Put the split tree first,
         // keeping each target with its own part. Two leaves need no pruning.
-        if (leaves[a] && !leaves[b]) bvh[b].closestPointToGeometry(geometryA, identity, two, one);
-        else bvh[a].closestPointToGeometry(geometryB, identity, one, two);
+        // PreparedBrush can replace either tree while intersecting an earlier
+        // pair. The nested search reads boundsTree, so use those same trees.
+        const treeA = geometryA.boundsTree as MeshBVH;
+        const treeB = geometryB.boundsTree as MeshBVH;
+        if (singleLeaf(treeA) && !singleLeaf(treeB))
+          treeB.closestPointToGeometry(geometryA, identity, two, one);
+        else treeA.closestPointToGeometry(geometryB, identity, one, two);
         let volume: number | null = closed[a] && closed[b] ? 0 : null;
         if (volume !== null && geometryA.boundingBox!.intersectsBox(geometryB.boundingBox!)) {
           let intersection: Brush | null = null;

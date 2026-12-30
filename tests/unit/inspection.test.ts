@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
   BoxGeometry,
+  type BufferGeometry,
+  OctahedronGeometry,
   Matrix4,
   PlaneGeometry,
   Quaternion,
@@ -16,15 +18,18 @@ import type {
   InspectionResponse,
 } from '../../src/core/inspection-types';
 
-function box(id: string, x = 0, size = 10): InspectionMesh {
-  const geometry = new BoxGeometry(size, size, size);
+function meshAt(id: string, geometry: BufferGeometry, x = 0, z = 0): InspectionMesh {
   return {
     id,
     name: id,
     positions: new Float32Array(geometry.getAttribute('position').array),
-    indices: new Uint32Array(geometry.index!.array),
-    matrix: new Matrix4().makeTranslation(x, 0, 0).toArray(),
+    indices: geometry.index ? new Uint32Array(geometry.index.array) : undefined,
+    matrix: new Matrix4().makeTranslation(x, 0, z).toArray(),
   };
+}
+
+function box(id: string, x = 0, size = 10) {
+  return meshAt(id, new BoxGeometry(size, size, size), x);
 }
 
 describe('interference inspection', () => {
@@ -33,21 +38,8 @@ describe('interference inspection', () => {
     (when) => {
       const distant = [box('a'), box('b', 8)];
       for (const mesh of distant) mesh.matrix[14] = -100;
-      const tetrahedron = new TetrahedronGeometry(1);
-      const base = new BoxGeometry(10, 10, 10, 3, 3, 3);
-      const small: InspectionMesh = {
-        id: 'tip',
-        name: 'Tip',
-        positions: tetrahedron.attributes.position.array.slice() as Float32Array,
-        matrix: new Matrix4().toArray(),
-      };
-      const large: InspectionMesh = {
-        id: 'base',
-        name: 'Base',
-        positions: base.attributes.position.array.slice() as Float32Array,
-        indices: new Uint32Array(base.index!.array),
-        matrix: new Matrix4().makeTranslation(0, 0, -5.7).toArray(),
-      };
+      const small = meshAt('tip', new TetrahedronGeometry(1));
+      const large = meshAt('base', new BoxGeometry(10, 10, 10, 3, 3, 3), 0, -5.7);
       if (when === 'previous inspection') inspectMeshes({ meshes: distant, distance: 0.5 });
       const meshes = when === 'same inspection' ? [...distant, small, large] : [small, large];
       const result = inspectMeshes({ meshes, distance: 0.5 });
@@ -56,6 +48,31 @@ describe('interference inspection', () => {
       expect(pair?.points[0][2]).toBeCloseTo(-1 / Math.sqrt(3), 5);
       expect(pair?.points[1][2]).toBeCloseTo(-0.7, 5);
       expect(result.surfaces.filter((s) => s.id === 'tip' || s.id === 'base')).toHaveLength(2);
+    },
+  );
+
+  it.each([
+    { radius: 1, tip: 0.2, x: 1.3, other: 0.3, offset: -1 },
+    { radius: 5, tip: 1, x: 5.7, other: 5, offset: -4 },
+  ])(
+    'keeps the gap after a solid intersection rebuilds the radius $radius tree',
+    ({ radius, tip, x, other, offset }) => {
+      inspectMeshes({ meshes: [box('p', -100), box('q', -92)], distance: 0.5 });
+      // All three fit in a single inspection leaf. Intersecting the two
+      // octahedra prepares a more finely split tree before the tip is checked.
+      const result = inspectMeshes({
+        meshes: [
+          meshAt('other', new OctahedronGeometry(other), offset),
+          meshAt('tip', new TetrahedronGeometry(tip), x),
+          meshAt('base', new OctahedronGeometry(radius)),
+        ],
+        distance: 0.5,
+      });
+      const pair = result.pairs.find((pair) => pair.a === 'tip' && pair.b === 'base');
+      expect(pair?.distance).toBeCloseTo(x - tip / Math.sqrt(3) - radius, 5);
+      expect(pair?.points[0][0]).toBeCloseTo(x - tip / Math.sqrt(3), 5);
+      expect(pair?.points[1][0]).toBeCloseTo(radius, 5);
+      expect(result.surfaces.filter((s) => s.id === 'tip' || s.otherId === 'tip')).toHaveLength(2);
     },
   );
 
