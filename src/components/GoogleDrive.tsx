@@ -33,7 +33,7 @@ import { downloadCurrentScene } from '../core/commands';
 import { liveSession, useEditor } from '../core/store';
 import { Modal } from './ui';
 
-export function DriveButton() {
+export function DriveButton({ disabled }: { disabled: boolean }) {
   const { status, message } = useDrive();
   const binding = useEditor((state) => state.driveFile);
   if (liveSession) return null;
@@ -51,6 +51,7 @@ export function DriveButton() {
       className={`button secondary drive-button drive-${status}`}
       title={message ?? (binding ? text : 'Save to Google Drive automatically')}
       aria-label={`Google Drive: ${text}`}
+      disabled={disabled}
       onClick={() => useDrive.setState({ dialogOpen: true })}
     >
       <Icon size={15} className={status === 'saving' ? 'spin' : undefined} />

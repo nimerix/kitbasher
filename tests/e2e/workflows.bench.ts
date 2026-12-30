@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { strToU8, zipSync } from 'fflate';
@@ -1789,21 +1789,34 @@ test('opens and reconciles a saved scene with a simulated Drive response', async
   report(result.samples);
 });
 
-test('opens a saved assembly, selects all, duplicates and downloads a copy', async ({ page }) => {
+for (const count of [500, 1_500]) {
+  test(`opens a saved assembly, selects all, duplicates and downloads a copy (${count} parts)`, async ({
+    page,
+  }) => {
+    await editSavedAssembly(page, count);
+  });
+}
+
+async function editSavedAssembly(page: Page, count: number) {
   test.setTimeout(180_000);
   const scene = await lightingScene(page, 'sample');
-  const count = 500;
+  const suffix = count === 500 ? '' : String(count);
   const fixture = await scene.evaluateHandle(async ({ editor, commit, gl, part }, count) => {
     const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
     const { sceneFileBlob }: typeof import('../../src/core/scene-file') = (window as any)
       .__workflows;
+    const columns = 25;
     const parts = Array.from({ length: count }, (_, i): Part => ({
       id: 'p' + i,
       name: 'Piece ' + i,
       source: 'Box',
       geometry: new BoxGeometry(2 + i / count, 2, 2, 3, 3, 3),
       color: '#d98b52',
-      position: [(i % 25) * 4 - 48, 1, Math.floor(i / 25) * 4 - 38],
+      position: [
+        (i % columns) * 4 - (columns - 1) * 2,
+        1,
+        Math.floor(i / columns) * 4 - (count / columns - 1) * 2,
+      ],
       quaternion: [0, 0, 0, 1],
       scale: [1, 1, 1],
       visible: true,
@@ -1811,7 +1824,8 @@ test('opens a saved assembly, selects all, duplicates and downloads a copy', asy
     }));
     const blob = await sceneFileBlob({ name: 'Plate', parts, joints: [] });
     const file = new File([blob], 'Plate.kitbash');
-    const pixel = new Uint8Array(4);
+    const middle = Math.floor(count / 2) + Math.floor(columns / 2);
+    const id = parts[middle].id;
     return {
       async open() {
         const input = document.querySelector<HTMLInputElement>('input[accept=".kitbash"]')!;
@@ -1833,11 +1847,12 @@ test('opens a saved assembly, selects all, duplicates and downloads a copy', asy
         }
       },
       async frame(expected: number, selected?: number) {
-        await commit();
-        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+        // IDs survive a reopen. Check that the main camera drew the current geometry.
+        await commit(id);
         const state = editor();
         if (
           state.scene.parts.length !== expected ||
+          part(id).geometry !== state.scene.parts[middle].geometry ||
           !part(state.scene.parts[expected - 1].id) ||
           document.querySelectorAll('.part-row[data-part-id]').length !== expected ||
           (selected !== undefined &&
@@ -1856,6 +1871,9 @@ test('opens a saved assembly, selects all, duplicates and downloads a copy', asy
     const start = performance.now();
     await fixture.evaluate((f) => f.open());
     await fixture.evaluate((f, count) => f.frame(count), count);
+    // The first open replaces the sample. Repeats replace the previous doubled plate.
+    const first = run ? '' : 'First';
+    (samples[`assemblyOpen${count}Frame${first}`] ??= []).push(performance.now() - start);
     await page.keyboard.press('ControlOrMeta+a');
     await fixture.evaluate((f, count) => f.frame(count, count), count);
     await page.keyboard.press('ControlOrMeta+d');
@@ -1864,7 +1882,7 @@ test('opens a saved assembly, selects all, duplicates and downloads a copy', asy
     await save.evaluate((button: HTMLButtonElement) => button.click());
     const download = await saving;
     const file = await download.path();
-    (samples[run ? 'assemblyEdit' : 'assemblyEditFirst'] ??= []).push(performance.now() - start);
+    (samples[`assemblyEdit${suffix}${first}`] ??= []).push(performance.now() - start);
 
     const data = await readFile(file);
     await download.delete();
@@ -1887,6 +1905,6 @@ test('opens a saved assembly, selects all, duplicates and downloads a copy', asy
     );
   }
   expect(digests.size).toBe(1);
-  console.log(JSON.stringify({ assemblyDigest: [...digests][0] }));
+  console.log(JSON.stringify({ [`assemblyDigest${suffix}`]: [...digests][0] }));
   report(samples);
-});
+}

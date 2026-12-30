@@ -1,5 +1,7 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile, rm, stat } from 'node:fs/promises';
+import { BoxGeometry } from 'three';
+import { rawSceneFile } from '../helpers/legacy-scene';
 import { lightingScene } from './helpers/lighting';
 
 const browserErrors = new WeakMap<Page, string[]>();
@@ -343,6 +345,14 @@ test('a slow startup read leaves the workbench visible and respects newer edits'
   await page.reload();
   await expect(page.getByText('Restoring your local assembly…')).toBeVisible();
   await expect(page.locator('.viewport canvas')).toBeVisible();
+  // Keyboard navigation can reach the header behind the pointer-blocking overlay.
+  const drive = page.getByRole('button', { name: /^Google Drive:/ });
+  await expect(drive).toBeDisabled();
+  const menu = page.getByRole('button', { name: 'File', exact: true });
+  await menu.press('Enter');
+  const driveItem = page.getByRole('button', { name: 'Google Drive…', exact: true });
+  await expect(driveItem).toBeDisabled();
+  await page.keyboard.press('Escape');
   expect(await puts(page)).toEqual({ scenes: 0, geometries: 0 });
   await page.evaluate(async () => {
     const storePath = '/src/core/store.ts';
@@ -352,6 +362,9 @@ test('a slow startup read leaves the workbench visible and respects newer edits'
   });
   await expect(page.locator('.busy-overlay')).toHaveCount(0);
   await expect(page.getByTitle('Rename assembly')).toHaveText('Edited while opening');
+  await expect(drive).toBeEnabled();
+  await menu.press('Enter');
+  await expect(driveItem).toBeEnabled();
   await expect.poll(async () => (await storedRecovery(page)).name).toBe('Edited while opening');
 });
 
@@ -803,6 +816,91 @@ test('upgrades an autosave left by the previous version', async ({ page }) => {
     .poll(() => storedRecovery(page))
     .toEqual({ name: 'Old autosave', version: 2, parts: 1, meshes: 1 });
 });
+
+for (const invalid of [false, true]) {
+  test(`scene progress updates once per frame and stops on ${invalid ? 'error' : 'success'}`, async ({
+    page,
+  }) => {
+    const file = rawSceneFile({
+      name: 'Plate',
+      joints: [],
+      parts: Array.from({ length: 320 }, (_, i) => ({
+        // A duplicate id is rejected after all meshes have been decoded.
+        id: invalid && i === 319 ? '0' : String(i),
+        name: 'Piece ' + i,
+        geometry: new BoxGeometry(2, 2, 2, 5, 5, 5),
+        position: [i * 4, 0, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        color: '#d98b52',
+        visible: true,
+        locked: false,
+        source: 'Box',
+      })),
+    });
+    await page.goto('/workbench/');
+    await saved(page);
+    const observe = await page.evaluateHandle(async () => {
+      const storePath = '/src/core/store.ts';
+      const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+      const { setBusy } = useEditor.getState();
+      const updates: { frame: number; message: string | null }[] = [];
+      let frame = 0;
+      const tick = () => {
+        frame++;
+        request = requestAnimationFrame(tick);
+      };
+      let request = requestAnimationFrame(tick);
+      useEditor.setState({
+        setBusy(message) {
+          updates.push({ frame, message });
+          setBusy(message);
+        },
+      });
+      // Pause after a window of small attributes so progress has time to paint.
+      const release = new Promise<void>((resolve) =>
+        window.addEventListener('finish-read', () => resolve(), { once: true }),
+      );
+      const slice = File.prototype.slice;
+      File.prototype.slice = function (...args) {
+        const chunk = slice.apply(this, args);
+        if (this.name === 'plate.kitbash' && (args[0] ?? 0) >= 1024 * 1024) {
+          File.prototype.slice = slice;
+          chunk.arrayBuffer = async () => {
+            await release;
+            return Blob.prototype.arrayBuffer.call(chunk);
+          };
+        }
+        return chunk;
+      };
+      return async () => {
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+        cancelAnimationFrame(request);
+        useEditor.setState({ setBusy });
+        return updates;
+      };
+    });
+    await page.getByLabel('Open Kitbasher scene').setInputFiles({
+      name: 'plate.kitbash',
+      mimeType: 'application/octet-stream',
+      buffer: Buffer.from(await file.arrayBuffer()),
+    });
+    const overlay = page.locator('.busy-overlay');
+    await expect(overlay).toHaveText(/^Opening scene… [1-9][0-9]?%$/);
+    await page.evaluate(() => window.dispatchEvent(new Event('finish-read')));
+    if (invalid) await expect(page.locator('.toast-error')).toContainText('invalid part data');
+    else await expect(page.getByRole('button', { name: 'Open scene', exact: true })).toBeEnabled();
+    const updates = await observe.evaluate((finish) => finish());
+    expect(updates[0].message).toBe('Opening scene…');
+    expect(updates.at(-1)?.message).toBeNull();
+    const progress = updates.slice(1, -1);
+    expect(progress.length).toBeGreaterThan(0);
+    expect(new Set(progress.map((p) => p.frame)).size).toBe(progress.length);
+    expect(new Set(progress.map((p) => p.message)).size).toBe(progress.length);
+    await expect(overlay).toHaveCount(0);
+  });
+}
 
 test('explains a truncated scene file', async ({ page }) => {
   await page.goto('/workbench/');

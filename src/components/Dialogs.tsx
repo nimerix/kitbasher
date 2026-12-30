@@ -935,7 +935,7 @@ export function ReplaceSceneDialog({
   scene?: SceneDocument;
   onClose: () => void;
 }) {
-  const busy = useEditor((state) => state.busy);
+  const busy = useEditor((state) => !!state.busy);
   const [checking, setChecking] = useState(false);
   const [discard, setDiscard] = useState<{ target: SceneTarget; epoch: number } | null>(null);
   const cancelButton = useRef<HTMLButtonElement>(null);
@@ -1032,7 +1032,7 @@ export function ReplaceSceneDialog({
         ) : null}
         <button
           className="button secondary"
-          disabled={checking || !!busy}
+          disabled={checking || busy}
           onClick={discard ? downloadCurrentScene : saveCurrentScene}
         >
           {!scene || discard ? <ArrowDownToLine size={14} /> : null}
@@ -1041,7 +1041,7 @@ export function ReplaceSceneDialog({
         {discard ? (
           <button
             className="button primary"
-            disabled={!!busy}
+            disabled={busy}
             onClick={() => {
               if (useEditor.getState().sceneEpoch === discard.epoch) replace(discard.target);
               else onClose();
