@@ -83,6 +83,18 @@ describe('Opening a Drive scene', () => {
     expect(useEditor.getState().busy).toBeNull();
   });
 
+  it('does not start a download if the confirmed local revision changed while waiting', async () => {
+    const open = vi.spyOn(googleDrive, 'open').mockResolvedValue({
+      scene: { name: 'Remote', parts: [], joints: [] },
+      file,
+    });
+    const pending = openDriveScene(file.id, true);
+    edit('More local edits');
+    await expect(pending).rejects.toThrow('workbench changed');
+    expect(open).not.toHaveBeenCalled();
+    expect(useEditor.getState().scene.name).toBe('More local edits');
+  });
+
   it.each(['dismiss', 'unbind', 'edit'])(
     'ignores a download that completes after %s even when the client ignores cancellation',
     async (action) => {
