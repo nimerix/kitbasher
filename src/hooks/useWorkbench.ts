@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef } from 'react';
 import { activeBrush } from '../core/editor-brush';
 import { joinLiveSession } from '../core/live';
 import {
@@ -90,7 +90,7 @@ export function useLiveSession() {
 // Run once at the workbench entry point. A fast read can supply the very first
 // render. A slow read leaves the normal recovery overlay and revision guard in place.
 export async function restoreLocalScene() {
-  useEditor.getState().setBusy('Restoring your local assembly…');
+  useEditor.setState({ busy: 'Restoring your local assembly…', recoveryStatus: 'saving' });
   try {
     const saved = await readRecovery();
     if (saved && useEditor.getState().revision === 0) {
@@ -112,8 +112,34 @@ export function useRecovery(opening: Promise<boolean> | null) {
     revision = useEditor((s) => s.revision),
     driveFile = useEditor((s) => s.driveFile);
   const driveSavedRevision = useDrive((s) => s.savedRevision);
-  const driveSaved = !!driveFile && revision === driveSavedRevision;
   const ready = useRef(false);
+  const lastSave = useRef(0);
+  const saveLocalScene = useCallback(async () => {
+    // Overlapping callers await the same queue. A later write can replace
+    // the first even if the user has since reverted to the original binding.
+    const attempt = ++lastSave.current;
+    const state = useEditor.getState();
+    const scene = committedScene(state);
+    const { revision, driveFile } = state;
+    const driveSavedRevision = useDrive.getState().savedRevision;
+    let recoveryStatus: 'saved' | 'error';
+    try {
+      await saveRecovery(scene, driveFile, !!driveFile && revision === driveSavedRevision);
+      recoveryStatus = 'saved';
+    } catch {
+      recoveryStatus = 'error';
+    }
+    if (attempt !== lastSave.current) return;
+    const current = useEditor.getState();
+    if (
+      committedScene(current) === scene &&
+      current.revision === revision &&
+      current.driveFile === driveFile &&
+      useDrive.getState().savedRevision === driveSavedRevision
+    )
+      useEditor.setState({ recoveryStatus });
+  }, []);
+
   useEffect(() => {
     // Shared sessions never touch local autosaves. Don't overwrite unreadable
     // data on startup either. A subsequent edit can still try saving again.
@@ -123,38 +149,23 @@ export function useRecovery(opening: Promise<boolean> | null) {
       .then((readable) => {
         if (!active) return;
         ready.current = true;
-        if (!readable) return;
-        const state = useEditor.getState();
-        return saveRecovery(
-          committedScene(state),
-          state.driveFile,
-          !!state.driveFile && state.revision === useDrive.getState().savedRevision,
-        );
+        if (readable) return saveLocalScene();
       })
       .catch(() => {
         if (active) useEditor.setState({ recoveryStatus: 'error' });
       });
     return () => {
       active = false;
+      ready.current = false;
+      lastSave.current++;
     };
-  }, [opening]);
+  }, [opening, saveLocalScene]);
   useEffect(() => {
     if (!ready.current) return;
     useEditor.setState({ recoveryStatus: 'saving' });
-    const timeout = window.setTimeout(() => {
-      saveRecovery(scene, driveFile, driveSaved)
-        .then(() => {
-          if (
-            useEditor.getState().revision === revision &&
-            useEditor.getState().driveFile === driveFile &&
-            useDrive.getState().savedRevision === driveSavedRevision
-          )
-            useEditor.setState({ recoveryStatus: 'saved' });
-        })
-        .catch(() => useEditor.setState({ recoveryStatus: 'error' }));
-    }, 850);
+    const timeout = window.setTimeout(saveLocalScene, 850);
     return () => clearTimeout(timeout);
-  }, [scene, revision, driveFile, driveSaved, driveSavedRevision]);
+  }, [scene, revision, driveFile, driveSavedRevision, saveLocalScene]);
   useEffect(() => {
     const beforeUnload = (e: BeforeUnloadEvent) => {
       if (useEditor.getState().recoveryStatus !== 'saved') {

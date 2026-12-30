@@ -123,27 +123,33 @@ test('saves and reopens a scene far past the browser text limit', async ({ page 
 async function storedRecovery(page: Page) {
   return page.evaluate(
     () =>
-      new Promise<{ name: string; version: number; parts: number; meshes: number }>(
-        (resolve, reject) => {
-          const open = indexedDB.open('kitbasher-workbench');
-          open.onerror = () => reject(open.error);
-          open.onsuccess = () => {
-            const db = open.result;
-            const transaction = db.transaction(['scenes', 'geometries']);
-            const scene = transaction.objectStore('scenes').get('current');
-            const meshes = transaction.objectStore('geometries').count();
-            transaction.oncomplete = () => {
-              db.close();
-              resolve({
-                name: scene.result.name,
-                version: scene.result.version,
-                parts: scene.result.parts.length,
-                meshes: meshes.result,
-              });
-            };
+      new Promise<{
+        name: string;
+        version: number;
+        parts: number;
+        meshes: number;
+        driveId?: string;
+      }>((resolve, reject) => {
+        const open = indexedDB.open('kitbasher-workbench');
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const db = open.result;
+          const transaction = db.transaction(['scenes', 'geometries']);
+          const scene = transaction.objectStore('scenes').get('current');
+          const meshes = transaction.objectStore('geometries').count();
+          transaction.oncomplete = () => {
+            db.close();
+            if (!scene.result) return reject(new Error('No local scene has been committed'));
+            resolve({
+              name: scene.result.name,
+              version: scene.result.version,
+              parts: scene.result.parts.length,
+              meshes: meshes.result,
+              ...(scene.result.driveFile && { driveId: scene.result.driveFile.id }),
+            });
           };
-        },
-      ),
+        };
+      }),
   );
 }
 
@@ -152,14 +158,169 @@ const countPuts = () => {
   (window as unknown as { puts: typeof counts }).puts = counts;
   const put = IDBObjectStore.prototype.put;
   IDBObjectStore.prototype.put = function (this: IDBObjectStore, ...args: [unknown, IDBValidKey?]) {
-    counts[this.name as keyof typeof counts]++;
-    return put.apply(this, args);
+    const request = put.apply(this, args);
+    // A store that rejects Blobs can abort the first batch and retry inline.
+    this.transaction.addEventListener('complete', () => counts[this.name as keyof typeof counts]++);
+    return request;
   };
 };
+
+// The read-failure fixtures intercept Blob reads. Some temporary IndexedDB
+// stores only accept inline bytes, so expose those same bytes as a Blob.
+function readMeshesAsBlobs(onlyKey?: string) {
+  const get = IDBObjectStore.prototype.get;
+  IDBObjectStore.prototype.get = function (key) {
+    const request = get.call(this, key);
+    if (this.name === 'geometries' && (!onlyKey || key === onlyKey)) {
+      request.addEventListener('success', () => {
+        const record = request.result;
+        if (record?.data instanceof ArrayBuffer) record.data = new Blob([record.data]);
+      });
+    }
+    return request;
+  };
+}
 const puts = (page: Page) =>
   page.evaluate(() => (window as unknown as { puts: { scenes: number; geometries: number } }).puts);
 const saved = (page: Page) =>
   expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
+
+const unloadBlocked = (page: Page) =>
+  page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+
+async function pauseLocalWrites(page: Page) {
+  await page.addInitScript(() => {
+    // Allow the startup read. Hold each subsequent save before its first transaction.
+    const open = IDBFactory.prototype.open;
+    let connections = 0;
+    IDBFactory.prototype.open = function (...args) {
+      const request = open.apply(this, args);
+      if (args[0] === 'kitbasher-workbench' && args[1] && ++connections > 1) {
+        request.addEventListener('success', (event) => {
+          event.stopImmediatePropagation();
+          document.documentElement.dataset.waitingSave = String(connections - 1);
+          window.addEventListener('continue-save', () => request.onsuccess?.call(request, event), {
+            once: true,
+          });
+        });
+      }
+      return request;
+    };
+  });
+  const resume = () => page.evaluate(() => window.dispatchEvent(new Event('continue-save')));
+  await page.goto('/workbench/');
+  await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '1');
+
+  return resume;
+}
+
+async function failFirstSceneWrite(page: Page) {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'scenes') {
+        IDBObjectStore.prototype.put = put;
+        throw new DOMException('No space', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    };
+  });
+}
+
+for (const edit of [false, true]) {
+  test(`only reports a committed startup save${edit ? ' with a newer edit pending' : ''}`, async ({
+    page,
+  }) => {
+    const resume = await pauseLocalWrites(page);
+    const saving = page.getByText('Saving locally…', { exact: true });
+    await expect(saving).toBeVisible();
+    expect(await unloadBlocked(page)).toBe(true);
+    if (edit) {
+      const title = page.getByTitle('Rename assembly');
+      const original = await title.textContent();
+      await title.click();
+      const name = page.getByRole('textbox', { name: 'Assembly name' });
+      await name.fill('Edited during the first save');
+      await name.press('Enter');
+      await resume();
+      await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '2');
+      await expect(saving).toBeVisible();
+      expect(await unloadBlocked(page)).toBe(true);
+      expect((await storedRecovery(page)).name).toBe(original);
+    }
+    await resume();
+    await saved(page);
+    expect(await unloadBlocked(page)).toBe(false);
+    const local = await storedRecovery(page);
+    expect(local.parts).toBe(15);
+    if (edit) expect(local.name).toBe('Edited during the first save');
+  });
+}
+
+test('a failed first write keeps the warning until an edit is saved', async ({ page }) => {
+  await failFirstSceneWrite(page);
+  await page.goto('/workbench/');
+  await expect(page.getByText('Recovery unavailable · save a scene file')).toBeVisible();
+  expect(await unloadBlocked(page)).toBe(true);
+  await page.getByTitle('Rename assembly').click();
+  const name = page.getByRole('textbox', { name: 'Assembly name' });
+  await name.fill('First successful save');
+  await name.press('Enter');
+  await saved(page);
+  expect(await unloadBlocked(page)).toBe(false);
+  expect((await storedRecovery(page)).name).toBe('First successful save');
+});
+
+test('a failed write still publishes the newer edit already queued behind it', async ({ page }) => {
+  await failFirstSceneWrite(page);
+  const resume = await pauseLocalWrites(page);
+  await page.clock.install();
+  await page.getByTitle('Rename assembly').click();
+  const name = page.getByRole('textbox', { name: 'Assembly name' });
+  await name.fill('Already queued');
+  await name.press('Enter');
+  await expect(page.getByTitle('Rename assembly')).toHaveText('Already queued');
+  await page.clock.fastForward(1000);
+  await resume();
+  await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '2');
+  expect(await unloadBlocked(page)).toBe(true);
+  await resume();
+  await saved(page);
+  expect((await storedRecovery(page)).name).toBe('Already queued');
+});
+
+test('stopping Drive autosave while a binding is queued keeps the local warning', async ({
+  page,
+}) => {
+  const resume = await pauseLocalWrites(page);
+  await page.clock.install();
+  await page.evaluate(async () => {
+    const storePath = '/src/core/store.ts';
+    const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
+    useEditor.setState({ driveFile: { id: 'temporary', version: null } });
+  });
+  await expect(page.getByRole('button', { name: 'Google Drive: Reconnect Drive' })).toBeVisible();
+  // Queue the binding behind the stalled initial write. Both await its promise.
+  await page.clock.fastForward(1000);
+  await resume();
+  await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '2');
+  await page.evaluate(async () => {
+    const drivePath = '/src/core/drive-sync.ts';
+    const { stopDriveAutosave }: typeof import('../../src/core/drive-sync') = await import(
+      drivePath
+    );
+    stopDriveAutosave();
+  });
+  await resume();
+  await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '3');
+  expect((await storedRecovery(page)).driveId).toBe('temporary');
+  await expect(page.getByText('Saving locally…', { exact: true })).toBeVisible();
+  expect(await unloadBlocked(page)).toBe(true);
+  await resume();
+  await saved(page);
+  expect((await storedRecovery(page)).driveId).toBeUndefined();
+  expect(await unloadBlocked(page)).toBe(false);
+});
 
 test('a slow startup read leaves the workbench visible and respects newer edits', async ({
   page,
@@ -168,6 +329,7 @@ test('a slow startup read leaves the workbench visible and respects newer edits'
   await page.goto('/workbench/');
   await expect.poll(async () => (await puts(page)).geometries).toBe(15);
   await saved(page);
+  await page.addInitScript(readMeshesAsBlobs);
   await page.addInitScript(() => {
     const original = Blob.prototype.arrayBuffer;
     const release = new Promise<void>((resolve) =>
@@ -199,6 +361,7 @@ test('a failed startup read preserves the previous save until another edit', asy
   await expect.poll(async () => (await puts(page)).geometries).toBe(15);
   await saved(page);
   const before = await storedRecovery(page);
+  await page.addInitScript(readMeshesAsBlobs);
   await page.addInitScript(() => {
     const original = Blob.prototype.arrayBuffer;
     Blob.prototype.arrayBuffer = function () {
@@ -261,13 +424,11 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await saved(page);
-  const result = await page.evaluate(async () => {
+  const { transactions, legacyKey } = await page.evaluate(async () => {
     const recoveryPath = '/src/core/recovery.ts';
     const storePath = '/src/core/store.ts';
     const geometryPath = '/src/core/geometry.ts';
-    const { saveRecovery, readRecovery }: typeof import('../../src/core/recovery') = await import(
-      recoveryPath
-    );
+    const { saveRecovery }: typeof import('../../src/core/recovery') = await import(recoveryPath);
     const { useEditor }: typeof import('../../src/core/store') = await import(storePath);
     const { deserializeGeometry }: typeof import('../../src/core/geometry') = await import(
       geometryPath
@@ -289,22 +450,25 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
     };
     await saveRecovery(scene);
     // Simulate an older save that stored even a single triangle in a Blob.
-    await new Promise<void>((resolve, reject) => {
+    const key = scene.parts[1].geometry.uuid;
+    const legacyKey = await new Promise<string | null>((resolve, reject) => {
       const open = indexedDB.open('kitbasher-workbench');
       open.onerror = () => reject(open.error);
       open.onsuccess = () => {
         const db = open.result;
         const tx = db.transaction('geometries', 'readwrite');
         const store = tx.objectStore('geometries');
-        const key = scene.parts[1].geometry.uuid;
         const get = store.get(key);
         get.onsuccess = () => {
           const record = get.result;
           if (!(record.data instanceof ArrayBuffer)) return tx.abort();
           store.put({ ...record, data: new Blob([record.data]) }, key);
         };
-        tx.oncomplete = () => resolve();
-        tx.onabort = () => reject(tx.error ?? new Error('Expected inline bytes'));
+        tx.oncomplete = () => resolve(null);
+        tx.onabort = () => {
+          if (tx.error?.name === 'UnknownError' && /blob/i.test(tx.error.message)) resolve(key);
+          else reject(tx.error ?? new Error('Expected inline bytes'));
+        };
         db.close();
       };
     });
@@ -320,9 +484,15 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
     } finally {
       IDBDatabase.prototype.transaction = original;
     }
+    return { transactions, legacyKey };
+  });
+  expect(transactions).toBe(1);
+  if (legacyKey) await page.evaluate(readMeshesAsBlobs, legacyKey);
+  const result = await page.evaluate(async () => {
+    const recoveryPath = '/src/core/recovery.ts';
+    const { readRecovery }: typeof import('../../src/core/recovery') = await import(recoveryPath);
     const parts = (await readRecovery())!.scene.parts;
     return {
-      transactions,
       moved: parts[0].position,
       shared: parts[0].geometry === parts[2].geometry,
       distinct: parts[0].geometry !== parts[1].geometry,
@@ -333,7 +503,6 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
     };
   });
   expect(result).toEqual({
-    transactions: 1,
     moved: [7, 2, 3],
     shared: true,
     distinct: true,
@@ -345,12 +514,19 @@ test('pose edits publish in one transaction and recover mixed mesh storage', asy
   });
 });
 
-test('recovers after IndexedDB rejects Blobs and keeps later batches inline in this tab', async ({
-  page,
-}) => {
+async function openWithFreshStoragePolicy(page: Page) {
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
   await saved(page);
+  // Start with committed meshes and reset any inline fallback learned while saving the sample.
+  await page.reload();
+  await saved(page);
+}
+
+test('recovers after IndexedDB rejects Blobs and keeps later batches inline in this tab', async ({
+  page,
+}) => {
+  await openWithFreshStoragePolicy(page);
   const result = await page.evaluate(async () => {
     const recoveryPath = '/src/core/recovery.ts';
     const storePath = '/src/core/store.ts';
@@ -407,9 +583,7 @@ test('recovers after IndexedDB rejects Blobs and keeps later batches inline in t
 test('a failed inline retry and an oversized Blob both preserve the preceding save', async ({
   page,
 }) => {
-  await page.goto('/workbench/');
-  await expect(page.locator('canvas')).toBeVisible();
-  await saved(page);
+  await openWithFreshStoragePolicy(page);
   const before = await storedRecovery(page);
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
@@ -543,9 +717,7 @@ test('a failed mesh write keeps the previous save and recovers later', async ({ 
 });
 
 test('never stores or downloads a file the browser cannot read back', async ({ page }) => {
-  await page.goto('/workbench/');
-  await expect(page.locator('canvas')).toBeVisible();
-  await saved(page);
+  await openWithFreshStoragePolicy(page);
   const before = await storedRecovery(page);
   await page.evaluate(() => {
     const arrayBuffer = Blob.prototype.arrayBuffer;

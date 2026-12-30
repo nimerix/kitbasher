@@ -229,7 +229,13 @@ export function saveRecovery(
       while (queued) {
         const next = queued;
         queued = null;
-        await writeRecovery(next);
+        try {
+          await writeRecovery(next);
+        } catch (error) {
+          // A newer snapshot may still fit or contain different meshes.
+          // The shared promise reports the outcome of the last write.
+          if (!queued) throw error;
+        }
       }
     } finally {
       writing = null;
