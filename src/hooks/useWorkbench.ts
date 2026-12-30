@@ -90,7 +90,7 @@ export function useLiveSession() {
 // Run once at the workbench entry point. A fast read can supply the very first
 // render. A slow read leaves the normal recovery overlay and revision guard in place.
 export async function restoreLocalScene() {
-  useEditor.getState().setBusy('Restoring your local assembly…');
+  useEditor.setState({ busy: 'Restoring your local assembly…', recoveryStatus: 'saving' });
   try {
     const saved = await readRecovery();
     if (saved && useEditor.getState().revision === 0) {
@@ -107,12 +107,35 @@ export async function restoreLocalScene() {
   }
 }
 
+// A write can finish after a later edit or a change of Drive file. Only
+// that newer snapshot can clear the warning about leaving the page.
+async function saveLocalScene() {
+  const state = useEditor.getState();
+  const scene = committedScene(state);
+  const { revision, driveFile } = state;
+  const driveSavedRevision = useDrive.getState().savedRevision;
+  let recoveryStatus: 'saved' | 'error';
+  try {
+    await saveRecovery(scene, driveFile, !!driveFile && revision === driveSavedRevision);
+    recoveryStatus = 'saved';
+  } catch {
+    recoveryStatus = 'error';
+  }
+  const current = useEditor.getState();
+  if (
+    committedScene(current) === scene &&
+    current.revision === revision &&
+    current.driveFile === driveFile &&
+    useDrive.getState().savedRevision === driveSavedRevision
+  )
+    useEditor.setState({ recoveryStatus });
+}
+
 export function useRecovery(opening: Promise<boolean> | null) {
   const scene = useEditor(committedScene),
     revision = useEditor((s) => s.revision),
     driveFile = useEditor((s) => s.driveFile);
   const driveSavedRevision = useDrive((s) => s.savedRevision);
-  const driveSaved = !!driveFile && revision === driveSavedRevision;
   const ready = useRef(false);
   useEffect(() => {
     // Shared sessions never touch local autosaves. Don't overwrite unreadable
@@ -123,13 +146,7 @@ export function useRecovery(opening: Promise<boolean> | null) {
       .then((readable) => {
         if (!active) return;
         ready.current = true;
-        if (!readable) return;
-        const state = useEditor.getState();
-        return saveRecovery(
-          committedScene(state),
-          state.driveFile,
-          !!state.driveFile && state.revision === useDrive.getState().savedRevision,
-        );
+        if (readable) return saveLocalScene();
       })
       .catch(() => {
         if (active) useEditor.setState({ recoveryStatus: 'error' });
@@ -141,20 +158,9 @@ export function useRecovery(opening: Promise<boolean> | null) {
   useEffect(() => {
     if (!ready.current) return;
     useEditor.setState({ recoveryStatus: 'saving' });
-    const timeout = window.setTimeout(() => {
-      saveRecovery(scene, driveFile, driveSaved)
-        .then(() => {
-          if (
-            useEditor.getState().revision === revision &&
-            useEditor.getState().driveFile === driveFile &&
-            useDrive.getState().savedRevision === driveSavedRevision
-          )
-            useEditor.setState({ recoveryStatus: 'saved' });
-        })
-        .catch(() => useEditor.setState({ recoveryStatus: 'error' }));
-    }, 850);
+    const timeout = window.setTimeout(saveLocalScene, 850);
     return () => clearTimeout(timeout);
-  }, [scene, revision, driveFile, driveSaved, driveSavedRevision]);
+  }, [scene, revision, driveFile, driveSavedRevision]);
   useEffect(() => {
     const beforeUnload = (e: BeforeUnloadEvent) => {
       if (useEditor.getState().recoveryStatus !== 'saved') {

@@ -134,6 +134,7 @@ async function storedRecovery(page: Page) {
             const meshes = transaction.objectStore('geometries').count();
             transaction.oncomplete = () => {
               db.close();
+              if (!scene.result) return reject(new Error('No local scene has been committed'));
               resolve({
                 name: scene.result.name,
                 version: scene.result.version,
@@ -160,6 +161,83 @@ const puts = (page: Page) =>
   page.evaluate(() => (window as unknown as { puts: { scenes: number; geometries: number } }).puts);
 const saved = (page: Page) =>
   expect(page.getByText('Saved locally', { exact: true })).toBeVisible();
+
+for (const edit of [false, true]) {
+  test(`only reports a committed startup save${edit ? ' with a newer edit pending' : ''}`, async ({
+    page,
+  }) => {
+    await page.addInitScript(() => {
+      // Allow the startup read. Hold each subsequent save before its first transaction.
+      const open = IDBFactory.prototype.open;
+      let connections = 0;
+      IDBFactory.prototype.open = function (...args) {
+        const request = open.apply(this, args);
+        if (args[0] === 'kitbasher-workbench' && args[1] && ++connections > 1) {
+          request.addEventListener('success', (event) => {
+            event.stopImmediatePropagation();
+            document.documentElement.dataset.waitingSave = String(connections - 1);
+            window.addEventListener(
+              'continue-save',
+              () => request.onsuccess?.call(request, event),
+              {
+                once: true,
+              },
+            );
+          });
+        }
+        return request;
+      };
+    });
+    const blocked = () =>
+      page.evaluate(() => !window.dispatchEvent(new Event('beforeunload', { cancelable: true })));
+    const resume = () => page.evaluate(() => window.dispatchEvent(new Event('continue-save')));
+    await page.goto('/workbench/');
+    await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '1');
+    const saving = page.getByText('Saving locally…', { exact: true });
+    await expect(saving).toBeVisible();
+    expect(await blocked()).toBe(true);
+    if (edit) {
+      const title = page.getByTitle('Rename assembly');
+      const original = await title.textContent();
+      await title.click();
+      const name = page.getByRole('textbox', { name: 'Assembly name' });
+      await name.fill('Edited during the first save');
+      await name.press('Enter');
+      await resume();
+      await expect(page.locator('html')).toHaveAttribute('data-waiting-save', '2');
+      await expect(saving).toBeVisible();
+      expect(await blocked()).toBe(true);
+      expect((await storedRecovery(page)).name).toBe(original);
+    }
+    await resume();
+    await saved(page);
+    expect(await blocked()).toBe(false);
+    const local = await storedRecovery(page);
+    expect(local.parts).toBe(15);
+    if (edit) expect(local.name).toBe('Edited during the first save');
+  });
+}
+
+test('a failed first write keeps the warning until an edit is saved', async ({ page }) => {
+  await page.addInitScript(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (...args) {
+      if (this.name === 'scenes') {
+        IDBObjectStore.prototype.put = put;
+        throw new DOMException('No space', 'QuotaExceededError');
+      }
+      return put.apply(this, args);
+    };
+  });
+  await page.goto('/workbench/');
+  await expect(page.getByText('Recovery unavailable · save a scene file')).toBeVisible();
+  await page.getByTitle('Rename assembly').click();
+  const name = page.getByRole('textbox', { name: 'Assembly name' });
+  await name.fill('First successful save');
+  await name.press('Enter');
+  await saved(page);
+  expect((await storedRecovery(page)).name).toBe('First successful save');
+});
 
 test('a slow startup read leaves the workbench visible and respects newer edits', async ({
   page,
