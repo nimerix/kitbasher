@@ -23,7 +23,8 @@ import { buildTopology, writeRefinedGeometry } from '../../src/core/refine-mesh'
 import { fitCurve, GuideLengthError, type EdgeCurve } from '../../src/core/refine-curve';
 import type { GuidePoint } from '../../src/core/refine-band';
 import type { RefineProposal } from '../../src/core/refine-detect';
-import type { RegionInput } from '../../src/core/refine-region';
+import type { RegionInput, RegionSolve } from '../../src/core/refine-region';
+import * as regionCode from '../../src/core/refine-region';
 import * as edgeCode from '../../src/core/refine-edge';
 import { patchRefinedGeometry } from '../../src/core/refine-preview';
 import { solveEdge } from '../../src/core/refine-edge';
@@ -40,6 +41,7 @@ import {
   refineDragRest,
   refineEdited,
   refineHoldsWork,
+  refineSolved,
   refineUndoBytes,
   refineUndoLimit,
   shownRefinePreview,
@@ -54,9 +56,11 @@ import {
   closed,
   closedMesh,
   edgeNeighbours,
+  maxMove,
   modelOf,
   splitEdge,
 } from '../helpers/refine';
+import { trianglesWhere } from '../helpers/refine-region';
 import {
   alongPreset,
   boxPart,
@@ -1063,6 +1067,86 @@ describe('picking and editing scan surfaces', () => {
 });
 
 describe('refine regions', () => {
+  it('publishes a checked Offset draft with one solve per selected region', async () => {
+    const { geometry } = rivetedPlate({ step: 0.12, ripple: 0.04, noise: 0.008 });
+    setup([boxPart({ geometry })], ['box']);
+    await ready();
+    editor().setRefineMode('region');
+    const { mesh } = session().model!;
+    for (const x0 of [-2, -0.65, 0.65, 2])
+      for (const z0 of [-0.8, 0.8]) {
+        const triangles = trianglesWhere(
+          mesh,
+          (x, y, z) => y < -0.3 && Math.abs(x - x0) < 0.52 && Math.abs(z - z0) < 0.65,
+        );
+        useEditor.setState({ refine: { ...session(), triangles: [...triangles] } });
+        editor().makeRefineRegion();
+      }
+    editor().selectRefine(session().features.map((f) => f.id));
+    const before = session();
+    const starts = Object.fromEntries(
+      before.features.map((f) => {
+        const solve = refineSolved(before, f) as RegionSolve;
+        const detail = solve.resolved[0]!.detail;
+        expect(detail).toBeGreaterThan(0);
+        return [f.id, { detail }];
+      }),
+    );
+    const solve = vi.spyOn(regionCode, 'solveRegion');
+    try {
+      expect(editor().setRefineRegion({}, starts, true)).toBe(true);
+      expect(solve).toHaveBeenCalledTimes(8);
+      expect(session().draft).not.toBe(before.draft);
+      expect(maxMove(before.draft!, session().draft!)).toBeLessThan(0.02);
+      for (const f of session().features)
+        expect(f.feature.type === 'region' && f.feature.input.detail).toBe(starts[f.id].detail);
+      expect(differingAttributes(session().preview!, freshShown())).toEqual([]);
+    } finally {
+      solve.mockRestore();
+    }
+  });
+
+  it('leaves the whole selection automatic if one fixed offset would flatten detail', async () => {
+    const { geometry } = rivetedPlate({ step: 0.2, ripple: 0.04, noise: 0.008 });
+    setup([boxPart({ geometry })], ['box']);
+    await ready();
+    editor().setRefineMode('region');
+    editor().setRefineRegion({ treatment: 'flatten' });
+    const { mesh } = session().model!;
+    const original = mesh.position.slice();
+    for (const triangles of [
+      trianglesWhere(mesh, (x, y, z) => y < -0.3 && Math.abs(x) < 2.6 && Math.abs(z) < 1.6),
+      trianglesWhere(
+        mesh,
+        (x, y, z) => y > 0.29 && Math.abs(x + 0.14) < 1.25 && Math.abs(z - 1.08) < 1.69,
+      ),
+    ]) {
+      useEditor.setState({ refine: { ...session(), triangles: [...triangles] } });
+      editor().makeRefineRegion();
+    }
+    editor().selectRefine(session().features.map((f) => f.id));
+    const before = session();
+    const starts = Object.fromEntries(
+      before.features.map((f) => {
+        const solve = refineSolved(before, f) as RegionSolve;
+        const detail = solve.resolved[0]!.detail;
+        expect(detail).toBeGreaterThan(0);
+        return [f.id, { detail }];
+      }),
+    );
+    expect(editor().setRefineRegion({}, starts, true)).toBe(false);
+    expect(session()).toBe(before);
+    expect(mesh.position).toEqual(original);
+    // A discarded draft must not replace the cache entry for the displayed preview.
+    editor().selectRefine(before.selected);
+    expect(session().draft).toBe(before.draft);
+    // An explicit edit must still be honored. Both regions fit, but the rivet moves.
+    expect(editor().setRefineRegion({}, starts)).toBe(true);
+    expect(session().features.every((f) => refineSolved(session(), f))).toBe(true);
+    expect(maxMove(before.draft!, session().draft!)).toBeGreaterThan(0.15);
+    expect(mesh.position).toEqual(original);
+  });
+
   it('paints a region, makes it pending, and flattens on accept', async () => {
     const { geometry, rivets } = rivetedPlate();
     setup([boxPart({ id: 'plate', name: 'Plate', geometry })], ['plate']);
@@ -2996,6 +3080,171 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     editor().cancelRefineDrag();
     expect(session()).toBe(moved);
   });
+
+  it('restores a partial fit after cancelling the guide drag that changed its surface', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+    const edge = crestGuide(-1.6, 0);
+    // The top patch fits only when the guide extends along its rim. The underside
+    // always fits. Both are in a single region solved after the edge in Detect.
+    const triangles = trianglesWhere(
+      session().model!.mesh,
+      (x, y, z) =>
+        (x > 0.45 && x < 1.35 && y > 1.4 && z > 0.45) ||
+        (y < -1.45 && Math.abs(x) < 1.2 && Math.abs(z) < 0.55),
+    );
+    editor().setRefineMode('region');
+    editor().setRefineRegion({ treatment: 'flatten' });
+    useEditor.setState({ refine: { ...session(), triangles: [...triangles] } });
+    editor().makeRefineRegion();
+    const region = session().selected[0];
+    editor().setRefineMode('detect');
+    editor().selectRefine([edge, region]);
+    const fit = () => refineSolved(session(), session().features[1]) as RegionSolve;
+    const before = session();
+    const original = fit();
+    expect(original.resolved.map(Boolean)).toEqual([true, false]);
+    editor().beginRefineDrag();
+    editor().moveRefinePoint(edge, 0, 1, crest(1.6), true);
+    expect(fit().resolved.map(Boolean)).toEqual([true, true]);
+    editor().cancelRefineDrag();
+    expect(session().draft).toBe(before.draft);
+    expect(fit().resolved.map(Boolean)).toEqual([true, false]);
+    expect(fit()).toBe(original);
+    editor().acceptRefine();
+    expect(session().features[1]).toMatchObject({
+      id: region,
+      state: 'accepted',
+      unfittedPatches: 1,
+    });
+  });
+
+  /** Queue and present drafts as a browser does, including cancellation on mode changes. */
+  function framedDrafts() {
+    let frame: FrameRequestCallback | undefined;
+    let id = 0;
+    vi.stubGlobal('window', {});
+    vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+      frame = callback;
+      return ++id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => (frame = undefined));
+    return () => {
+      const draw = frame!;
+      frame = undefined;
+      draw(0);
+      editor().presentRefineDraft(session());
+    };
+  }
+
+  it.each([
+    { start: 1.6, end: 0, fitted: false, cancel: 'Escape' },
+    { start: 0, end: 1.6, fitted: true, cancel: 'Escape' },
+    { start: 1.6, end: 0, fitted: false, cancel: 'mode change' },
+  ])(
+    'restores a later edge and its curve after a drag from $start to $end and $cancel',
+    async ({ start, end, fitted, cancel }) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, start);
+      const second = crestGuide(0.85, 1.55);
+      editor().setRefineMode('detect');
+      editor().selectRefine([first, second]);
+      const before = session();
+      const later = () => session().features[1];
+      const fit = () => refineSolved(session(), later());
+      const curve = later().curve;
+      const solve = fit();
+      expect(!!curve).toBe(fitted);
+      expect(!!solve).toBe(fitted);
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(end), true);
+      expect(!!later().curve).toBe(!fitted);
+      expect(!!fit()).toBe(!fitted);
+      if (cancel === 'mode change') {
+        // In a browser, Region no longer drafts the edges but still draws their curves.
+        const present = framedDrafts();
+        editor().setRefineMode('region');
+        editor().cancelRefineDrag();
+        present();
+        expect(session().draft).toBeNull();
+      } else {
+        editor().cancelRefineDrag();
+        expect(session().draft).toBe(before.draft);
+      }
+      expect(fit()).toBe(solve);
+      expect(later().curve).toBe(curve);
+      expect(session().features).toBe(before.features);
+    },
+  );
+
+  it.each(['awaiting a frame', 'replaced by detection'] as const)(
+    'discards temporary fits on mode change when the next guide was %s',
+    async (stage) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      editor().setRefineMode('detect');
+      const proposal = (): RefineProposal => ({
+        type: 'edge',
+        input: {
+          width: null,
+          strength: 1,
+          closed: false,
+          joints: [],
+          segments: [{ kind: 'line', points: [crest(0.85), crest(1.55)] }],
+        },
+      });
+      const { finish } = holdDetect();
+      const initial = editor().detectRefine();
+      finish([proposal()]);
+      await initial;
+      const later = () => session().features[1];
+      const second = later().id;
+      // The detection is clear of the original hand guide. Extending the hand
+      // guide first makes the later fit fail when both are previewed together.
+      editor().moveRefinePoint(first, 0, 1, crest(1.6), true);
+      editor().endRefineDrag();
+      const present = framedDrafts();
+      editor().selectRefine([first, second]);
+      const replace = stage === 'replaced by detection';
+      if (replace) present();
+      const detection = replace ? editor().detectRefine() : null;
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        editor().beginRefineDrag();
+        editor().moveRefinePoint(first, 0, 1, crest(0), true);
+        if (detection) {
+          finish([proposal()]);
+          await detection;
+        }
+        vi.advanceTimersByTime(refineDragRest);
+      } finally {
+        vi.useRealTimers();
+      }
+      const published = later();
+      expect(published.id !== second).toBe(replace);
+      expect(published.curve).toBeUndefined();
+      expect(refineSolved(session(), published)).toBeNull();
+      present();
+      expect(later().curve).toBeDefined();
+      expect(refineSolved(session(), later())).toBeTruthy();
+      editor().setRefineMode('region');
+      editor().cancelRefineDrag();
+      present();
+      expect(session().selected).toEqual([first, published.id]);
+      expect(session().draft).toBeNull();
+      expect(later()).toBe(published);
+      expect(refineSolved(session(), later())).toBeNull();
+      editor().setRefineMode('detect');
+      present();
+      expect(later().curve).toBeUndefined();
+      expect(refineSolved(session(), later())).toBeNull();
+    },
+  );
 
   it('cancels only the drag when detection replaces a selected proposal during it', async () => {
     setup([boxPart()], ['box']);

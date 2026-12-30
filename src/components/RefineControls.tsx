@@ -31,6 +31,7 @@ import {
   type RefineSession,
 } from '../core/store';
 import {
+  acceptedPatchWarning,
   autoRule,
   cleanDepthMax,
   cleanSizeRange,
@@ -46,6 +47,8 @@ import {
   manualStarts,
   piecesWarning,
   refineTargets,
+  regionFitWarning,
+  regionPatchSummary,
   shared,
   skippedWarning,
   targetKey,
@@ -66,6 +69,7 @@ const panelView = (refine: RefineSession | null) =>
     model: refine.model,
     // A new draft means new solves to show, such as a fitted shape or an Auto end.
     draft: refine.draft,
+    draftSkipped: refine.draftSkipped,
     mode: refine.mode,
     features: refine.features,
     selected: refine.selected,
@@ -184,12 +188,14 @@ function SwitchRow({
   label,
   checked,
   mixed,
+  disabled,
   onChange,
 }: {
   title: string;
   label: string;
   checked: boolean;
   mixed: boolean;
+  disabled?: boolean;
   onChange: (checked: boolean) => void;
 }) {
   const mixedId = useId();
@@ -207,6 +213,7 @@ function SwitchRow({
           aria-label={label}
           aria-checked={mixed ? 'mixed' : on}
           aria-describedby={mixed ? mixedId : undefined}
+          disabled={disabled}
           className={`toggle ${on ? 'on' : ''}`}
           onClick={() => onChange(!on)}
         >
@@ -219,13 +226,15 @@ function SwitchRow({
 
 /**
  * A switch that hands a setting to the solver (null), and the setting itself once it is off. It
- * is on when every target is automatic. Turning it off runs `seed`, which writes each target's
- * start and says whether any was held to the control's range; the hint stays until a manual edit.
+ * is on when every target is automatic and no edit is pending. Turning it off runs `seed`, which
+ * can defer the edit or write the starting values and say whether any were held to the range.
  */
 function AutoSetting({
   label,
   autoValue,
   values,
+  pending = false,
+  waiting = false,
   seed,
   onSet,
   children,
@@ -233,14 +242,18 @@ function AutoSetting({
   label: string;
   autoValue?: string;
   values: readonly (number | null)[];
+  /** Show an empty manual field while keeping the automatic values until the first edit. */
+  pending?: boolean;
+  /** Wait for a preview before seeding from its resolved settings. */
+  waiting?: boolean;
   seed: () => boolean;
   onSet: (value: number | null) => void;
   children: (value: number, mixed: boolean, set: (value: number) => void) => ReactNode;
 }) {
   const [adjusted, setAdjusted] = useState(false);
-  const auto = values.every((v) => v === null);
+  const auto = !pending && values.every((v) => v === null);
   const value = values.find((v) => v !== null) ?? 0;
-  const mixed = values.some((v) => v !== values[0]);
+  const mixed = pending || values.some((v) => v !== values[0]);
   const set = (value: number) => {
     setAdjusted(false);
     onSet(value);
@@ -251,7 +264,8 @@ function AutoSetting({
         title={`Automatic ${label.toLowerCase()}${auto && autoValue ? ' · ' + autoValue : ''}`}
         label={`Choose ${label.toLowerCase()} automatically`}
         checked={auto}
-        mixed={!auto && values.includes(null)}
+        mixed={!auto && !pending && values.includes(null)}
+        disabled={auto && waiting}
         onChange={(on) => {
           setAdjusted(false);
           if (on) onSet(null);
@@ -356,16 +370,6 @@ function Choice<T extends string>({
       />
     </div>
   );
-}
-
-/** Says that the preview is off while more features are selected than it shows. */
-function PreviewOffHint() {
-  const skipped = useEditor((s) => !!s.refine?.draftSkipped);
-  return skipped ? (
-    <p className="anchor-help" role="status">
-      {draftSkippedHint(refineDraftLimit)}
-    </p>
-  ) : null;
 }
 
 /** Dismiss and Accept for the mode's selected pending features. */
@@ -966,7 +970,56 @@ function RegionSelection({ view, targets }: Pick<ModeProps, 'view' | 'targets'>)
   );
 }
 
-function RegionControls({ view, targets, owned }: ModeProps) {
+const regionLabels = { detail: 'Offset', blend: 'Blend', scale: 'Reach' } as const;
+type RegionSetting = keyof typeof regionLabels;
+
+/** Region and Detect can both accept a selection. Report the same fit in both,
+ * excluding edge proposals and any cached solves from an earlier selection. */
+function RegionReview(props: ModeProps) {
+  const { view, targets } = props;
+  const building = useEditor((s) => s.refine?.draftStatus === 'building');
+  const solves =
+    view.draft && !building && !view.draftSkipped
+      ? targets
+          .filter((f) => f.feature.type === 'region')
+          .map((f) => refineSolved(editor().refine!, f) as RegionSolve | null)
+      : [];
+  const summary = regionPatchSummary(solves);
+  const warning = regionFitWarning(summary);
+  return (
+    <>
+      {warning ? (
+        <p className="warp-warning" role="status">
+          <TriangleAlert size={13} aria-hidden="true" />
+          {warning}
+        </p>
+      ) : null}
+      {view.mode === 'detect' ? (
+        <DetectControls {...props} />
+      ) : (
+        <RegionControls {...props} solves={solves} mixed={summary.mixed} building={building} />
+      )}
+    </>
+  );
+}
+
+function RegionControls({
+  view,
+  targets,
+  owned,
+  solves,
+  mixed,
+  building,
+}: ModeProps & {
+  solves: (RegionSolve | null)[];
+  mixed: Record<RegionSetting, boolean>;
+  building: boolean;
+}) {
+  const [pending, setPending] = useState<Partial<Record<RegionSetting, boolean>>>();
+  const undo = useEditor((s) => s.refine?.undo);
+  // The panel is keyed by target IDs. Editing one setting replaces the features
+  // and rebuilds the draft, but should leave the other pending fields open.
+  useEffect(() => setPending(undefined), [view.model, view.selected, undo]);
   const inputs = targets.map((f) => f.feature.input as RegionInput);
   const manual = view.surface.tool === 'manual';
   const selection = <RegionSelection view={view} targets={targets} />;
@@ -977,50 +1030,81 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   const strength = settingOf(inputs, (i) => i.strength, defaults.strength);
   const keepDetail = settingOf(inputs, (i) => i.keepDetail, defaults.keepDetail);
   const nearSeams = settingOf(inputs, (i) => !!i.nearSeams, true);
-  const values = (pick: (input: Omit<RegionInput, 'triangles'>) => number | null) =>
-    inputs.length ? inputs.map(pick) : [pick(defaults)];
-  const solve =
-    targets.length === 1
-      ? (refineSolved(editor().refine!, targets[0]) as RegionSolve | null)
-      : null;
+  const solve = solves.length === 1 ? solves[0] : null;
   const model = view.model!;
   const set = (options: Partial<RefineSession['region']>) => editor().setRefineRegion(options);
-  // Each selected region starts from what its own solve used; the model's rule stands in without one.
-  const seed =
-    (setting: 'detail' | 'blend' | 'scale', range: { min: number; max: number }) => () => {
-      const rule = autoRule(setting, model);
+  const autoSetting = (setting: RegionSetting) => {
+    const label = regionLabels[setting];
+    const noun = setting === 'blend' ? 'width' : label.toLowerCase();
+    const range = setting === 'scale' ? reachRange : fieldRange;
+    const values = (inputs.length ? inputs : [defaults]).map((i) => i[setting] ?? null);
+    const editing = !!pending?.[setting] && values.every((v) => v === null);
+    const defer = () => {
+      setPending((prev) => ({ ...prev, [setting]: true }));
+      return false;
+    };
+    const seed = () => {
       if (!targets.length) {
-        const start = manualStart(rule, range);
+        const start = manualStart(autoRule(setting, model), range);
         set({ [setting]: start.value });
         return start.adjusted;
       }
-      const { each, adjusted } = manualStarts(
-        targets.map((f) => {
-          const used = (refineSolved(editor().refine!, f) as RegionSolve | null)?.resolved;
-          return { id: f.id, start: used?.find((patch) => patch)?.[setting] ?? rule };
-        }),
-        range,
-      );
-      editor().setRefineRegion(
-        {},
-        Object.fromEntries(Object.entries(each).map(([id, value]) => [id, { [setting]: value }])),
-      );
-      return adjusted;
+      // A clamped value can change a fit. The model's default can even introduce
+      // a new fit where the selected region has none. Wait for an explicit edit.
+      if (!solves.length || mixed[setting]) return defer();
+      const each: Record<string, Partial<RefineSession['region']>> = {};
+      for (const [index, target] of targets.entries()) {
+        const value = solves[index]?.resolved[0]?.[setting];
+        if (value == null || manualStart(value, range).adjusted) return defer();
+        each[target.id] = { [setting]: value };
+      }
+      if (!editor().setRefineRegion({}, each, setting === 'detail')) return defer();
+      return false;
     };
+    return (
+      <>
+        <AutoSetting
+          label={label}
+          values={values}
+          waiting={!!targets.length && building}
+          pending={editing}
+          seed={seed}
+          onSet={(value) => {
+            if (editing) {
+              setPending((prev) => ({ ...prev, [setting]: false }));
+              if (value === null) return;
+            }
+            set({ [setting]: value });
+          }}
+        >
+          {(value, mixed, onSet) => {
+            const props = { label, value, mixed, owned, onSet };
+            return setting === 'scale' ? (
+              <SliderSetting {...props} range={range} />
+            ) : (
+              <MillimetreField {...props} />
+            );
+          }}
+        </AutoSetting>
+        {editing ? (
+          <p className="anchor-help" role="status">
+            Each patch keeps its current {noun} until you choose a value for all selected patches.
+          </p>
+        ) : null}
+      </>
+    );
+  };
   const smooth = !treatment.mixed && treatment.value === 'smooth';
   const fitted = !shape.mixed && shape.value === 'auto' ? fittedLabel(solve?.fitted ?? null) : null;
   return (
     <>
       {selection}
       {!manual ? (
-        <>
-          <p className="refine-fit-summary" role="status">
-            {inputs.length === 1
-              ? `${inputs[0].triangles.length.toLocaleString()} triangles selected`
-              : `${inputs.length} surfaces selected`}
-          </p>
-          <PreviewOffHint />
-        </>
+        <p className="refine-fit-summary" role="status">
+          {inputs.length === 1
+            ? `${inputs[0].triangles.length.toLocaleString()} triangles selected`
+            : `${inputs.length} surfaces selected`}
+        </p>
       ) : null}
       {inputs.length && inputs.every((input) => input.seams?.length) ? (
         <SwitchRow
@@ -1086,62 +1170,16 @@ function RegionControls({ view, targets, owned }: ModeProps) {
       />
       {keepDetail.value && !keepDetail.mixed ? (
         <>
-          <AutoSetting
-            label="Offset"
-            values={values((i) => i.detail)}
-            seed={seed('detail', fieldRange)}
-            onSet={(detail) => set({ detail })}
-          >
-            {(detail, mixed, setDetail) => (
-              <MillimetreField
-                label="Offset"
-                value={detail}
-                mixed={mixed}
-                owned={owned}
-                onSet={setDetail}
-              />
-            )}
-          </AutoSetting>
+          {autoSetting('detail')}
           <p className="anchor-help">
             How far a feature must deviate from the surface, raised or recessed, to be preserved.
           </p>
         </>
       ) : null}
-      <AutoSetting
-        label="Blend"
-        values={values((i) => i.blend)}
-        seed={seed('blend', fieldRange)}
-        onSet={(blend) => set({ blend })}
-      >
-        {(blend, mixed, setBlend) => (
-          <MillimetreField
-            label="Blend"
-            value={blend}
-            mixed={mixed}
-            owned={owned}
-            onSet={setBlend}
-          />
-        )}
-      </AutoSetting>
+      {autoSetting('blend')}
       {smooth ? (
         <>
-          <AutoSetting
-            label="Reach"
-            values={values((i) => i.scale ?? null)}
-            seed={seed('scale', reachRange)}
-            onSet={(scale) => set({ scale })}
-          >
-            {(scale, mixed, setScale) => (
-              <SliderSetting
-                label="Reach"
-                value={scale}
-                mixed={mixed}
-                range={reachRange}
-                owned={owned}
-                onSet={setScale}
-              />
-            )}
-          </AutoSetting>
+          {autoSetting('scale')}
           <p className="anchor-help">The longest ripple Smooth removes.</p>
         </>
       ) : null}
@@ -1313,7 +1351,6 @@ function DetectControls({ view, targets, owned }: ModeProps) {
           >
             Select all proposed
           </button>
-          <PreviewOffHint />
           {view.chosenPoint ? <RemovePoint view={view} /> : null}
           <div className="warp-gap-row">
             <button
@@ -1746,6 +1783,7 @@ export function RefineControls() {
   );
   const features = view?.features;
   const counts = useMemo(() => (features ? featureCounts(features) : ''), [features]);
+  const unfitted = useMemo(() => (features ? acceptedPatchWarning(features) : null), [features]);
   const mode = view?.mode;
   const selected = view?.selected;
   const targets = useMemo(
@@ -1797,15 +1835,18 @@ export function RefineControls() {
         </Section>
         {building ? null : (
           <Section title={modeTitles[view.mode]}>
+            {view.draftSkipped && targets.length > refineDraftLimit ? (
+              <p className="anchor-help" role="status">
+                {draftSkippedHint(refineDraftLimit)}
+              </p>
+            ) : null}
             {/* Keyed by target, so an edit under way is dropped when the target changes. */}
             {view.mode === 'edge' ? (
               <EdgeControls key={target} {...props} />
-            ) : view.mode === 'region' ? (
-              <RegionControls key={target} {...props} />
+            ) : view.mode === 'region' || view.mode === 'detect' ? (
+              <RegionReview key={target} {...props} />
             ) : view.mode === 'brush' ? (
               <BrushControls key={target} {...props} />
-            ) : view.mode === 'detect' ? (
-              <DetectControls key={target} {...props} />
             ) : (
               <CleanControls key={target} {...props} />
             )}
@@ -1847,6 +1888,12 @@ export function RefineControls() {
                 : counts}
           {view.failure && <span className="refine-refusal">{view.failure}</span>}
         </p>
+        {unfitted ? (
+          <p className="warp-warning" role="status">
+            <TriangleAlert size={13} aria-hidden="true" />
+            {unfitted}
+          </p>
+        ) : null}
         {view.folds ? (
           <p className="warp-warning" role="status">
             <TriangleAlert size={13} aria-hidden="true" />

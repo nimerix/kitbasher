@@ -25,7 +25,7 @@ export type Treatment = 'smooth' | 'flatten' | 'shape';
 export type RegionShape = 'auto' | 'cylinder' | 'cone' | 'sphere' | 'sweep';
 export interface RegionInput {
   triangles: Uint32Array;
-  /** Fit tolerance for a picked or expanded surface. Omitted for ordinary painted regions. */
+  /** Fit tolerance for a picked or expanded surface. Paint and standard Detect omit it. */
   reach?: SurfaceReach;
   /** Painted faces inside this region whose relief is a seam, even with Keep detail on. */
   seams?: Uint32Array;
@@ -39,7 +39,10 @@ export interface RegionInput {
   keepDetail: boolean;
   /** mm off the surface that counts as detail. Null uses 6 times the region's own roughness. */
   detail: number | null;
-  /** mm over which the change fades in from the border. Null uses 4 * the local edge length. */
+  /**
+   * Fade width in mm from the border. Without a pick or expansion, null starts at four local
+   * edge lengths. Flatten can narrow it when protecting detail leaves too little support.
+   */
   blend: number | null;
   /**
    * Smooth's reach in mm along the surface: no vertex reads beyond it. Null or absent uses
@@ -259,7 +262,7 @@ function solvePatch(
   const count = vertices.length;
   if (!border.includes(0)) return null;
   const edge = medianEdge(mesh, triangles);
-  const { width, blend } = blendWeights(mesh, topology, region, input, edge);
+  let band = blendWeights(mesh, topology, region, input, edge);
   const normals = new Float32Array(count * 3);
   const normal = new Float32Array(3);
   for (let i = 0; i < count; i++) {
@@ -269,26 +272,37 @@ function solvePatch(
   const toCrease = vertices.some((v) => mesh.crease[v] !== 0)
     ? surfaceDistance(mesh, topology, region, (i) => !!mesh.crease[vertices[i]], creaseEase * edge)
     : null;
-  const base =
+  const fit = (blend: Float32Array) =>
+    fitBase(
+      mesh,
+      topology,
+      region,
+      input,
+      fitAllowance(noise, edge, input.reach),
+      normals,
+      edge,
+      blend,
+      toCrease,
+    );
+  let base =
     input.treatment === 'smooth'
       ? smoothBase(mesh, topology, region, input, noise, normals, edge)
-      : fitBase(
-          mesh,
-          topology,
-          region,
-          input,
-          fitAllowance(noise, edge, input.reach),
-          normals,
-          edge,
-          blend,
-          toCrease,
-        );
-  // On a small stud or a thin vent the blend band can leave too little interior
-  // for a weighted refit. Retry once with a narrower automatic band. A user-set
-  // width and any rejection by the triangle checks always stand.
-  if (!base && input.reach && input.blend == null && input.treatment !== 'smooth' && width > 0)
-    return solvePatch(mesh, topology, triangles, { ...input, blend: width / 2 }, noise);
-  if (!base) return null;
+      : fit(band.blend);
+  // Paint and standard Detect use the same fit. Retry once with the depth cap from a standard pick.
+  if (base === 'masked') {
+    const capped = blendWeights(mesh, topology, region, { ...input, reach: 'standard' }, edge);
+    if (capped.width < band.width) {
+      band = capped;
+      base = fit(band.blend);
+    }
+  }
+  const { width, blend } = band;
+  if (!base || base === 'masked') {
+    // Picked surfaces already cap the width by depth and can halve it once on a failed fit.
+    if (input.reach && input.blend == null && input.treatment !== 'smooth' && width > 0)
+      return solvePatch(mesh, topology, triangles, { ...input, blend: width / 2 }, noise);
+    return null;
+  }
   if (input.nearSeams && input.seams?.length) {
     const seam = seamMask(mesh, region, input)!;
     const distance = surfaceDistance(mesh, topology, region, (i) => !!seam[i], width);
@@ -314,7 +328,8 @@ function solvePatch(
  * every base vertex clear of detail, of eased rings and of faces turned away, weighted by its blend
  * to `fitWeightPower`, so the full-weight interior decides it and a second run over the result,
  * where that interior already lies on it, finds nearly the same surface. A vertex facing away from the surface (a wall,
- * or the far side of a thin part) stays put. Null when the weighted base cannot fix the surface.
+ * or the far side of a thin part) stays put. Returns 'masked' when an automatic Flatten blend
+ * can be retried after detail alone leaves too little weight, and null for other failures.
  */
 function fitBase(
   mesh: RefineMesh,
@@ -326,7 +341,7 @@ function fitBase(
   edge: number,
   blend: Float32Array,
   toCrease: Float64Array | null,
-): Base | null {
+): Base | 'masked' | null {
   const { vertices, border } = region;
   const count = vertices.length;
   const { position } = mesh;
@@ -379,7 +394,7 @@ function fitBase(
     const weights = new Float64Array(count);
     for (let i = 0; i < count; i++) {
       if (!border[i] && near[i] === Infinity && (!toCrease || toCrease[i] === Infinity))
-        weights[i] = blend[i] ** fitWeightPower;
+        weights[i] = blended[i];
     }
     // Estimate from the undamaged flanks. A stroke covering the entire patch may
     // leave too little support, in which case the ordinary robust fit still applies.
@@ -387,7 +402,24 @@ function fitBase(
       for (let i = 0; i < count; i++) if (seam[i]) weights[i] = 0;
     if (used && weights.every((w, i) => w === used![i])) break;
     const next = weightedFit(points, normals, shape, noise, weights, edge);
-    if (!next) return null;
+    if (!next) {
+      // Do not retry a patch already too small before excluding detail, or a fit
+      // limited by seams, creases, facing or the geometry of the available points.
+      const total = (values: Float64Array) => values.reduce((sum, w) => sum + w, 0);
+      if (
+        input.treatment === 'flatten' &&
+        input.blend == null &&
+        !input.reach &&
+        !seam &&
+        !toCrease &&
+        !held.includes(1) &&
+        detail.includes(1) &&
+        total(weights) < minimumWeight &&
+        total(blended) >= minimumWeight
+      )
+        return 'masked';
+      return null;
+    }
     shape = next;
     used = weights;
     ({ detail, held } = classify(shape));
@@ -1114,21 +1146,24 @@ function blendWeights(
   input: RegionInput,
   edge: number,
 ) {
-  let width = input.blend ?? 4 * edge;
+  const rings = input.reach === 'aggressive' ? 12 : input.reach === 'wide' ? 7 : 4;
+  let width = input.blend ?? rings * edge;
   const adaptive = input.blend == null && input.reach;
-  // Beyond a fixed width the smoothstep is exactly one.
+  // Beyond a fixed width the smoothstep is one. For adaptive bands, by twice the
+  // width even 70% of the depth can no longer shorten it. Farther vertices can
+  // stay at Infinity in both cases. At zero width we still need zero distances.
+  const limit = adaptive ? 2 * width : width;
   const distance = surfaceDistance(
     mesh,
     topology,
     region,
     (i) => !!region.border[i],
-    adaptive || !(width > 0) ? Infinity : width,
+    limit > 0 ? limit : Infinity,
   );
   if (adaptive) {
     let depth = 0;
     for (const d of distance) depth = Math.max(d, depth);
-    const rings = input.reach === 'aggressive' ? 12 : input.reach === 'wide' ? 7 : 4;
-    width = Math.min(rings * edge, 0.7 * depth);
+    width = Math.min(width, 0.7 * depth);
   }
   const blend = new Float32Array(distance.length);
   for (let i = 0; i < distance.length; i++)

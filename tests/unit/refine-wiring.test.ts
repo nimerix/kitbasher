@@ -3,6 +3,7 @@ import { dismissNotification, useActivity } from '../../src/core/activity';
 import { keyActions } from '../../src/core/keybindings';
 import { keyTools, refineKey } from '../../src/hooks/useWorkbench';
 import {
+  acceptedPatchWarning,
   autoRule,
   draftSkippedHint,
   endOption,
@@ -15,6 +16,8 @@ import {
   piecesWarning,
   refineLeaveHint,
   refineTargets,
+  regionFitWarning,
+  regionPatchSummary,
   shared,
   skippedWarning,
   targetKey,
@@ -70,6 +73,18 @@ describe('Refine panel text', () => {
     expect(skippedWarning(3)).toBe('3 triangles could not be cut cleanly.');
   });
 
+  it('reports the patches left out of accepted regions, even after a batch', () => {
+    const one = { state: 'accepted' as const, unfittedPatches: 1 };
+    const pending = { ...one, state: 'pending' as const };
+    expect(acceptedPatchWarning([feature('accepted'), pending])).toBeNull();
+    expect(acceptedPatchWarning([one, pending])).toBe(
+      'Accepted regions include 1 patch that could not be fitted.',
+    );
+    expect(acceptedPatchWarning([one, { ...one, unfittedPatches: 2 }])).toBe(
+      'Accepted regions include 3 patches that could not be fitted.',
+    );
+  });
+
   it('names the number of pieces in the cut warning', () => {
     expect(piecesWarning(3)).toBe(
       'The edge was cut in 3 pieces. Undo to adjust the guide, or keep it.',
@@ -81,6 +96,62 @@ describe('Refine panel text', () => {
     expect(fittedLabel('plane')).toBe('Fits a plane');
     expect(fittedLabel('sweep')).toBe('Fits a sweep');
     expect(fittedLabel(null)).toBeNull();
+  });
+
+  it('uses each region’s own starts and flags only settings that differ within a region', () => {
+    const small = { blend: 0.7, scale: 3.4, detail: null };
+    const large = { ...small, blend: 0.9 };
+    const none = { blend: false, detail: false, scale: false };
+    const all = { blend: true, detail: true, scale: true };
+    expect(regionPatchSummary([{ resolved: [small, small] }, { resolved: [large] }])).toEqual({
+      mixed: none,
+      missing: 0,
+      total: 3,
+      failed: 0,
+    });
+    for (const [field, other] of [
+      ['blend', large],
+      ['detail', { ...small, detail: 0 }],
+      ['scale', { ...small, scale: 1 }],
+    ] as const) {
+      for (const resolved of [
+        [small, other],
+        [other, small],
+      ])
+        expect(regionPatchSummary([{ resolved }]).mixed).toEqual({ ...none, [field]: true });
+    }
+    expect(regionPatchSummary([null, { resolved: [null, small, large] }])).toEqual({
+      mixed: all,
+      missing: 1,
+      total: 3,
+      failed: 1,
+    });
+    expect(regionPatchSummary([{ resolved: [null, { ...small, blend: 0 }] }])).toEqual({
+      mixed: all,
+      missing: 1,
+      total: 2,
+      failed: 0,
+    });
+    expect(regionPatchSummary([{ resolved: [small] }, null]).mixed).toEqual(all);
+    // Only new regions can safely take the model's default.
+    expect(regionPatchSummary([null]).mixed).toEqual(all);
+    expect(regionPatchSummary([]).mixed).toEqual(none);
+  });
+
+  it('counts failed regions separately from patches in partial fits', () => {
+    const patch = { blend: 0.7, scale: 3.4, detail: null };
+    const partial = { resolved: [patch, null] };
+    expect(regionFitWarning(regionPatchSummary([]))).toBeNull();
+    expect(regionFitWarning(regionPatchSummary([{ resolved: [patch] }]))).toBeNull();
+    expect(regionFitWarning(regionPatchSummary([null]))).toBe(
+      '1 selected region could not be fitted.',
+    );
+    expect(regionFitWarning(regionPatchSummary([partial]))).toBe(
+      '1 of 2 patches could not be fitted.',
+    );
+    expect(regionFitWarning(regionPatchSummary([null, partial, null, partial]))).toBe(
+      '2 selected regions could not be fitted. In the remaining regions, 2 of 4 patches could not be fitted.',
+    );
   });
 
   it('shows what Auto chose for an end once the edge is solved', () => {

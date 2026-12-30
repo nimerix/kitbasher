@@ -52,7 +52,8 @@ const smooth = (triangles: Uint32Array, options: Partial<RegionInput> = {}): Reg
 const fullWeight = (solve: RegionSolve) =>
   indicesWhere(solve, (w, d) => w === 1 && d === 0).map((i) => solve.vertices[i]);
 const run = (model: ReturnType<typeof modelOf>, input: RegionInput) => {
-  const solve = solveRegion(model.mesh, model.topology, input, model.noise)!;
+  const solve = solveRegion(model.mesh, model.topology, input, model.noise);
+  if (!solve) throw new Error('Expected a region fit');
   const out = cloneRefineMesh(model.mesh, false);
   applyRegion(out, solve);
   return { solve, out };
@@ -74,6 +75,47 @@ describe('solveRegion and applyRegion', () => {
       expect(
         Math.abs(heightAt(out, rivet.x, rivet.z) - 0.5 - heightAbovePlate(model.mesh, rivet)),
       ).toBeLessThan(0.01);
+  });
+
+  it('narrows an automatic blend around a painted rivet without overriding a manual width', () => {
+    const { geometry, rivets } = rivetedPlate({ step: 0.2, ripple: 0.04, noise: 0.008 });
+    const model = modelOf(geometry);
+    const { mesh, topology, noise } = model;
+    const rivet = rivets.find((r) => r.x === 0 && r.z === 1)!;
+    // Four edge lengths of blend leave too little weight between the rivet and the border.
+    const patch = trianglesWhere(
+      mesh,
+      (x, y, z) => y > 0.3 && Math.abs(x) < 1.8 && z > 0 && z < 1.9,
+    );
+    const { solve, out } = run(model, flatten(patch));
+    const base = indicesWhere(solve, (w, d) => w > 0.5 && d === 0).map((i) => solve.vertices[i]);
+    expect(base.length).toBeGreaterThan(10);
+    const ripple = (surface: RefineMesh) => spread(surface, base, (p) => p[1]).rms;
+    expect(ripple(out)).toBeLessThan(ripple(mesh) / 2);
+    expect(Math.abs(heightAbovePlate(out, rivet) - heightAbovePlate(mesh, rivet))).toBeLessThan(
+      0.01,
+    );
+    expect(movedOutside(mesh, out, interiorOf(mesh, topology, patch))).toBe(0);
+    expect(foldedTriangles(out, topology, mesh.position, solve.vertices)).toHaveLength(0);
+    expect(collapsedTriangles(mesh, out)).toBe(0);
+
+    const { blend } = solve.resolved[0]!;
+    expect(blend).toBeGreaterThan(0);
+    expect(run(model, flatten(patch, { blend })).out.position).toEqual(out.position);
+    expect(solveRegion(mesh, topology, flatten(patch, { blend: 1 }), noise)).toBeNull();
+  });
+
+  it('requires an explicit narrow blend if the strip is too thin even before protecting detail', () => {
+    const { geometry } = rivetedPlate({ step: 0.2, ripple: 0.04, noise: 0.008 });
+    const { mesh, topology, noise } = modelOf(geometry);
+    const strip = trianglesWhere(
+      mesh,
+      (x, y, z) => y > 0.3 && Math.abs(x) < 1.8 && Math.abs(z - 1) < 0.4,
+    );
+    const fit = (blend: number | null) =>
+      solveRegion(mesh, topology, flatten(strip, { blend }), noise);
+    expect(fit(null)).toBeNull();
+    expect(fit(0.3)?.resolved[0]?.blend).toBe(0.3);
   });
 
   it('reports the settings it used, so taking one off Auto at that value changes nothing', () => {
@@ -199,6 +241,29 @@ describe('solveRegion and applyRegion', () => {
       const { out } = run(model, flatten(triangles, { treatment }));
       expect(maxMove(model.mesh, out)).toBeGreaterThan(0);
       expect(movedOutside(model.mesh, out, interior)).toBe(0);
+    }
+  });
+
+  it('caps each automatic blend at the true depth of a shallow pick', () => {
+    const spacing = 0.125;
+    const model = modelOf(heightGrid(() => 0, 56, 56, -3.5, -3.5, spacing));
+    // On a flat square the farthest point from the border is its centre.
+    for (const depth of [0.625, 1, 1.75, 3.125]) {
+      const triangles = trianglesWhere(
+        model.mesh,
+        (x, y) => Math.max(Math.abs(x), Math.abs(y)) < depth,
+      );
+      for (const [reach, rings] of [
+        ['standard', 4],
+        ['wide', 7],
+        ['aggressive', 12],
+      ] as const) {
+        const input = flatten(triangles, { reach, keepDetail: false });
+        const { solve } = run(model, input);
+        const blend = Math.min(rings * spacing, 0.7 * depth);
+        expect(solve.resolved[0]?.blend).toBe(blend);
+        expect(solve.weight).toEqual(run(model, { ...input, blend }).solve.weight);
+      }
     }
   });
 

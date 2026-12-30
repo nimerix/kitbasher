@@ -447,6 +447,8 @@ export interface RefineFeature {
   curve?: EdgeCurve;
   /** Pieces an accepted edge's cut came out in; more than 1 when it could not be cut whole. */
   pieces?: number;
+  /** Patches left out of a region's fit when it was accepted, including without a preview. */
+  unfittedPatches?: number;
   cutDisplay?: ReturnType<typeof import('./refine-edge').cutEdgeDisplay>;
   /** Whether the user changed it since it was made or proposed; a new Detect keeps it then. */
   edited?: boolean;
@@ -783,10 +785,6 @@ interface EditorState {
     each?: Record<string, Partial<Pick<EdgeInput, 'width' | 'strength' | 'ends' | 'fit'>>>,
   ) => void;
   /**
-   * Goes to the selected pending regions when there are any, each with its own entry of `each` on
-   * top, and otherwise to the next region's defaults.
-   */
-  /**
    * Puts pending features back as they were before an edit, each one's proposal and edited mark,
    * in one write: how a cancelled live edit undoes itself.
    */
@@ -798,10 +796,16 @@ interface EditorState {
     edge?: Partial<RefineSession['edge']>;
     region?: Partial<RefineSession['region']>;
   }) => void;
+  /**
+   * Updates selected pending regions with their individual overrides, or the next region's
+   * defaults when none are selected.
+   * A provisional Offset updates the settings only if it keeps the preview.
+   */
   setRefineRegion: (
     options: Partial<RefineSession['region']>,
     each?: Record<string, Partial<RefineSession['region']>>,
-  ) => void;
+    preserveOffsetPreview?: boolean,
+  ) => boolean;
   setRefineBrush: (options: Partial<RefineSession['brush']>) => void;
   setRefineSurface: (options: Partial<Omit<RefineSession['surface'], 'running'>>) => void;
   fitRefineSurface: (triangle?: number) => Promise<void>;
@@ -4112,18 +4116,22 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ refine: { ...refine, features } });
     scheduleRefineDraft();
   },
-  setRefineRegion: (options, each = {}) => {
+  setRefineRegion: (options, each = {}, preserveOffsetPreview = false) => {
     const { refine } = get();
-    if (!refine) return;
-    refineDrag = null;
+    if (!refine) return false;
     const features = updateSelected(refine, (proposal, id) =>
       proposal.type === 'region'
         ? { type: 'region', input: { ...proposal.input, ...options, ...each[id] } }
         : null,
     );
+    // Check and publish a proposed Offset in a single pass over the selected regions.
+    if (preserveOffsetPreview)
+      return rebuildRefineDraft(framesRefineDraft() ? 'presenting' : null, features);
+    refineDrag = null;
     const region = features === refine.features ? { ...refine.region, ...options } : refine.region;
     set({ refine: { ...refine, region, features } });
     scheduleRefineDraft();
+    return true;
   },
   setRefineBrush: (options) => {
     const { refine } = get();
@@ -4309,8 +4317,9 @@ export const useEditor = create<EditorState>((set, get) => ({
         draftStatus,
       };
       const built = builtDraft;
+      // Record the drag before the first solve, even without animation frames.
       // The chosen point stays chosen, so its move widget stays with it.
-      commitRefine({ features, chosenPoint: refine.chosenPoint });
+      recordRefineStep({ features, chosenPoint: refine.chosenPoint });
       refineDrag = {
         id,
         feature,
@@ -4319,6 +4328,7 @@ export const useEditor = create<EditorState>((set, get) => ({
         session: refine.id,
         before,
         built,
+        previews: new WeakMap(),
       };
     }
     restRefineDraft();
@@ -4859,7 +4869,19 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     cancelRefineDraft();
     const { before } = drag;
-    const features = refine.features.map((f) => (f.id === drag.id ? drag.feature : f));
+    // Revert the temporary curves and solves, even if the new mode no longer
+    // drafts these guides. A replacement from Detect keeps its own identity.
+    const features = refine.features.map((f) => {
+      if (f.id === drag.id) return drag.feature;
+      const saved = drag.previews.get(f.feature);
+      if (!saved || saved.feature.id !== f.id || f.state !== 'pending') return f;
+      const { key, latest, cached } = saved;
+      if (latest) latestSolves.set(key, latest);
+      else latestSolves.delete(key);
+      if (cached) refineSolves.set(key, cached);
+      else refineSolves.delete(key);
+      return saved.feature;
+    });
     const restored =
       features.length === before.features.length &&
       features.every((f, i) => f === before.features[i])
@@ -7182,8 +7204,13 @@ export function trimRefineSteps(
  * preview to it. Updating a clean retains the same undo entry.
  */
 export function commitRefine(next: Partial<RefineSession>, replaceLast = false) {
+  if (recordRefineStep(next, replaceLast)) scheduleRefineDraft();
+}
+
+/** A handle drag records the same step but schedules its draft when the pointer rests. */
+function recordRefineStep(next: Partial<RefineSession>, replaceLast = false) {
   const { refine } = useEditor.getState();
-  if (!refine?.model || refine.stage !== 'ready') return;
+  if (!refine?.model || refine.stage !== 'ready') return false;
   refineDrag = null;
   if (next.model) shareCrease(next.model.mesh, refine.model.mesh);
   const updated = {
@@ -7197,7 +7224,7 @@ export function commitRefine(next: Partial<RefineSession>, replaceLast = false) 
     [],
   );
   useEditor.setState({ refine: showRefine({ ...updated, ...kept }) });
-  scheduleRefineDraft();
+  return true;
 }
 
 interface RefineSubdivision {
@@ -7467,6 +7494,7 @@ let refineDrag: {
     'features' | 'selected' | 'undo' | 'redo' | 'mode' | 'draft' | 'draftSkipped' | 'draftStatus'
   >;
   built: typeof builtDraft;
+  previews: WeakMap<RefineProposal, ReturnType<typeof saveProposalPreview>>;
 } | null = null;
 
 interface RefineStroke {
@@ -7621,6 +7649,16 @@ const refineSolves = new WeakMap<object, SolveAttempt & { mesh: RefineMesh }>();
  */
 const latestSolves = new WeakMap<object, SolveAttempt & { model: RefineMesh }>();
 
+const solveKey = (proposal: RefineProposal) =>
+  proposal.type === 'edge' ? proposal.input.segments : proposal;
+
+/** An earlier guide can change the surface under a proposal without changing
+ * its key. Both caches feed the overlay, including when no draft is visible. */
+function saveProposalPreview(feature: RefineFeature) {
+  const key = solveKey(feature.feature);
+  return { feature, key, latest: latestSolves.get(key), cached: refineSolves.get(key) };
+}
+
 const sameSolveInput = (a: unknown, b: unknown) => {
   if (a === b) return true;
   const [x, y] = [a as EdgeInput, b as EdgeInput];
@@ -7648,7 +7686,7 @@ function solveProposal<P extends RefineProposal>(
   proposal: P,
 ): (P extends { type: 'edge' } ? EdgeSolve : RegionSolve) | null {
   type Solve = (P extends { type: 'edge' } ? EdgeSolve : RegionSolve) | null;
-  const key = proposal.type === 'edge' ? proposal.input.segments : proposal;
+  const key = solveKey(proposal);
   const cached = refineSolves.get(key);
   if (cached?.mesh === mesh && sameSolveInput(cached.input, proposal.input)) {
     latestSolves.set(key, { ...cached, model: model.mesh });
@@ -7970,7 +8008,12 @@ function acceptFeatures(
       }
       folds = union(folds, foldedTriangles(mesh, model.topology, model.mesh.position, changed));
       model = { ...model, mesh };
-      byId.set(feature.id, { ...feature, state: 'accepted' });
+      const unfittedPatches = solve.resolved.reduce((n, patch) => (patch ? n : n + 1), 0);
+      byId.set(feature.id, {
+        ...feature,
+        state: 'accepted',
+        ...(unfittedPatches ? { unfittedPatches } : {}),
+      });
     }
     for (const id of sketchIds) {
       const pending = byId.get(id)!;
@@ -8232,14 +8275,44 @@ function clearRefineRest() {
   draftRest = null;
 }
 
-function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
-  const refine = readyRefine();
-  if (!refine || refineStroke) return;
+/**
+ * Automatic Offset changes at each refit. Fixing its last value from the start
+ * must retain every fit and stay within the 0.02 mm preview tolerance.
+ * The triangle selection and the order of the target vertices are unchanged.
+ */
+function offsetKeepsPreview(shown: RegionSolve | null, fixed: RegionSolve | null) {
+  if (!shown || !fixed || shown.resolved.includes(null) || fixed.resolved.includes(null))
+    return false;
+  for (let j = 0; j < shown.target.length; j += 3) {
+    const x = shown.target[j] - fixed.target[j];
+    const y = shown.target[j + 1] - fixed.target[j + 1];
+    const z = shown.target[j + 2] - fixed.target[j + 2];
+    if (!(x * x + y * y + z * z < 0.02 ** 2)) return false;
+  }
+  return true;
+}
+
+/** Optional fixed offsets are provisional. Publish neither the settings nor the
+ * new draft if any region would lose its fit or move too far. */
+function rebuildRefineDraft(
+  draftStatus: RefineSession['draftStatus'] = null,
+  fixedOffsets?: RefineFeature[],
+): boolean {
+  const current = readyRefine();
+  if (!current || refineStroke) return false;
+  if (
+    fixedOffsets &&
+    (current.mode !== 'region' || !current.draft || current.draftStatus === 'building')
+  )
+    return false;
+  const refine = fixedOffsets ? { ...current, features: fixedOffsets } : current;
+  const previous = fixedOffsets ? drafted(current) : null;
   const model = refine.model!;
   const selected = drafted(refine);
   // Solving and applying a large selection on the main thread would stall the editor.
   const skipped = selected.length > refineDraftLimit;
   const features = skipped ? [] : selected;
+  if (fixedOffsets && !features.length) return false;
   const proposals = features.map((f) => f.feature);
   if (
     builtDraft?.session === refine.id &&
@@ -8251,14 +8324,15 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
   ) {
     if (refine.draftStatus !== draftStatus)
       useEditor.setState({ refine: { ...refine, draftStatus } });
-    return;
+    return true;
   }
-  builtDraft = { session: refine.id, model, proposals };
+  const nextDraft = { session: refine.id, model, proposals };
   if (!proposals.length) {
+    builtDraft = nextDraft;
     useEditor.setState({
       refine: showDraft({ ...refine, draftSkipped: skipped, draftStatus }, null, noFolds),
     });
-    return;
+    return true;
   }
   const { edge, region } = refineCode!;
   const mesh = {
@@ -8269,7 +8343,12 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
   const moved: Uint32Array[] = [];
   const curves = new Map<string, EdgeCurve | undefined>();
   const pass: { id: string; notice: string | null }[] = [];
-  for (const { id, feature: proposal } of features) {
+  for (let i = 0; i < features.length; i++) {
+    const { id, feature: proposal } = features[i];
+    // Capture each proposal just before its first temporary solve. Detection can
+    // replace one during a drag, or the drag can start before a selection's first frame.
+    if (refineDrag && refineDrag.id !== id && !refineDrag.previews.has(proposal))
+      refineDrag.previews.set(proposal, saveProposalPreview(features[i]));
     // Until something moves, the draft's surface is the model's, whose solves are kept.
     const on = moved.some((m) => m.length) ? mesh : model.mesh;
     if (proposal.type === 'edge') {
@@ -8286,6 +8365,10 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
       pass.push({ id, notice: solve ? null : edgeFailure(proposal.input) });
     } else {
       const solve = solveProposal(model, on, proposal);
+      if (previous) {
+        const shown = refineSolved(current, previous[i]) as RegionSolve | null;
+        if (!offsetKeepsPreview(shown, solve)) return false;
+      }
       if (solve) moved.push(region.applyRegion(mesh, solve));
       pass.push({ id, notice: solve ? null : smallRegionNotice });
     }
@@ -8297,6 +8380,7 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
     return curve ? { ...rest, curve } : rest;
   });
   const changed = Uint32Array.from(new Set(moved.flatMap((m) => [...m])));
+  builtDraft = nextDraft;
   draftMoves.set(mesh, { base: model.mesh, moved: changed });
   useEditor.setState({
     refine: showDraft(
@@ -8306,6 +8390,7 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
     ),
   });
   solvePass(refine.id, pass);
+  return true;
 }
 
 /**
@@ -8440,7 +8525,7 @@ export function drawingRefineGuide(refine: RefineSession) {
  */
 export function refineSolved(refine: RefineSession, feature: RefineFeature) {
   const proposal = feature.feature;
-  const key = proposal.type === 'edge' ? proposal.input.segments : proposal;
+  const key = solveKey(proposal);
   const latest = latestSolves.get(key);
   if (latest && latest.model === refine.model?.mesh && sameSolveInput(latest.input, proposal.input))
     return latest.solve;
