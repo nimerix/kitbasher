@@ -1039,16 +1039,14 @@ test('Offset off Automatic moves the preview less than 0.02 mm and a large Offse
   });
 });
 
-test('separate patches keep their blend widths until a shared value is entered', async ({
-  page,
-}) => {
+async function disconnectedRegion(page: Page, undersideX: number, undersideZ: number) {
   await openRefine(page, { scene: plateFixture, view: '7' });
   await page.getByRole('radio', { name: 'Region', exact: true }).click();
   // Paint the underside and the patch around the upper rivet as a single region.
   const triangles = trianglesWhere(
     modelOf(plate.geometry).mesh,
     (x, y, z) =>
-      (y < -0.3 && Math.abs(x) < 2.6 && Math.abs(z) < 1.6) ||
+      (y < -0.3 && Math.abs(x) < undersideX && Math.abs(z) < undersideZ) ||
       (y > 0.3 && Math.abs(x) < 1.8 && z > 0 && z < 1.9),
   );
   await inEditor(
@@ -1068,16 +1066,23 @@ test('separate patches keep their blend widths until a shared value is entered',
       const result = store.refineSolved(r, f) as RegionSolve | null;
       return result?.resolved.map((patch) => patch?.blend ?? null) ?? null;
     });
+  const auto = page.getByRole('switch', { name: 'Choose blend automatically' });
+  const field = page.getByRole('spinbutton', { name: 'Blend', exact: true });
+  const warning = page
+    .getByRole('status')
+    .filter({ hasText: '1 of 2 patches could not be fitted' });
+  return { widths, auto, field, warning };
+}
+
+test('separate patches keep their blend widths until a shared value is entered', async ({
+  page,
+}) => {
+  const { widths, auto, field, warning } = await disconnectedRegion(page, 2.6, 1.6);
   await expect.poll(widths).toEqual([expect.any(Number), expect.any(Number)]);
   const original = (await widths())!;
   expect(original[0]).toBeGreaterThan(original[1]!);
   await keepDraft(page);
-  const auto = page.getByRole('switch', { name: 'Choose blend automatically' });
-  const field = page.getByRole('spinbutton', { name: 'Blend', exact: true });
   const hint = page.getByRole('status').filter({ hasText: 'Each patch keeps its current width' });
-  const warning = page
-    .getByRole('status')
-    .filter({ hasText: '1 of 2 patches could not be fitted' });
   await auto.click();
   await expect.poll(widths).toEqual(original);
   await expect(field).toHaveAttribute('placeholder', 'Mixed');
@@ -1115,6 +1120,25 @@ test('separate patches keep their blend widths until a shared value is entered',
   await redo(page);
   await expect(page.getByText('1 accepted · 0 proposed')).toBeVisible();
   expect(await previewChange(page)).toBe(0);
+});
+
+test('opening Blend does not extend a fit to a previously unchanged patch', async ({ page }) => {
+  const { widths, auto, field, warning } = await disconnectedRegion(page, 2.4, 0.57);
+  await expect.poll(widths).toEqual([null, expect.any(Number)]);
+  const original = await widths();
+  await expect(warning).toBeVisible();
+  await keepDraft(page);
+  await auto.click();
+  await expect(field).toHaveValue('');
+  expect(await widths()).toEqual(original);
+  expect(await previewChange(page)).toBe(0);
+  await expect(warning).toBeVisible();
+  // The narrower width is valid for both patches once explicitly entered.
+  await field.fill('0.7');
+  await field.press('Enter');
+  await expect.poll(widths).toEqual([0.7, 0.7]);
+  await expect(warning).toHaveCount(0);
+  await expect.poll(() => previewChange(page)).toBeGreaterThan(0.03);
 });
 
 test('skipped previews keep automatic blends until an explicit edit', async ({ page }) => {

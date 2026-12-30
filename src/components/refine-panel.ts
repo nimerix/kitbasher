@@ -46,7 +46,9 @@ export const fittedLabel = (fitted: RegionSolve['fitted']) => (fitted ? `Fits a 
 
 /** A region can store one manual Blend. Separate regions can each keep their own. */
 export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved'> | null)[]) {
-  let mixedBlend = false;
+  // A width borrowed from a fitted patch can make a previously untouched one move.
+  // Only use the model's fallback for a failed solve when it is the sole target.
+  let mixedBlend = solves.length > 1 && solves.includes(null);
   let missing = 0;
   let total = 0;
   for (const solve of solves) {
@@ -60,7 +62,7 @@ export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved
       else if (patch.blend !== blend) mixedBlend = true;
     }
   }
-  return { mixedBlend, missing, total };
+  return { mixedBlend: mixedBlend || missing > 0, missing, total };
 }
 
 export const endLabels = { auto: 'Auto', taper: 'Fade', hold: 'Hold' } as const;

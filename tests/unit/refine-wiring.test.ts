@@ -103,10 +103,14 @@ describe('Refine panel text', () => {
       });
     }
     expect(regionPatchSummary([{ resolved: [null, { ...small, blend: 0 }] }])).toEqual({
-      mixedBlend: false,
+      mixedBlend: true,
       missing: 1,
       total: 2,
     });
+    expect(regionPatchSummary([{ resolved: [small] }, null]).mixedBlend).toBe(true);
+    // Keep the model's fallback for an individual region with no fit and for new regions.
+    expect(regionPatchSummary([null]).mixedBlend).toBe(false);
+    expect(regionPatchSummary([]).mixedBlend).toBe(false);
   });
 
   it('shows what Auto chose for an end once the edge is solved', () => {
