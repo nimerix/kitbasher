@@ -1111,8 +1111,54 @@ test('settings with no matching selection go to the next guide and region', asyn
 test.describe('stroke interruption', () => {
   test.use({ hasTouch: true });
 
+  test('only a completed tap on another mode interrupts the captured brush', async ({ page }) => {
+    await openRefine(page);
+    const brush = page.getByRole('radio', { name: 'Brush', exact: true });
+    const edge = page.getByRole('radio', { name: 'Edge', exact: true });
+    await brush.click();
+    await page.getByRole('radio', { name: 'Smooth', exact: true }).click();
+    const a = await screen(page, front(-2, -1));
+    const b = await screen(page, front(0, -1));
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 20 });
+    await expect.poll(() => previewOffModel(page)).toBeGreaterThan(1e-3);
+    await brush.tap();
+    await expect(brush).toBeChecked();
+    expect(await previewOffModel(page)).toBeGreaterThan(1e-3);
+
+    // Replay WebKit's click targeting the captured viewport, even on Chromium.
+    const { x, y, width, height } = (await edge.boundingBox())!;
+    const point = { clientX: x + width / 2, clientY: y + height / 2 };
+    const touch = { ...point, pointerId: 77, pointerType: 'touch', isPrimary: true };
+    const viewport = page.locator('canvas');
+    await edge.dispatchEvent('pointerdown', touch);
+    await edge.dispatchEvent('pointercancel', touch);
+    await viewport.dispatchEvent('click', point);
+    await expect(brush).toBeChecked();
+    expect(await previewOffModel(page)).toBeGreaterThan(1e-3);
+    const away = { clientX: b.x, clientY: b.y };
+    await edge.dispatchEvent('pointerdown', touch);
+    await edge.dispatchEvent('pointerup', { ...touch, ...away });
+    await viewport.dispatchEvent('click', away);
+    await expect(brush).toBeChecked();
+    expect(await previewOffModel(page)).toBeGreaterThan(1e-3);
+    await edge.dispatchEvent('pointerdown', touch);
+    await edge.dispatchEvent('pointerup', touch);
+    await viewport.dispatchEvent('click', point);
+    await expect(edge).toBeChecked();
+    await page.mouse.up();
+    expect(await steps(page)).toEqual({ undo: 0, redo: 0 });
+    expect(await previewOffModel(page)).toBeLessThan(1e-4);
+
+    await brush.tap();
+    await drag(page, [front(-2, 1), front(2, 1)], 30);
+    await expect.poll(() => steps(page)).toEqual({ undo: 1, redo: 0 });
+  });
+
   test('Escape, blur and mode changes discard a live stroke and preserve redo', async ({
     page,
+    browserName,
   }) => {
     await openRefine(page);
     const brush = page.getByRole('radio', { name: 'Brush', exact: true });
@@ -1128,6 +1174,11 @@ test.describe('stroke interruption', () => {
         'window blur',
         'brush',
         async () => {
+          // Only Chromium exposes a session to disable Playwright's focus emulation.
+          if (browserName !== 'chromium') {
+            await page.evaluate(() => window.dispatchEvent(new FocusEvent('blur')));
+            return;
+          }
           const context = page.context();
           const other = await context.newPage();
           const cdp = await context.newCDPSession(page);
