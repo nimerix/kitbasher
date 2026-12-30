@@ -471,9 +471,7 @@ function EdgeControls({ view, targets, owned }: ModeProps) {
     }
     // Each target as it was, edited mark included, so a cancelled edit leaves no trace.
     const ids = new Set(targets.map((f) => f.id));
-    const saved = editor()
-      .refine!.features.filter((f) => ids.has(f.id))
-      .map(({ id, feature, edited }) => ({ id, feature, edited }));
+    const saved = editor().refine!.features.filter((f) => ids.has(f.id));
     return () => editor().restoreRefineFeatures(saved);
   };
   const planeIds = inputs.length

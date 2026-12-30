@@ -552,7 +552,7 @@ describe('Refine store helpers for the panel and keys', () => {
     useEditor.setState({
       refine: {
         ...session(),
-        features: session().features.map((f) => ({ ...f, origin: 'detected', edited: undefined })),
+        features: session().features.map(({ edited: _, ...f }) => ({ ...f, origin: 'detected' })),
       },
     });
     const before = session().features.find((f) => f.id === id)!;
@@ -564,11 +564,11 @@ describe('Refine store helpers for the panel and keys', () => {
       const f = refine!.features.find((f) => f.id === id)!;
       writes.push({ feature: f.feature, edited: f.edited });
     });
-    editor().restoreRefineFeatures([{ id, feature: before.feature, edited: before.edited }]);
+    editor().restoreRefineFeatures([before]);
     stop();
     expect(writes[0]).toEqual({ feature: before.feature, edited: undefined });
     const after = session().features.find((f) => f.id === id)!;
-    expect(after.feature).toBe(before.feature);
+    expect(after).toBe(before);
     expect(after.edited).toBeUndefined();
     expect('edited' in after).toBe(false);
   });

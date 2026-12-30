@@ -784,13 +784,8 @@ interface EditorState {
     options: Partial<RefineSession['edge']>,
     each?: Record<string, Partial<Pick<EdgeInput, 'width' | 'strength' | 'ends' | 'fit'>>>,
   ) => void;
-  /**
-   * Puts pending features back as they were before an edit, each one's proposal and edited mark,
-   * in one write: how a cancelled live edit undoes itself.
-   */
-  restoreRefineFeatures: (
-    saved: readonly { id: string; feature: RefineProposal; edited?: boolean }[],
-  ) => void;
+  /** Restore pending features, including their curves and refusals, on a cancelled live edit. */
+  restoreRefineFeatures: (saved: readonly RefineFeature[]) => void;
   /** Puts back the session's Edge and Region defaults as saved; never touches a feature. */
   restoreRefineDefaults: (saved: {
     edge?: Partial<RefineSession['edge']>;
@@ -4104,15 +4099,10 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { refine } = get();
     if (!refine) return;
     refineDrag = null;
-    const byId = new Map(saved.map((s) => [s.id, s]));
-    const features = refine.features.map((f) => {
-      const prior = f.state === 'pending' ? byId.get(f.id) : undefined;
-      if (!prior) return f;
-      const { edited: _, ...rest } = f;
-      return prior.edited
-        ? { ...rest, feature: prior.feature, edited: true }
-        : { ...rest, feature: prior.feature };
-    });
+    const byId = new Map(saved.filter((f) => f.state === 'pending').map((f) => [f.id, f]));
+    const features = refine.features.map((f) =>
+      f.state === 'pending' ? (byId.get(f.id) ?? f) : f,
+    );
     set({ refine: { ...refine, features } });
     scheduleRefineDraft();
   },
@@ -4871,7 +4861,8 @@ export const useEditor = create<EditorState>((set, get) => ({
     const { before } = drag;
     // Revert the temporary curves and solves, even if the new mode no longer
     // drafts these guides. A replacement from Detect keeps its own identity.
-    const features = refine.features.map((f) => {
+    const detected = drag.onCancel ?? refine;
+    const features = detected.features.map((f) => {
       if (f.id === drag.id) return drag.feature;
       const saved = drag.previews.get(f.feature);
       if (!saved || saved.feature.id !== f.id || f.state !== 'pending') return f;
@@ -4887,7 +4878,14 @@ export const useEditor = create<EditorState>((set, get) => ({
       features.every((f, i) => f === before.features[i])
         ? before.features
         : features;
-    const current = { ...refine, features: restored };
+    const chosenPoint = refine.chosenPoint;
+    const current = {
+      ...refine,
+      features: restored,
+      selected: detected.selected,
+      chosenPoint:
+        chosenPoint && detected.selected.includes(chosenPoint.feature) ? chosenPoint : null,
+    };
     const wasDrafted = drafted({ ...refine, ...before });
     const nowDrafted = drafted(current);
     const reuse =
@@ -4908,10 +4906,14 @@ export const useEditor = create<EditorState>((set, get) => ({
     if (!reuse || before.draftStatus === 'building') scheduleRefineDraft();
   },
   endRefineDrag: () => {
+    const drag = refineDrag;
     refineDrag = null;
     const { refine } = get();
-    if (refine?.draggingHandle) set({ refine: { ...refine, draggingHandle: false } });
-    if (!draftRest) return;
+    if (!refine) return;
+    const current = finishRefineDrag(refine, drag);
+    if (refine.draggingHandle || current !== refine)
+      set({ refine: { ...current, draggingHandle: false } });
+    if (!draftRest && sameOrder(current.selected, refine.selected)) return;
     clearRefineRest();
     scheduleRefineDraft();
   },
@@ -4981,46 +4983,46 @@ export const useEditor = create<EditorState>((set, get) => ({
       return;
     }
     completeTask(taskId);
+    const drag = refineDrag;
+    const previous = drag?.detected ? allDetected(current!, drag.detected) : current!;
     // A new run replaces the detected proposals still pending and untouched, and leaves out what
     // is accepted. One the user edited is their work, and stays.
-    const kept = current!.features.filter(
-      (f) =>
-        f.origin !== 'detected' ||
-        f.state !== 'pending' ||
-        f.edited ||
-        (map && f.feature.type === 'edge'),
-    );
-    // Nothing new along, or mostly inside, what the run keeps: accepted, edited or hand-made.
+    const keep = (f: RefineFeature) =>
+      f.origin !== 'detected' ||
+      f.state !== 'pending' ||
+      f.edited ||
+      (map && f.feature.type === 'edge');
+    const kept = previous.features.filter(keep);
+    // The moving guide can cover an edge for just one frame. Only the stationary
+    // features can rule it out permanently before release or cancellation.
+    const moving = drag && kept.find((f) => f.id === drag.id);
+    const fixed = moving ? kept.filter((f) => f !== moving) : kept;
     const found: RefineFeature[] = proposals
-      .filter((feature) => !repeatsKept(feature, kept, model.mesh))
+      .filter((feature) => !repeatsKept(feature, fixed, model.mesh))
       .map((feature) => ({ id: uid(), state: 'pending', origin: 'detected', feature }));
-    // A selected proposal the run replaces passes its place in the selection to its counterpart:
-    // an identical proposal first, then one that covers it and is covered by it.
-    const ids = new Set(kept.map((f) => f.id));
-    const byId = new Map(current!.features.map((f) => [f.id, f]));
-    const taken = new Set<string>();
-    const heir = new Map<string, string>();
-    const replaced = current!.selected.filter((id) => !ids.has(id) && byId.has(id));
-    for (const match of [identical, sameDetection])
-      for (const id of replaced) {
-        if (heir.has(id)) continue;
-        const old = byId.get(id)!.feature;
-        const next = found.find((f) => !taken.has(f.id) && match(old, f.feature, model.mesh));
-        if (!next) continue;
-        taken.add(next.id);
-        heir.set(id, next.id);
-      }
-    const selected = current!.selected.flatMap((id) =>
-      ids.has(id) ? [id] : heir.has(id) ? [heir.get(id)!] : [],
-    );
-    set({ refine: { ...current!, detect, features: [...kept, ...found], selected } });
+    const searches = drag && moving && dragSearches(drag.detected, previous, keep, found, map);
+    let result = detectionResult(previous, kept, found, model.mesh, searches?.sources);
+    if (drag && moving) {
+      // On Escape the entire search must apply as if the guide had never moved.
+      // In particular a detected guide may have been untouched before the drag.
+      // Reuse the candidates and IDs already checked against all stationary features.
+      const original = drag.onCancel ?? drag.before;
+      const retained = original.features.filter(keep);
+      const restored = retained.find((f) => f.id === drag.id);
+      drag.onCancel = detectionResult(
+        original,
+        retained,
+        restored ? found.filter((f) => !repeatsKept(f.feature, [restored], model.mesh)) : found,
+        model.mesh,
+      );
+      drag.detected = searches ? { ...result, ...searches, at: moving.feature } : undefined;
+      if (drag.detected) result = visibleDetected(drag.detected, moving, model.mesh);
+    }
+    const { features, selected } = result;
+    set({ refine: { ...current!, detect, features, selected } });
     if (map && !found.length)
       get().notify('No surfaces found. Try a local pick or paint a seam.', 'info');
-    if (
-      selected.some((id, i) => id !== current!.selected[i]) ||
-      selected.length !== current!.selected.length
-    )
-      scheduleRefineDraft();
+    if (!sameOrder(selected, current!.selected)) scheduleRefineDraft();
   },
   cancelRefineDetect: () => refineDetect?.abort(),
   cleanRefine: async (action = 'add') => {
@@ -7495,7 +7497,132 @@ let refineDrag: {
   >;
   built: typeof builtDraft;
   previews: WeakMap<RefineProposal, ReturnType<typeof saveProposalPreview>>;
+  /** Last draft that actually included the handle. A large selection can skip the next one. */
+  shown?: { mode: RefineSession['mode']; proposals: RefineProposal[] };
+  onCancel?: Pick<RefineSession, 'features' | 'selected'>;
+  detected?: DragDetection;
 } | null = null;
+
+/** The unfiltered result of Detect. Only the moving guide can change which
+ * of the new edges are visible. Regions and retained IDs are independent of it. */
+interface DragDetection extends Pick<RefineSession, 'features' | 'selected'> {
+  at: RefineProposal;
+  /** Selected edges replaced by the first search, in their original slots. */
+  sources: Map<string, RefineFeature>;
+  searches: RefineFeature[][];
+}
+
+function dragSearches(
+  last: DragDetection | undefined,
+  previous: Pick<RefineSession, 'features' | 'selected'>,
+  keep: (f: RefineFeature) => boolean,
+  found: RefineFeature[],
+  map: boolean,
+) {
+  // A surface map updates regions only. An empty edge search ends all matches.
+  if (map) return last && { sources: last.sources, searches: last.searches };
+  const edges = found.filter((f) => f.feature.type === 'edge');
+  if (!edges.length) return;
+  const sources =
+    last?.sources ??
+    new Map(
+      previous.features
+        .filter((f) => f.feature.type === 'edge' && !keep(f) && previous.selected.includes(f.id))
+        .map((f) => [f.id, f]),
+    );
+  // A later search can remove the first choice yet keep a visible alternative.
+  // Retain only edge proposals, and only while a selection needs to pass through them.
+  const searches = sources.size && last ? last.searches : [];
+  // The first reply can assign exact matches before nearby ones. In a second
+  // identical reply, even duplicate matches are exact and follow selection order.
+  // Further identical replies only replace the IDs.
+  const same = (prior: RefineFeature[] | undefined) =>
+    prior?.length === edges.length && prior.every((f, i) => identical(f.feature, edges[i].feature));
+  if (same(searches.at(-1)) && same(searches.at(-2))) searches.pop();
+  searches.push(edges);
+  return { sources, searches };
+}
+
+/** Preserve any previews that have been drawn since these suggestions arrived. */
+function allDetected(refine: RefineSession, result: DragDetection) {
+  const visible = new Map(refine.features.map((f) => [f.id, f]));
+  return { ...result, features: result.features.map((f) => visible.get(f.id) ?? f) };
+}
+
+/** Match each search as if the handle had been here throughout. A temporary
+ * overlap must neither pass on a hidden choice nor lose a visible replacement. */
+function visibleDetected(result: DragDetection, guide: RefineFeature, mesh: RefineMesh) {
+  const { features, selected, sources, searches } = result;
+  const choices = new Map<string, RefineFeature>();
+  for (const id of selected) {
+    const source = sources.get(id);
+    if (source) choices.set(id, source);
+  }
+  const hidden = new Set<string>();
+  for (const edges of searches) {
+    const latest = edges === searches.at(-1);
+    if (!latest && !choices.size) continue;
+    const candidates = edges.filter((f) => {
+      if (!repeatsKept(f.feature, [guide], mesh)) return true;
+      if (latest) hidden.add(f.id);
+      return false;
+    });
+    const next = counterparts([...choices.values()], candidates, mesh);
+    for (const [id, previous] of choices) {
+      const match = next.get(previous.id);
+      if (match) choices.set(id, match);
+      else choices.delete(id);
+    }
+  }
+  return {
+    features: hidden.size ? features.filter((f) => !hidden.has(f.id)) : features,
+    selected: selected.flatMap((id) => (sources.has(id) ? (choices.get(id)?.id ?? []) : id)),
+  };
+}
+
+function sameOrder<T>(a: T[], b: T[]) {
+  return a === b || (a.length === b.length && a.every((item, i) => item === b[i]));
+}
+
+function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
+  if (!drag || drag.session !== refine.id || !refine.model) return refine;
+  const guide = refine.features.find((f) => f.id === drag.id);
+  if (!guide) return refine;
+  const { mesh } = refine.model;
+  const current =
+    drag.detected && guide.feature !== drag.detected.at
+      ? { ...refine, ...visibleDetected(allDetected(refine, drag.detected), guide, mesh) }
+      : refine;
+  // A replacement region changes the selection without changing an Edge draft.
+  // Compare the ordered inputs in the mode that produced the displayed guides.
+  const { shown } = drag;
+  if (shown) {
+    const inputs = drafted({ ...current, mode: shown.mode }).map((f) => f.feature);
+    if (sameOrder(shown.proposals, inputs)) return current;
+  }
+
+  // A fast release, mode switch or newly uncovered ninth suggestion can leave
+  // the last temporary preview on screen. It fits neither the moved guide nor
+  // the guides that followed it on the temporary surface. Pick their drawn
+  // lines until a draft for the final selection can replace them.
+  let affected = false;
+  const features = current.features.map((f) => {
+    if (f.id === guide.id) affected = true;
+    if (!affected || f.state !== 'pending') return f;
+    // A selection over the limit can skip every frame. Other guides then
+    // still carry their own curves and refusals from before the drag.
+    if (f.id !== guide.id && !drag.previews.has(f.feature)) return f;
+    if (f.feature.type === 'edge') return displayedGuide(mesh, f, {});
+    // Leave a newer Region-only preview intact.
+    if (
+      shown &&
+      (builtDraft?.proposals === shown.proposals || !builtDraft?.proposals.includes(f.feature))
+    )
+      latestSolves.delete(solveKey(f.feature));
+    return f;
+  });
+  return { ...current, features };
+}
 
 interface RefineStroke {
   session: string;
@@ -7749,20 +7876,38 @@ export function refineStatus(refine: RefineSession) {
   return refineFailure(refine);
 }
 
+// An earlier guide can change a refusal without changing the later guide's input.
+// Keep the reason with the displayed feature, without retaining a mesh or full solve in history.
+const guideRefusals = new WeakMap<RefineMesh, WeakMap<RefineFeature, string>>();
+
+/** Publish the curve and refusal together. Earlier undo steps retain their own version. */
+function displayedGuide(
+  mesh: RefineMesh,
+  feature: RefineFeature,
+  { curve, notice }: { curve?: EdgeCurve; notice?: string },
+) {
+  let refusals = guideRefusals.get(mesh);
+  if (feature.curve === curve && refusals?.get(feature) === notice) return feature;
+  const { curve: _, ...rest } = feature;
+  if (notice) {
+    if (!refusals) {
+      refusals = new WeakMap();
+      guideRefusals.set(mesh, refusals);
+    }
+    refusals.set(rest, notice);
+  }
+  return curve ? { ...rest, curve } : rest;
+}
+
 /** Current refusal for a selected guide, cleared as soon as its input or model changes. */
 export function refineFailure(refine: RefineSession) {
+  const refusals = refine.model && guideRefusals.get(refine.model.mesh);
+  if (!refusals) return null;
   for (const f of refine.features) {
     if (!refine.selected.includes(f.id) || f.state !== 'pending' || f.feature.type !== 'edge')
       continue;
-    const input = f.feature.input;
-    const attempt = latestSolves.get(input.segments);
-    if (
-      attempt &&
-      !attempt.solve &&
-      attempt.model === refine.model?.mesh &&
-      sameSolveInput(attempt.input, input)
-    )
-      return edgeFailure(input);
+    const notice = refusals.get(f);
+    if (notice) return notice;
   }
   return null;
 }
@@ -7937,7 +8082,11 @@ function acceptFeatures(
     if (proposal.type === 'edge') {
       const solve = solvable(proposal.input) ? solveProposal(model, model.mesh, proposal) : null;
       if (!solve) {
-        pass.push({ id: feature.id, notice: edgeFailure(proposal.input) });
+        const notice = edgeFailure(proposal.input);
+        pass.push({ id: feature.id, notice });
+        // A skipped preview never had a chance to publish this refusal.
+        if (!refine.draft && features === refine.features && solvable(proposal.input))
+          byId.set(feature.id, displayedGuide(model.mesh, feature, { notice }));
         continue;
       }
       const mesh = cloneRefineMesh(model.mesh, true);
@@ -8029,6 +8178,8 @@ function acceptFeatures(
   if (!accepted) {
     if (features !== refine.features && unchanged.size)
       commitRefine({ features, selected: [...unchanged], drawing: false });
+    else if (features === refine.features && features.some((f) => f !== byId.get(f.id)))
+      useEditor.setState({ refine: { ...refine, features: [...byId.values()] } });
     return;
   }
   commitRefine({
@@ -8077,6 +8228,7 @@ const repeatedEdgeShare = 0.8,
  * length, or a region mostly inside another by area.
  */
 function repeatsKept(proposal: RefineProposal, kept: RefineFeature[], mesh: RefineMesh) {
+  if (!kept.length) return false;
   if (proposal.type === 'region')
     return kept.some(
       (f) =>
@@ -8093,9 +8245,54 @@ function repeatsKept(proposal: RefineProposal, kept: RefineFeature[], mesh: Refi
   });
 }
 
+function detectionResult(
+  previous: Pick<RefineSession, 'features' | 'selected'>,
+  kept: RefineFeature[],
+  found: RefineFeature[],
+  mesh: RefineMesh,
+  deferred?: ReadonlyMap<string, RefineFeature>,
+) {
+  const ids = new Set(kept.map((f) => f.id));
+  const byId = new Map(previous.features.map((f) => [f.id, f]));
+  const keep = (id: string) => ids.has(id) || deferred?.has(id);
+  const replaced = previous.selected.flatMap((id) => (keep(id) ? [] : (byId.get(id) ?? [])));
+  const heir = counterparts(replaced, found, mesh);
+  const selected = previous.selected.flatMap((id) => (keep(id) ? id : (heir.get(id)?.id ?? [])));
+  return { features: [...kept, ...found], selected };
+}
+
+/** An identical proposal takes the selection first, then one that covers the
+ * original and is covered by it. Each successor is used only once. */
+function counterparts(replaced: RefineFeature[], found: RefineFeature[], mesh: RefineMesh) {
+  const taken = new Set<string>();
+  const heir = new Map<string, RefineFeature>();
+  for (const match of [identical, sameDetection])
+    for (const old of replaced) {
+      if (heir.has(old.id)) continue;
+      const next = found.find((f) => !taken.has(f.id) && match(old.feature, f.feature, mesh));
+      if (!next) continue;
+      taken.add(next.id);
+      heir.set(old.id, next);
+    }
+  return heir;
+}
+
 /** Whether a new detection is the very proposal it replaces. */
-const identical = (old: RefineProposal, next: RefineProposal) =>
-  JSON.stringify(old) === JSON.stringify(next);
+function identical(old: RefineProposal, next: RefineProposal) {
+  if (old.type !== next.type) return false;
+  if (old.type === 'region' && next.type === 'region') {
+    // A single surface can span most of a scan. Compare its triangle IDs
+    // directly and only stringify the settings, preserving their key order.
+    const a = old.input.triangles,
+      b = next.input.triangles;
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+    const settings = (p: RefineProposal) =>
+      JSON.stringify({ ...p, input: { ...p.input, triangles: null } });
+    return settings(old) === settings(next);
+  }
+  return JSON.stringify(old) === JSON.stringify(next);
+}
 
 /**
  * Whether a new detection repeats one it replaces, each covering the other: edges whose guides
@@ -8118,9 +8315,14 @@ function sameDetection(old: RefineProposal, next: RefineProposal, mesh: RefineMe
 
 /** Whether at least repeatedEdgeShare of `samples` lie within repeatedEdge of `curve`. */
 function mostlyNear(samples: Vec3[], curve: Pick<EdgeCurve, 'points' | 'closed'>) {
+  const required = samples.length * repeatedEdgeShare;
   let near = 0;
-  for (const p of samples) if (distanceToCurve(curve, p) <= repeatedEdge) near++;
-  return near >= samples.length * repeatedEdgeShare;
+  for (let i = 0; i < samples.length; i++) {
+    if (distanceToCurve(curve, samples[i]) <= repeatedEdge) {
+      if (++near >= required) return true;
+    } else if (near + samples.length - i - 1 < required) return false;
+  }
+  return near >= required;
 }
 
 /** The share of the area of `triangles` that lies in `other`. */
@@ -8319,8 +8521,7 @@ function rebuildRefineDraft(
     builtDraft.model === model &&
     refine.draftSkipped === skipped &&
     (refine.draft !== null) === proposals.length > 0 &&
-    builtDraft.proposals.length === proposals.length &&
-    builtDraft.proposals.every((p, i) => p === proposals[i])
+    sameOrder(builtDraft.proposals, proposals)
   ) {
     if (refine.draftStatus !== draftStatus)
       useEditor.setState({ refine: { ...refine, draftStatus } });
@@ -8341,7 +8542,7 @@ function rebuildRefineDraft(
     touched: model.mesh.touched.slice(),
   };
   const moved: Uint32Array[] = [];
-  const curves = new Map<string, EdgeCurve | undefined>();
+  const guides = new Map<string, { curve?: EdgeCurve; notice?: string }>();
   const pass: { id: string; notice: string | null }[] = [];
   for (let i = 0; i < features.length; i++) {
     const { id, feature: proposal } = features[i];
@@ -8353,16 +8554,17 @@ function rebuildRefineDraft(
     const on = moved.some((m) => m.length) ? mesh : model.mesh;
     if (proposal.type === 'edge') {
       if (!solvable(proposal.input)) {
-        curves.set(id, undefined);
+        guides.set(id, {});
         continue;
       }
       const solve = solveProposal(model, on, proposal);
-      curves.set(id, solve?.curve);
+      const guide = solve ? { curve: solve.curve } : { notice: edgeFailure(proposal.input) };
+      guides.set(id, guide);
       if (solve)
         moved.push(
           edge.applyEdge(mesh, model.topology, solve, proposal.input.strength, false).changed,
         );
-      pass.push({ id, notice: solve ? null : edgeFailure(proposal.input) });
+      pass.push({ id, notice: guide.notice ?? null });
     } else {
       const solve = solveProposal(model, on, proposal);
       if (previous) {
@@ -8373,11 +8575,10 @@ function rebuildRefineDraft(
       pass.push({ id, notice: solve ? null : smallRegionNotice });
     }
   }
+  if (refineDrag && guides.has(refineDrag.id)) refineDrag.shown = { mode: refine.mode, proposals };
   const curved = refine.features.map((f) => {
-    if (!curves.has(f.id) || f.curve === curves.get(f.id)) return f;
-    const { curve: _, ...rest } = f;
-    const curve = curves.get(f.id);
-    return curve ? { ...rest, curve } : rest;
+    const guide = guides.get(f.id);
+    return guide ? displayedGuide(model.mesh, f, guide) : f;
   });
   const changed = Uint32Array.from(new Set(moved.flatMap((m) => [...m])));
   builtDraft = nextDraft;
@@ -8526,15 +8727,17 @@ export function drawingRefineGuide(refine: RefineSession) {
 export function refineSolved(refine: RefineSession, feature: RefineFeature) {
   const proposal = feature.feature;
   const key = solveKey(proposal);
+  // A solve on a later draft of the same mesh can use exactly the same input.
+  // Never tint a restored guide with a band belonging to another curve.
+  const matches = (attempt: SolveAttempt) =>
+    sameSolveInput(attempt.input, proposal.input) &&
+    (proposal.type !== 'edge' ||
+      feature.state !== 'pending' ||
+      (attempt.solve as EdgeSolve | null)?.curve === feature.curve);
   const latest = latestSolves.get(key);
-  if (latest && latest.model === refine.model?.mesh && sameSolveInput(latest.input, proposal.input))
-    return latest.solve;
+  if (latest && latest.model === refine.model?.mesh && matches(latest)) return latest.solve;
   const cached = refineSolves.get(key);
-  return cached &&
-    cached.mesh === refine.model?.mesh &&
-    sameSolveInput(cached.input, proposal.input)
-    ? cached.solve
-    : null;
+  return cached && cached.mesh === refine.model?.mesh && matches(cached) ? cached.solve : null;
 }
 
 const pointsNeeded = { line: 2, arc: 3, spline: 2 } as const;
