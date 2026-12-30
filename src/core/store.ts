@@ -4913,7 +4913,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const current = restoreDetected(refine, drag);
     if (refine.draggingHandle || current !== refine)
       set({ refine: { ...current, draggingHandle: false } });
-    if (!draftRest && current.selected === refine.selected) return;
+    if (!draftRest && sameSelection(current.selected, refine.selected)) return;
     clearRefineRest();
     scheduleRefineDraft();
   },
@@ -4984,7 +4984,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     }
     completeTask(taskId);
     const drag = refineDrag;
-    const previous = restoreDetected(current!, drag, true);
+    const previous = drag?.detected ? allDetected(current!, drag.detected) : current!;
     // A new run replaces the detected proposals still pending and untouched, and leaves out what
     // is accepted. One the user edited is their work, and stays.
     const keep = (f: RefineFeature) =>
@@ -4992,15 +4992,17 @@ export const useEditor = create<EditorState>((set, get) => ({
       f.state !== 'pending' ||
       f.edited ||
       (map && f.feature.type === 'edge');
-    let kept = previous.features.filter(keep);
+    const kept = previous.features.filter(keep);
     // The moving guide can cover an edge for just one frame. Only the stationary
     // features can rule it out permanently before release or cancellation.
     const moving = drag && kept.find((f) => f.id === drag.id);
     const fixed = moving ? kept.filter((f) => f !== moving) : kept;
-    let found: RefineFeature[] = proposals
+    const found: RefineFeature[] = proposals
       .filter((feature) => !repeatsKept(feature, fixed, model.mesh))
       .map((feature) => ({ id: uid(), state: 'pending', origin: 'detected', feature }));
-    if (drag && moving) {
+    const matches = drag && moving && dragEdges(drag.detected, found, map);
+    let result = detectionResult(previous, kept, found, model.mesh, matches?.origins);
+    if (drag && moving && matches) {
       // On Escape the entire search must apply as if the guide had never moved.
       // In particular a detected guide may have been untouched before the drag.
       // Reuse the candidates and IDs already checked against all stationary features.
@@ -5013,42 +5015,16 @@ export const useEditor = create<EditorState>((set, get) => ({
         restored ? found.filter((f) => !repeatsKept(f.feature, [restored], model.mesh)) : found,
         model.mesh,
       );
-      // A surface map keeps the previous search's pending edges.
-      const edges = map
-        ? (drag.detected?.edges ?? [])
-        : found.filter((f) => f.feature.type === 'edge');
-      const hidden = coveredByGuide(edges, moving, model.mesh);
-      drag.detected = edges.length
-        ? {
-            previous: { features: previous.features, selected: previous.selected },
-            origins: drag.detected?.origins ?? new WeakMap(),
-            kept,
-            found,
-            edges,
-            at: moving.feature,
-            hidden,
-          }
+      drag.detected = matches.edges.length
+        ? { ...result, ...matches, at: moving.feature }
         : undefined;
-      if (hidden.size) {
-        kept = kept.filter((f) => !hidden.has(f.id));
-        found = found.filter((f) => !hidden.has(f.id));
-      }
+      if (drag.detected) result = visibleDetected(drag.detected, moving, model.mesh);
     }
-    const { features, selected } = detectionResult(
-      previous,
-      kept,
-      found,
-      model.mesh,
-      drag?.detected && { origins: drag.detected.origins },
-    );
+    const { features, selected } = result;
     set({ refine: { ...current!, detect, features, selected } });
     if (map && !found.length)
       get().notify('No surfaces found. Try a local pick or paint a seam.', 'info');
-    if (
-      selected.some((id, i) => id !== current!.selected[i]) ||
-      selected.length !== current!.selected.length
-    )
-      scheduleRefineDraft();
+    if (!sameSelection(selected, current!.selected)) scheduleRefineDraft();
   },
   cancelRefineDetect: () => refineDetect?.abort(),
   cleanRefine: async (action = 'add') => {
@@ -7524,59 +7500,76 @@ let refineDrag: {
   built: typeof builtDraft;
   previews: WeakMap<RefineProposal, ReturnType<typeof saveProposalPreview>>;
   onCancel?: Pick<RefineSession, 'features' | 'selected'>;
-  /** The latest detection before hiding proposals covered by this drag. */
-  detected?: {
-    previous: Pick<RefineSession, 'features' | 'selected'>;
-    /** Original selected guide for each temporary replacement, across repeated searches. */
-    origins: WeakMap<RefineProposal, RefineProposal>;
-    kept: RefineFeature[];
-    found: RefineFeature[];
-    edges: RefineFeature[];
-    at: RefineProposal;
-    hidden: Set<string>;
-  };
+  detected?: DragDetection;
 } | null = null;
 
-function coveredByGuide(edges: RefineFeature[], guide: RefineFeature, mesh: RefineMesh) {
-  return new Set(edges.filter((f) => repeatsKept(f.feature, [guide], mesh)).map((f) => f.id));
+/** The complete search result. Temporary overlap only changes its presentation,
+ * never which proposals or selection the next search starts from. */
+interface DragDetection extends Pick<RefineSession, 'features' | 'selected'> {
+  origins: WeakMap<RefineProposal, RefineProposal>;
+  edges: RefineFeature[];
+  at: RefineProposal;
 }
 
-/** Recheck coverage at release. A subsequent search needs all the old proposals
- * so their replacements can inherit the selection, with visible matches first. */
-function restoreDetected(refine: RefineSession, drag: typeof refineDrag, replacing = false) {
-  if (!drag?.detected || drag.session !== refine.id || !refine.model) return refine;
-  const { previous, hidden, kept, found, edges, at, origins } = drag.detected;
-  if (replacing && !hidden.size) return refine;
-  const visible = new Map(refine.features.map((f) => [f.id, f]));
-  const guide = visible.get(drag.id);
-  if (!guide || (!replacing && guide.feature === at)) return refine;
-  const { mesh } = refine.model;
-  const covered = replacing ? new Set<string>() : coveredByGuide(edges, guide, mesh);
-  if (hidden.size === covered.size && [...hidden].every((id) => covered.has(id))) return refine;
-  const reveal = (f: RefineFeature) => (covered.has(f.id) ? [] : (visible.get(f.id) ?? f));
-  const retained = kept.flatMap(reveal);
-  const candidates = found.flatMap(reveal);
-  // When release exposes exactly the same proposals as the unmodified guide,
-  // preserve the matches made across the whole search sequence, including ties.
-  if (!replacing && drag.onCancel) {
-    const features = [...retained, ...candidates];
-    const original = drag.onCancel;
-    if (
-      features.length === original.features.length &&
-      features.every((f, i) => f.id === original.features[i].id)
-    )
-      return { ...refine, features, selected: original.selected };
+/** Repeated searches can return the same edges in a different order. Break
+ * ties in the first search's order, without changing the order on screen. */
+function dragEdges(previous: DragDetection | undefined, found: RefineFeature[], map: boolean) {
+  if (map && previous) return { edges: previous.edges, origins: previous.origins };
+  const edges = found.filter((f) => f.feature.type === 'edge');
+  if (previous && previous.edges.length === edges.length) {
+    const candidates = new Map<string, RefineFeature[]>();
+    for (let i = edges.length - 1; i >= 0; i--) {
+      const key = JSON.stringify(edges[i].feature);
+      const group = candidates.get(key);
+      if (group) group.push(edges[i]);
+      else candidates.set(key, [edges[i]]);
+    }
+    const ordered = previous.edges.map((f) => candidates.get(JSON.stringify(f.feature))?.pop());
+    if (ordered.every((f) => f !== undefined)) return { edges: ordered, origins: previous.origins };
   }
-  return {
-    ...refine,
-    ...detectionResult(
-      previous,
-      retained,
-      candidates,
-      mesh,
-      replacing ? { origins, hidden } : { origins, releasing: true },
-    ),
-  };
+  return { edges, origins: new WeakMap<RefineProposal, RefineProposal>() };
+}
+
+/** Preserve any previews that have been drawn since these suggestions arrived. */
+function allDetected(refine: RefineSession, result: DragDetection) {
+  const visible = new Map(refine.features.map((f) => [f.id, f]));
+  return { ...result, features: result.features.map((f) => visible.get(f.id) ?? f) };
+}
+
+/** When a selected suggestion is hidden, match its original guide against the
+ * visible edges. An exact match under the moving guide cannot claim a selection. */
+function visibleDetected(result: DragDetection, guide: RefineFeature, mesh: RefineMesh) {
+  const { features, selected, edges, origins } = result;
+  const hidden = new Set(
+    edges.filter((f) => repeatsKept(f.feature, [guide], mesh)).map((f) => f.id),
+  );
+  if (!hidden.size) return { features, selected };
+  const visible = features.filter((f) => !hidden.has(f.id));
+  if (!selected.some((id) => hidden.has(id))) return { features: visible, selected };
+  const suggestions = new Set(edges.map((f) => f.id));
+  const source = features.map((f) => {
+    const original = origins.get(f.feature);
+    return original ? { ...f, feature: original } : f;
+  });
+  const matches = detectionResult(
+    { features: source, selected },
+    visible.filter((f) => !suggestions.has(f.id)),
+    edges.filter((f) => !hidden.has(f.id)),
+    mesh,
+  );
+  return { features: visible, selected: matches.selected };
+}
+
+function sameSelection(a: string[], b: string[]) {
+  return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+}
+
+function restoreDetected(refine: RefineSession, drag: typeof refineDrag) {
+  if (!drag?.detected || drag.session !== refine.id || !refine.model) return refine;
+  const guide = refine.features.find((f) => f.id === drag.id);
+  if (!guide || guide.feature === drag.detected.at) return refine;
+  const result = visibleDetected(allDetected(refine, drag.detected), guide, refine.model.mesh);
+  return { ...refine, ...result };
 }
 
 interface RefineStroke {
@@ -8199,18 +8192,12 @@ function repeatsKept(proposal: RefineProposal, kept: RefineFeature[], mesh: Refi
   });
 }
 
-/** Match only visible proposals. An exact match hidden by a moving guide must
- * not claim the selection ahead of a visible counterpart. */
 function detectionResult(
   previous: Pick<RefineSession, 'features' | 'selected'>,
   kept: RefineFeature[],
   found: RefineFeature[],
   mesh: RefineMesh,
-  drag?: {
-    origins: WeakMap<RefineProposal, RefineProposal>;
-    hidden?: Set<string>;
-    releasing?: boolean;
-  },
+  origins?: WeakMap<RefineProposal, RefineProposal>,
 ) {
   // A selected proposal the run replaces passes its place in the selection to its counterpart:
   // an identical proposal first, then one that covers it and is covered by it.
@@ -8219,31 +8206,17 @@ function detectionResult(
   const taken = new Set<string>();
   const heir = new Map<string, string>();
   const replaced = previous.selected.filter((id) => !ids.has(id) && byId.has(id));
-  const assign = (candidates: RefineFeature[], original = false) => {
-    for (const match of [identical, sameDetection])
-      for (const id of replaced) {
-        if (heir.has(id)) continue;
-        const old = byId.get(id)!.feature;
-        const source = drag?.origins.get(old) ?? old;
-        const wanted = original ? source : old;
-        const next = candidates.find((f) => !taken.has(f.id) && match(wanted, f.feature, mesh));
-        if (!next) continue;
-        taken.add(next.id);
-        heir.set(id, next.id);
-        if (drag && next.feature.type === 'edge') drag.origins.set(next.feature, source);
-      }
-  };
-  const hidden = drag?.hidden;
-  if (hidden) {
-    // Across searches, a hidden proposal inherits only a selection with no visible match.
-    assign(found.filter((f) => !hidden.has(f.id)));
-    assign(found.filter((f) => hidden.has(f.id)));
-  } else {
-    // A temporary counterpart may be covered at release. Its neighbour can match
-    // the user's original choice even if it does not match that counterpart.
-    if (drag?.releasing) assign(found, true);
-    assign(found);
-  }
+  for (const match of [identical, sameDetection])
+    for (const id of replaced) {
+      if (heir.has(id)) continue;
+      const old = byId.get(id)!.feature;
+      const next = found.find((f) => !taken.has(f.id) && match(old, f.feature, mesh));
+      if (!next) continue;
+      taken.add(next.id);
+      heir.set(id, next.id);
+      if (origins && next.feature.type === 'edge')
+        origins.set(next.feature, origins.get(old) ?? old);
+    }
   const selected = previous.selected.flatMap((id) =>
     ids.has(id) ? [id] : heir.has(id) ? [heir.get(id)!] : [],
   );

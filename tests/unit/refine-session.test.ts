@@ -3277,9 +3277,14 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     expect(refineFailure(session())).toMatch(/^No edge found/);
   });
 
-  it.each([1.05, 0.15])(
-    'keeps the visible counterpart selected after a second identical search at %s',
-    async (end) => {
+  it.each([
+    [1.05, 1.05, 1.05],
+    [0.15, 0.15, 1.05],
+    [0.15, 1.05, 1.05],
+    [1.05, 0.15, 0.15],
+  ])(
+    'keeps the visible counterpart selected through identical searches at %s then %s and release at %s',
+    async (start, end, release) => {
       setup([boxPart()], ['box']);
       await ready();
       editor().setRefineEdge({ ...alongPreset, width: 0.6 });
@@ -3291,20 +3296,22 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       await initial;
       editor().selectRefine([first, session().features[1].id]);
       editor().beginRefineDrag();
-      editor().moveRefinePoint(first, 0, 1, crest(end), true);
-      for (let run = 0; run < 2; run++) {
+      for (const [i, x] of [start, end].entries()) {
+        editor().moveRefinePoint(first, 0, 1, crest(x), i === 0);
         const detection = editor().detectRefine();
         finish([detectedCrest(0.5, 1.2), detectedCrest()]);
         await detection;
-        expect(session().features).toHaveLength(end === 1.05 ? 2 : 3);
+        // Both candidates match the original guide, but not one another.
+        expect(session().features).toHaveLength(x === 1.05 ? 2 : 3);
         expect(session().selected).toEqual([first, session().features[1].id]);
       }
-      // When both were clear, only the second candidate will remain at release.
-      // It matches the original selection but not the temporary first candidate.
-      const remaining = session().features.at(-1)!;
-      expect(remaining.feature).toEqual(detectedCrest());
-      if (end !== 1.05) editor().moveRefinePoint(first, 0, 1, crest(1.05));
+      // Exercise a last move after both replies as well as release in place.
+      if (release !== end) editor().moveRefinePoint(first, 0, 1, crest(release));
       editor().endRefineDrag();
+      const remaining = session().features[1];
+      expect(remaining.feature).toEqual(
+        release === 0.15 ? detectedCrest(0.5, 1.2) : detectedCrest(),
+      );
       expect(session().selected).toEqual([first, remaining.id]);
     },
   );
@@ -3395,6 +3402,46 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     // on the unmodified guide and the second search still contains it.
     expect(session().features[2].feature).toEqual(left());
     expect(session().selected).toEqual([first, session().features[2].id]);
+  });
+
+  it('keeps the first visible match when a covered exact match and two alternatives reorder', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+    const first = crestGuide(-1.6, 0);
+    editor().setRefineMode('detect');
+    const { finish } = holdDetect();
+    const initial = editor().detectRefine();
+    finish([detectedCrest()]);
+    await initial;
+    editor().selectRefine([first, session().features[1].id]);
+    editor().beginRefineDrag();
+    editor().moveRefinePoint(first, 0, 1, crest(1.25), true);
+    const near = () => detectedCrest(0.96, 1.66);
+    const far = () => detectedCrest(1.01, 1.71);
+    for (const reverse of [false, true]) {
+      const reply = [detectedCrest(), near(), far()];
+      if (reverse) reply.reverse();
+      const detection = editor().detectRefine();
+      finish(reply);
+      await detection;
+      expect(
+        session()
+          .features.slice(1)
+          .map((f) => f.feature),
+      ).toEqual(reverse ? [far(), near()] : [near(), far()]);
+      const selected = session().features.find((f) => f.id === session().selected[1]);
+      expect(selected?.feature).toEqual(near());
+    }
+    const map = editor().detectRefine('surface-map');
+    finish([{ type: 'region', input: { ...session().region, triangles: Uint32Array.of(10) } }]);
+    await map;
+    expect(session().selected).toEqual([first, session().features[2].id]);
+    editor().moveRefinePoint(first, 0, 1, crest(0.15));
+    editor().endRefineDrag();
+    expect(session().features[3].feature).toEqual(detectedCrest());
+    expect(session().selected).toEqual([first, session().features[3].id]);
+    expect(session().features[4].feature.type).toBe('region');
   });
 
   it('rechecks both newly exposed and newly covered guides at release', async () => {
