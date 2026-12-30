@@ -785,10 +785,6 @@ interface EditorState {
     each?: Record<string, Partial<Pick<EdgeInput, 'width' | 'strength' | 'ends' | 'fit'>>>,
   ) => void;
   /**
-   * Goes to the selected pending regions when there are any, each with its own entry of `each` on
-   * top, and otherwise to the next region's defaults.
-   */
-  /**
    * Puts pending features back as they were before an edit, each one's proposal and edited mark,
    * in one write: how a cancelled live edit undoes itself.
    */
@@ -800,7 +796,11 @@ interface EditorState {
     edge?: Partial<RefineSession['edge']>;
     region?: Partial<RefineSession['region']>;
   }) => void;
-  /** A provisional Offset updates the settings only if it keeps the preview. */
+  /**
+   * Updates selected pending regions with their individual overrides, or the next region's
+   * defaults when none are selected.
+   * A provisional Offset updates the settings only if it keeps the preview.
+   */
   setRefineRegion: (
     options: Partial<RefineSession['region']>,
     each?: Record<string, Partial<RefineSession['region']>>,

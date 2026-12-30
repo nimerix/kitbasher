@@ -129,8 +129,8 @@ describe('Refine panel text', () => {
       total: 2,
     });
     expect(regionPatchSummary([{ resolved: [small] }, null]).mixed).toEqual(all);
-    // Keep the model's fallback for an individual region with no fit and for new regions.
-    expect(regionPatchSummary([null]).mixed).toEqual(none);
+    // Only new regions can safely take the model's default.
+    expect(regionPatchSummary([null]).mixed).toEqual(all);
     expect(regionPatchSummary([]).mixed).toEqual(none);
   });
 

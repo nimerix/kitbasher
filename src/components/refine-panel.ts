@@ -74,8 +74,8 @@ export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved
     }
   }
   // Borrowing a fitted patch's settings can make an untouched one move. The model's
-  // fallback still applies when a failed solve is the only target.
-  if (missing || (solves.length > 1 && solves.includes(null)))
+  // default can do the same for a region without a fit.
+  if (missing || solves.includes(null))
     return { mixed: { blend: true, detail: true, scale: true }, missing, total };
   return { mixed, missing, total };
 }

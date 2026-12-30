@@ -972,7 +972,7 @@ export const assemblyGuides: DocArticle[] = [
         title: 'Choose a treatment and keep detail',
         paragraphs: [
           'Strength sets how loosely the area follows the treatment, from no change to fully on it. Keep detail is on by default, and the raised and recessed details it will keep in the selected region are outlined. Offset sets how far a feature must deviate from the surface, raised or recessed, to be preserved. If the outline misses shallow engraving or low rivets, turn off Automatic offset and lower Offset.',
-          'Blend sets how wide the transition at the region’s border is. If Blend, Offset or Reach shows Mixed, the current values stay in effect until you choose a value for the selection. A single patch can also use different offsets as the fit improves.',
+          'Blend sets how wide the transition at the region’s border is. If Blend, Offset or Reach shows Mixed, the current values stay in effect until you choose a value for the selection. This also happens when a patch has no fit, an automatic value falls outside the manual range or the offset changes as the fit improves.',
           'After you accept a region, the panel reports any patches it could not fit, even if the preview was off. To retry, undo and try a narrower blend or paint a larger area.',
         ],
         table: {
@@ -1021,7 +1021,7 @@ export const assemblyGuides: DocArticle[] = [
         ],
         note: {
           title: 'Previewing and keeping proposals',
-          text: 'Select a pending proposal to preview its fit on the part. With more than 8 pending proposals selected, the preview is off. In Detect the panel says Preview is off while more than 8 are selected. Accepting still works. Accept selected keeps the changes that fit in the session’s working surface as one undo step. Each press of Accept or Accept selected shows at most one notice. Apply saves the working surface to the part. A completed search replaces untouched pending proposals from Detect. It keeps accepted features, edited proposals and guides or regions you made. It skips edges and regions those features already mostly cover.',
+          text: 'Select a pending proposal to preview its fit on the part. If more than 8 pending proposals are selected for the current mode, the panel says Preview is off while more than 8 are selected. Accepting still works. Accept selected keeps the changes that fit in the session’s working surface as one undo step. Each press of Accept or Accept selected shows at most one notice. Apply saves the working surface to the part. A completed search replaces untouched pending proposals from Detect. It keeps accepted features, edited proposals and guides or regions you made. It skips edges and regions those features already mostly cover.',
         },
       },
       {

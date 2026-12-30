@@ -225,8 +225,8 @@ function SwitchRow({
 
 /**
  * A switch that hands a setting to the solver (null), and the setting itself once it is off. It
- * is on when every target is automatic. Turning it off runs `seed`, which writes each target's
- * start and says whether any was held to the control's range; the hint stays until a manual edit.
+ * is on when every target is automatic and no edit is pending. Turning it off runs `seed`, which
+ * can defer the edit or write the starting values and say whether any were held to the range.
  */
 function AutoSetting({
   label,
@@ -369,16 +369,6 @@ function Choice<T extends string>({
       />
     </div>
   );
-}
-
-/** Says that the preview is off while more features are selected than it shows. */
-function PreviewOffHint() {
-  const skipped = useEditor((s) => !!s.refine?.draftSkipped);
-  return skipped ? (
-    <p className="anchor-help" role="status">
-      {draftSkippedHint(refineDraftLimit)}
-    </p>
-  ) : null;
 }
 
 /** Dismiss and Accept for the mode's selected pending features. */
@@ -1014,35 +1004,27 @@ function RegionControls({ view, targets, owned }: ModeProps) {
     const range = setting === 'scale' ? reachRange : fieldRange;
     const values = (inputs.length ? inputs : [defaults]).map((i) => i[setting] ?? null);
     const editing = !!pending?.[setting] && values.every((v) => v === null);
+    const defer = () => {
+      setPending((prev) => ({ ...prev, [setting]: true }));
+      return false;
+    };
     const seed = () => {
-      if (skipped || mixed[setting]) {
-        setPending((prev) => ({ ...prev, [setting]: true }));
-        return false;
-      }
-      // Each region starts from its own solve, or the model's rule without one.
-      const rule = autoRule(setting, model);
       if (!targets.length) {
-        const start = manualStart(rule, range);
+        const start = manualStart(autoRule(setting, model), range);
         set({ [setting]: start.value });
         return start.adjusted;
       }
-      const { each, adjusted } = manualStarts(
-        targets.map((f, index) => {
-          const used = solves[index]?.resolved;
-          return { id: f.id, start: used?.find((patch) => patch)?.[setting] ?? rule };
-        }),
-        range,
-      );
-      const seeded = editor().setRefineRegion(
-        {},
-        Object.fromEntries(Object.entries(each).map(([id, value]) => [id, { [setting]: value }])),
-        setting === 'detail' && solves.every(Boolean),
-      );
-      if (!seeded) {
-        setPending((prev) => ({ ...prev, [setting]: true }));
-        return false;
+      // A clamped value can change a fit. The model's default can even introduce
+      // a new fit where the selected region has none. Wait for an explicit edit.
+      if (skipped || mixed[setting]) return defer();
+      const each: Record<string, Partial<RefineSession['region']>> = {};
+      for (const [index, target] of targets.entries()) {
+        const value = solves[index]?.resolved[0]?.[setting];
+        if (value == null || manualStart(value, range).adjusted) return defer();
+        each[target.id] = { [setting]: value };
       }
-      return adjusted;
+      if (!editor().setRefineRegion({}, each, setting === 'detail')) return defer();
+      return false;
     };
     return (
       <>
@@ -1089,14 +1071,11 @@ function RegionControls({ view, targets, owned }: ModeProps) {
         </p>
       ) : null}
       {!manual ? (
-        <>
-          <p className="refine-fit-summary" role="status">
-            {inputs.length === 1
-              ? `${inputs[0].triangles.length.toLocaleString()} triangles selected`
-              : `${inputs.length} surfaces selected`}
-          </p>
-          <PreviewOffHint />
-        </>
+        <p className="refine-fit-summary" role="status">
+          {inputs.length === 1
+            ? `${inputs[0].triangles.length.toLocaleString()} triangles selected`
+            : `${inputs.length} surfaces selected`}
+        </p>
       ) : null}
       {inputs.length && inputs.every((input) => input.seams?.length) ? (
         <SwitchRow
@@ -1343,7 +1322,6 @@ function DetectControls({ view, targets, owned }: ModeProps) {
           >
             Select all proposed
           </button>
-          <PreviewOffHint />
           {view.chosenPoint ? <RemovePoint view={view} /> : null}
           <div className="warp-gap-row">
             <button
@@ -1828,6 +1806,11 @@ export function RefineControls() {
         </Section>
         {building ? null : (
           <Section title={modeTitles[view.mode]}>
+            {view.draftSkipped && targets.length > refineDraftLimit ? (
+              <p className="anchor-help" role="status">
+                {draftSkippedHint(refineDraftLimit)}
+              </p>
+            ) : null}
             {/* Keyed by target, so an edit under way is dropped when the target changes. */}
             {view.mode === 'edge' ? (
               <EdgeControls key={target} {...props} />
