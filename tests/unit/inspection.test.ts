@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   BoxGeometry,
   type BufferGeometry,
-  OctahedronGeometry,
   Matrix4,
+  OctahedronGeometry,
   PlaneGeometry,
   Quaternion,
   TetrahedronGeometry,
@@ -75,6 +75,55 @@ describe('interference inspection', () => {
       expect(result.surfaces.filter((s) => s.id === 'tip' || s.otherId === 'tip')).toHaveLength(2);
     },
   );
+
+  it('keeps the zero gap marker on the touching faces after intersecting another box', () => {
+    const meshes = [meshAt('a', new BoxGeometry(10, 10, 10, 2, 2, 2)), box('b'), box('c')];
+    meshes.forEach((mesh, i) => {
+      mesh.matrix = new Matrix4().makeTranslation(10, [20, 12, 30][i], 30).toArray();
+    });
+    const result = inspectMeshes({ meshes, distance: 0.5 });
+    const pair = result.pairs.find((pair) => pair.a === 'a' && pair.b === 'c')!;
+    expect(pair.distance).toBe(0);
+    expect(pair.points[0]).toEqual(pair.points[1]);
+    const [x, y, z] = pair.points[0];
+    expect(Math.abs(x - 10)).toBeLessThanOrEqual(5);
+    expect(y).toBeCloseTo(25);
+    expect(Math.abs(z - 30)).toBeLessThanOrEqual(5);
+  });
+
+  it.each([true, false])(
+    'locates coplanar crossing strips in either order, reversed %s',
+    (reverse) => {
+      const meshes = [
+        meshAt('wide', new PlaneGeometry(10, 1).toNonIndexed(), 16, 2),
+        meshAt('tall', new PlaneGeometry(1, 10, 3, 3), 16, 2),
+      ];
+      const [pair] = inspectMeshes({
+        meshes: reverse ? meshes.reverse() : meshes,
+        distance: 0.5,
+      }).pairs;
+      expect(pair.distance).toBe(0);
+      expect(pair.points[0]).toEqual(pair.points[1]);
+      const [x, y, z] = pair.points[0];
+      expect(Math.abs(x - 16)).toBeLessThanOrEqual(0.500001);
+      expect(Math.abs(y)).toBeLessThanOrEqual(0.500001);
+      expect(z).toBeCloseTo(2);
+    },
+  );
+
+  it('keeps the marker on a translated coplanar sheet when the query is reversed', () => {
+    const sheet = meshAt('sheet', new PlaneGeometry(6, 6), 0, -45);
+    sheet.matrix[13] = 5;
+    const base = meshAt('base', new BoxGeometry(10, 10, 10, 3, 3, 3), 0, -50);
+    const [pair] = inspectMeshes({ meshes: [sheet, base], distance: 0.5 }).pairs;
+    expect(pair.distance).toBe(0);
+    expect(pair.points[0]).toEqual(pair.points[1]);
+    const [x, y, z] = pair.points[0];
+    expect(Math.abs(x)).toBeLessThanOrEqual(3);
+    expect(y).toBeGreaterThanOrEqual(2);
+    expect(y).toBeLessThanOrEqual(5);
+    expect(z).toBeCloseTo(-45);
+  });
 
   it('announces each worker part immediately while throttling repeated indexing and pair updates', async () => {
     const messages: InspectionResponse[] = [];
