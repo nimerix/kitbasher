@@ -5,6 +5,7 @@ import { partMatrix } from '../../src/core/geometry';
 import { inspectMeshes } from '../../src/core/inspection';
 import {
   canReuseInspectionWorker,
+  completeInspectionResult,
   InspectionCache,
   inspectionInput,
   inspectionMeshBytes,
@@ -41,6 +42,20 @@ function inspect(parts: Part[], distance = 0.5) {
 }
 
 describe('inspection worker reuse', () => {
+  it('rejects missing contacts, coordinates and overlays before cache or worker reuse', () => {
+    const valid = inspect([part('a'), part('b', 8)]);
+    expect(completeInspectionResult(valid, 2)).toBe(true);
+    expect(completeInspectionResult(valid, 3)).toBe(false);
+    const pair = valid.pairs[0];
+    for (const coords of [null, [0, 0], new Array(3), [0, NaN, 0], [0, 0, Infinity]]) {
+      const bad = { ...pair, points: [pair.points[0], coords] } as typeof pair;
+      expect(completeInspectionResult({ ...valid, pairs: [bad] }, 2)).toBe(false);
+    }
+    for (const key of ['surfaces', 'overlaps', 'pairs', 'solidParts', 'warnings']) {
+      expect(completeInspectionResult({ ...valid, [key]: new Array(1) }, 2)).toBe(false);
+    }
+  });
+
   it('counts each transformed instance before transfer and both kinds of returned geometry', () => {
     const mib = 1024 * 1024;
     const mesh = { positions: new Float32Array((3 * mib) / 8), indices: new Uint32Array(mib / 8) };

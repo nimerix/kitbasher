@@ -6,6 +6,7 @@ import { useEditor } from '../core/store';
 import { idleWorker } from '../core/idle-worker';
 import {
   canReuseInspectionWorker,
+  completeInspectionResult,
   InspectionCache,
   inspectionInput,
   inspectionMeshBytes,
@@ -20,37 +21,6 @@ import type {
 
 const inspections = idleWorker();
 const unreadable = 'The inspection worker returned an unreadable result.';
-
-function completeResult(result: InspectionResult, parts: number) {
-  const overlay = (mesh: { positions: Float32Array }) =>
-    mesh?.positions instanceof Float32Array && mesh.positions.length % 9 === 0;
-  const point = (value: number[]) =>
-    Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
-  return (
-    result?.checkedPairs === (parts * (parts - 1)) / 2 &&
-    Number.isInteger(result.solidPairs) &&
-    Number.isFinite(result.resolution) &&
-    Array.isArray(result.solidParts) &&
-    Array.isArray(result.warnings) &&
-    result.warnings.every(
-      (warning) => typeof warning?.message === 'string' && Array.isArray(warning.partIds),
-    ) &&
-    Array.isArray(result.pairs) &&
-    result.pairs.every(
-      (pair) =>
-        Number.isFinite(pair?.distance) &&
-        (pair.volume === null || Number.isFinite(pair.volume)) &&
-        Array.isArray(pair.points) &&
-        pair.points.length === 2 &&
-        point(pair.points[0]) &&
-        point(pair.points[1]),
-    ) &&
-    Array.isArray(result.overlaps) &&
-    result.overlaps.every(overlay) &&
-    Array.isArray(result.surfaces) &&
-    result.surfaces.every(overlay)
-  );
-}
 
 /** Copy each distinct mesh once. Instances use the same transferred arrays
  * but have independent matrices and get separate world-space geometry. */
@@ -237,7 +207,7 @@ export function useInspection() {
               finish({ error: typeof data.error === 'string' ? data.error : unreadable });
             else if ('result' in data)
               finish(
-                completeResult(data.result, request.parts.length)
+                completeInspectionResult(data.result, request.parts.length)
                   ? { result: data.result }
                   : { error: unreadable },
               );

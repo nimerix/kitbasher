@@ -471,37 +471,8 @@ test('keeps long inspection work running, exposes progress, and cancels without 
   await expect(page.locator('.inspection-status')).toContainText('unreadable result');
   expect(await page.evaluate(() => (window as any).inspectionWorkers[2].terminated)).toBe(true);
   await retry(4);
-  await page.evaluate(() =>
-    (window as any).inspectionWorkers[3].onmessage({
-      data: {
-        result: {
-          checkedPairs: 3,
-          solidPairs: 3,
-          resolution: 0.125,
-          solidParts: ['part-0', 'part-1', 'part-2'],
-          warnings: [],
-          overlaps: [],
-          surfaces: [],
-          pairs: [
-            {
-              a: 'part-0',
-              b: 'part-1',
-              nameA: 'Moving block',
-              nameB: 'Target block',
-              volume: 0,
-              distance: 0,
-              points: [null, [0, 0, 0]],
-            },
-          ],
-        },
-      },
-    }),
-  );
-  await expect(page.locator('.inspection-status')).toContainText('unreadable result');
-  expect(await page.evaluate(() => (window as any).inspectionWorkers[3].terminated)).toBe(true);
-  await retry(5);
   await page.evaluate(() => window.dispatchEvent(new Event('pagehide')));
   await expect(page.locator('.inspection-status')).toContainText('Inspection cancelled.');
-  expect(await page.evaluate(() => (window as any).inspectionWorkers[4].terminated)).toBe(true);
-  await retry(6);
+  expect(await page.evaluate(() => (window as any).inspectionWorkers[3].terminated)).toBe(true);
+  await retry(5);
 });
