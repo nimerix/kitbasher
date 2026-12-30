@@ -1630,6 +1630,11 @@ export function RefinePointerController({ pressed }: { pressed: () => boolean })
   return null;
 }
 
+// Three subtracts squared distances in its ray/sphere test. That can reject
+// a corner even when the sphere contains it. A preview already has a local
+// box, so let Three cull against that before checking individual triangles.
+const skipSphere = new Sphere(new Vector3(), Infinity);
+
 /**
  * For a Mesh drawing a Refine preview: picks the preview itself, with the tree the store keeps on
  * it. A preview a cut has just rewritten has no tree until its index is built: until then a press
@@ -1642,8 +1647,22 @@ export function previewRaycast(
 ): Mesh['raycast'] {
   return function (this: Mesh, raycaster, intersects) {
     if (useEditor.getState().freeTransform) return;
-    if (!unindexed(this.geometry)) return pick.call(this, raycaster, intersects);
-    if (pointerMoving) return;
-    exactNearest(this, raycaster, intersects, shows);
+    const geometry = this.geometry;
+    if (geometry.boundsTree) return pick.call(this, raycaster, intersects);
+    const dense = unindexed(geometry);
+    if (dense && pointerMoving) return;
+    // Override the sphere only on a view of the geometry for this synchronous
+    // pick. Keep the hit's mesh identity and the shared preview bounds intact.
+    if (geometry.boundingBox) {
+      const view: BufferGeometry = Object.create(geometry);
+      view.boundingSphere = skipSphere;
+      this.geometry = view;
+    }
+    try {
+      if (!dense) return pick.call(this, raycaster, intersects);
+      exactNearest(this, raycaster, intersects, shows);
+    } finally {
+      this.geometry = geometry;
+    }
   };
 }

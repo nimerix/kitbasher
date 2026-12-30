@@ -133,6 +133,7 @@ describe('the gate on starting a Refine gesture', () => {
       const identity = new Matrix4();
       const geometry = writeRefinedGeometry(source, identity, buildRefineMesh(source, identity));
       expect(surfaceReady(session(geometry).refine)).toBe(false);
+      expect(geometry.boundingSphere!.containsPoint(new Vector3(1, 5, 0))).toBe(true);
       const object = new Mesh(geometry);
       object.raycast = previewRaycast(() => {
         throw Error('Unexpected indexed pick');
