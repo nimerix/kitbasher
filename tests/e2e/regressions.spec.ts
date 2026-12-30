@@ -42,6 +42,8 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
+  // Shortcuts, hidden file inputs and synthetic drops bypass the recovery overlay.
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
 });
 
 test.afterEach(async ({ page }) => {
@@ -96,7 +98,6 @@ async function state(page: Page) {
 }
 
 async function openFixture(page: Page, fixture: object) {
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'fixture.kitbash',
     mimeType: 'application/json',
@@ -274,7 +275,6 @@ test('Space still orbits after a mouse click leaves focus on a button', async ({
 
 test('Space follows the last input used to close a free move', async ({ page }) => {
   await expect(page.locator('canvas[data-engine]')).toBeVisible();
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   const snap = page.locator('.snap-toggle');
   const prompt = page.locator('.free-transform-prompt');
   await page.keyboard.press('Tab');
@@ -310,7 +310,6 @@ test('a resize during a placement click preserves the selection and keyboard act
 }) => {
   const canvas = page.locator('.viewport canvas[data-engine]');
   await expect(canvas).toBeVisible();
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   // Click empty canvas first so a second click here would clear the selection.
   const box = (await canvas.boundingBox())!;
   await page.mouse.click(box.x + 70, box.y + box.height / 3);
@@ -570,8 +569,6 @@ test('dropping a scene over Google Drive leaves the dialog in control', async ({
 });
 
 test('dropped files are not queued again for the next import', async ({ page }) => {
-  // A synthetic drop bypasses the overlay that blocks interaction during restoration.
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   const stl =
     'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid a\n';
   await page.evaluate((text) => {
