@@ -117,6 +117,7 @@ test('Shift+Enter in an empty search selects every part including folded group m
   await row(page, 'Left arm').click();
   await row(page, 'Right arm').click({ modifiers: ['ControlOrMeta'] });
   await page.keyboard.press('ControlOrMeta+g');
+  await row(page, 'Torso shell').click();
   const names = await page
     .locator('.part-row:not(.group-row) .part-select')
     .evaluateAll((rows) => rows.map((row) => row.getAttribute('title')));
