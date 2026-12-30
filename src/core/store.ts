@@ -6224,6 +6224,16 @@ function reachableGeometries(state: EditorState) {
   return geometries;
 }
 
+// Another editor can replace a mesh without changing the part count. A pose
+// edit changes the parts array too, but doesn't need a walk through history.
+function sameGeometries(a: SceneDocument, b: SceneDocument) {
+  return (
+    a.parts === b.parts ||
+    (a.parts.length === b.parts.length &&
+      a.parts.every((part, i) => part.geometry === b.parts[i].geometry))
+  );
+}
+
 // The renderer keeps GPU buffers until a geometry is disposed. Undo history and the
 // clipboard share geometry with the scene, so release it only when nothing can restore it.
 let trackedGeometries = reachableGeometries(useEditor.getState());
@@ -6252,7 +6262,9 @@ useEditor.subscribe((state, previous) => {
     state.past === previous.past &&
     state.future === previous.future &&
     state.clipboard === previous.clipboard &&
-    state.scene.parts.length === previous.scene.parts.length
+    sameGeometries(state.scene, previous.scene) &&
+    (state.freeTransform?.baseline === previous.freeTransform?.baseline ||
+      sameGeometries(committedScene(state), committedScene(previous)))
   )
     return;
   const reachable = reachableGeometries(state);
