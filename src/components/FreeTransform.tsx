@@ -102,7 +102,8 @@ export function useFreeTransformInput() {
       if (event.key === 'Shift') input.fine = null;
     };
     const cancel = () => {
-      input.suppress = null;
+      // A resize can interrupt a preview or follow a confirmed press. The latter
+      // still owns its release until the click arrives or a new press starts.
       const state = useEditor.getState();
       if (state.freeTransform) state.finishFreeTransform(false);
     };

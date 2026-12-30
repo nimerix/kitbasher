@@ -302,6 +302,35 @@ test('Space follows the last input used to close a free move', async ({ page }) 
   await (await picker).setFiles([]);
 });
 
+test('a resize during a placement click preserves the selection and keyboard activation', async ({
+  page,
+}) => {
+  const canvas = page.locator('.viewport canvas[data-engine]');
+  await expect(canvas).toBeVisible();
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
+  // Click empty canvas first so a second click here would clear the selection.
+  const box = (await canvas.boundingBox())!;
+  await page.mouse.click(box.x + 70, box.y + box.height / 3);
+  expect((await state(page)).selected).toHaveLength(0);
+  await page.keyboard.press('Control+a');
+  const selection = (await state(page)).selected;
+  expect(selection.length).toBeGreaterThan(1);
+  await page.keyboard.press('Shift+g');
+  const prompt = page.locator('.free-transform-prompt');
+  await expect(prompt).toBeVisible();
+  await page.mouse.down();
+  await expect(prompt).toHaveCount(0);
+
+  const snap = page.locator('.snap-toggle');
+  await page.keyboard.press('Tab');
+  await snap.focus();
+  await page.keyboard.press('Space');
+  await expect(snap).toHaveAttribute('aria-pressed', 'true');
+  await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+  await page.mouse.up();
+  expect((await state(page)).selected).toEqual(selection);
+});
+
 test('repeating a tool shortcut keeps unfinished alignment work', async ({ page }) => {
   await openFixture(page, sideBySide());
   await page.locator('.part-select[title="Moving piece"]').click();
