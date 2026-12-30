@@ -17,6 +17,11 @@ import {
   type Raycaster,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import {
+  buildCornerIncidence,
+  updateCornerIncidence,
+  type CornerIncidence,
+} from './sculpt-incidence';
 import { refitSpatialIndex } from './spatial-index';
 import { weldedVertexIndex } from './mesh-topology';
 import {
@@ -82,11 +87,9 @@ interface SculptSample {
   weight: number;
   mirrored: boolean;
 }
-interface Incidence {
+interface Incidence extends CornerIncidence {
   weldOf: Uint32Array<ArrayBuffer>;
   representative: Uint32Array<ArrayBuffer>;
-  cornerStart: Uint32Array<ArrayBuffer>;
-  incidentCorners: Uint32Array<ArrayBuffer>;
   adjacent: Int32Array<ArrayBuffer>;
   /** Welds whose faces an earlier stroke split, where `adjacent` no longer applies. */
   splitWelds: Uint8Array<ArrayBuffer>;
@@ -123,17 +126,34 @@ export const sculptFaceLimit = 1_200_000;
 
 const maskName = 'sculptMask';
 
-// Keep the corner offsets in face order. Each offset gives both the
-// incident face and its render vertex, even at a duplicated STL seam.
-function buildCornerIncidence(weldOf: Uint32Array, weldCount: number, corners: ArrayLike<number>) {
-  const cornerStart = new Uint32Array(weldCount + 1);
-  for (let corner = 0; corner < corners.length; corner++) cornerStart[weldOf[corners[corner]]]++;
-  for (let weld = 0; weld < weldCount; weld++) cornerStart[weld + 1] += cornerStart[weld];
-  const incidentCorners = new Uint32Array(corners.length);
-  for (let corner = corners.length - 1; corner >= 0; corner--)
-    incidentCorners[--cornerStart[weldOf[corners[corner]]]] = corner;
-  return { cornerStart, incidentCorners };
+// Cap each index at 256 KiB. Above one eighth of a large mesh, scanning
+// corners in face order avoids sorting a dense list of candidates.
+const rimIndexLimit = (size: number) => Math.min(65_536, Math.max(1024, Math.floor(size / 8)));
+
+function indexMarker<T extends Int32Array | Uint8Array>(marker: number) {
+  const cache = new WeakMap<T, Uint32Array | null>();
+  return (values: T) => {
+    const known = cache.get(values);
+    if (known !== undefined) return known;
+    const offsets: number[] = [];
+    const limit = rimIndexLimit(values.length);
+    for (let i = values.indexOf(marker); i >= 0; i = values.indexOf(marker, i + 1)) {
+      if (offsets.length === limit) {
+        cache.set(values, null);
+        return null;
+      }
+      offsets.push(i);
+    }
+    const result = Uint32Array.from(offsets);
+    cache.set(values, result);
+    return result;
+  };
 }
+
+// These arrays are immutable once shared by committed strokes. Index only
+// on the first Spot heal pick, retaining no positions or brush state.
+const boundaryCorners = indexMarker<Int32Array>(-1);
+const editedWelds = indexMarker<Uint8Array>(1);
 
 /** Link corners through edges, then give each disconnected fan its own render vertex. */
 function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
@@ -1091,11 +1111,47 @@ export class SculptMesh {
     return b.cross(c);
   }
 
+  private rimCorners() {
+    const original = boundaryCorners(this.adjacent);
+    const edits = this.incidentEdits;
+    if (!original?.length || (!this.splitWelds.length && !edits.size)) return original;
+    const split = editedWelds(this.splitWelds);
+    const limit = rimIndexLimit(this.faceCount * 3);
+    if (!split || edits.size > limit) return null;
+
+    // A split can move an exposed edge to a new corner or face. Replace
+    // every outgoing edge of an edited weld using its current incident
+    // faces, including edges that used to be nonmanifold.
+    const index = this.geometry.index!.array;
+    const corners: number[] = [];
+    for (const i of original) {
+      const weld = this.weldOf[index[i]];
+      if (!this.splitWelds[weld] && !edits.has(weld)) corners.push(i);
+    }
+    for (const weld of split) {
+      if (edits.has(weld)) continue;
+      const start = this.cornerStart[weld],
+        end = this.cornerStart[weld + 1];
+      if (corners.length + end - start > limit) return null;
+      for (let j = start; j < end; j++) corners.push(this.incidentCorners[j]);
+    }
+    for (const [weld, faces] of edits) {
+      if (corners.length + faces.size * 3 > limit) return null;
+      for (const face of faces)
+        for (let i = face * 3; i < face * 3 + 3; i++)
+          if (this.weldOf[index[i]] === weld) corners.push(i);
+    }
+    // The first edge fixes the starting vertex and triangulation of each rim.
+    return Uint32Array.from(corners).sort();
+  }
+
   private *rimEdges() {
     const index = this.geometry.index!.array;
+    const candidates = this.rimCorners();
+    const count = candidates?.length ?? this.faceCount * 3;
     const stable = !this.splitWelds.length && !this.incidentEdits.size;
-    if (!this.adjacent.includes(-1)) return;
-    for (let i = 0; i < this.faceCount * 3; i++) {
+    for (let j = 0; j < count; j++) {
+      const i = candidates ? candidates[j] : j;
       if (stable && this.adjacent[i] !== -1) continue;
       const face = Math.floor(i / 3);
       const vertex = index[i % 3 === 2 ? i - 2 : i + 1];
@@ -2071,10 +2127,12 @@ export class SculptMesh {
       if (this.incidentEdits.size) {
         // Fold this stroke's splits into the compact tables, so a long session carries no
         // per-vertex sets from one stroke to the next.
-        ({ cornerStart, incidentCorners } = buildCornerIncidence(
+        ({ cornerStart, incidentCorners } = updateCornerIncidence(
           weldOf,
           this.weldCount,
           this.geometry.index!.array.subarray(0, this.faceCount * 3),
+          { cornerStart, incidentCorners },
+          this.incidentEdits,
         ));
         splitWelds = new Uint8Array(this.weldCount);
         splitWelds.set(this.splitWelds);

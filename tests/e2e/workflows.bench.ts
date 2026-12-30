@@ -275,6 +275,122 @@ test('pans across crowded pin callouts in the viewport', async ({ page }) => {
   report(result.samples);
 });
 
+test('finds and fills a scan opening after a mask stroke splits nearby faces', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ root }) => {
+    const {
+      BufferAttribute,
+      Matrix4,
+      Mesh,
+      PlaneGeometry,
+      MeshBVH,
+      SculptMesh,
+      clearSculptIncidence,
+    }: typeof import('three') &
+      typeof import('three-mesh-bvh') &
+      typeof import('../../src/core/sculpt-mesh') = (window as any).__workflows;
+    const samples: Record<string, number[]> = {};
+    const repairs: Record<string, string> = {};
+    const matrix = new Matrix4();
+    const ray = root.raycaster;
+    ray.ray.direction.set(0, 0, -1);
+    for (const n of [120, 500, 700]) {
+      // Cut a 2 mm square out of a sheet with a 0.2 mm grid.
+      const sheet = new PlaneGeometry(n / 5, n / 5, n, n);
+      const index = sheet.index!.array;
+      let k = 0;
+      for (let y = 0; y < n; y++)
+        for (let x = 0; x < n; x++) {
+          if (Math.max(Math.abs(x + 0.5 - n / 2), Math.abs(y + 0.5 - n / 2)) < 5) continue;
+          const start = (y * n + x) * 6;
+          for (let i = start; i < start + 6; i++) index[k++] = index[i];
+        }
+      sheet.setIndex(new BufferAttribute(index.slice(0, k), 1));
+      ray.ray.origin.set(6.01, 0.07, 4);
+      const surface = ray.intersectObject(new Mesh(sheet), false)[0];
+      if (!surface.face || surface.faceIndex == null) throw Error('Missing sheet');
+      ray.ray.origin.set(0, 0, 4);
+      const signatures = new Set<string>();
+      for (let run = 0; run <= 7; run++) {
+        const record = (step: string, start: number) => {
+          (samples[step + n + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+        };
+        clearSculptIncidence();
+        const cold = performance.now();
+        const mask = new SculptMesh(sheet, matrix);
+        mask.prepare();
+        record('maskPrepare', cold);
+        const mark = performance.now();
+        mask.dab({
+          brush: 'mask',
+          strength: 0.6,
+          falloff: 'soft',
+          detail: 0.7,
+          minEdge: 0.025,
+          radius: 0.22,
+          point: surface.point,
+          face: surface.faceIndex,
+          normal: surface.face.normal,
+        });
+        const source = mask.finish();
+        const weights = mask.getMask();
+        record('maskCommit', mark);
+        if (!source?.index || source.index.count <= k || !weights.some((w) => w > 0))
+          throw Error('Mask did not split the surface');
+        // Model a ready picking index, as on a scan opened in the editor.
+        source.boundsTree = new MeshBVH(source, { indirect: true });
+        const start = performance.now();
+        const draft = new SculptMesh(source, matrix, weights);
+        const hit = draft.pickOpening(ray);
+        record('spotPick', start);
+        if (!hit || hit.opening.rim.length !== 40 || hit.opening.triangles.length !== 38)
+          throw Error('Missing square opening');
+        if (
+          !draft.dab({
+            ...hit,
+            brush: 'heal',
+            strength: 1,
+            falloff: 'soft',
+            detail: 0.5,
+            minEdge: 0.05,
+            radius: 1.5,
+          })
+        )
+          throw Error('Spot heal did not fill the opening');
+        const repaired = draft.finish();
+        record('spotRepair', start);
+        if (
+          !repaired?.index ||
+          repaired.index.count !== source.index.count + 38 * 3 ||
+          draft.pickOpening(ray)
+        )
+          throw Error('Incomplete repair');
+        const hashes = [];
+        for (const array of [
+          repaired.index.array,
+          repaired.attributes.position.array,
+          repaired.attributes.normal.array,
+          draft.getMask(),
+        ]) {
+          const digest = await crypto.subtle.digest('SHA-256', array.slice().buffer);
+          hashes.push(
+            Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join(''),
+          );
+        }
+        signatures.add(hashes.join(':'));
+        for (const mesh of [mask.geometry, source, draft.geometry, repaired]) mesh.dispose();
+      }
+      if (signatures.size !== 1) throw Error('Different results for the same stroke');
+      repairs['spot' + n] = [...signatures][0];
+      sheet.dispose();
+    }
+    return { samples, repairs };
+  });
+  console.log(JSON.stringify(result.repairs));
+  report(result.samples);
+});
+
 test('saves, restores and exchanges full models in Chrome', async ({ page }) => {
   test.setTimeout(240_000);
   const scene = await lightingScene(page, 'sample');
