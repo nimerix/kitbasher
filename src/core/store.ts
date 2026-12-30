@@ -4913,7 +4913,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     const current = finishRefineDrag(refine, drag);
     if (refine.draggingHandle || current !== refine)
       set({ refine: { ...current, draggingHandle: false } });
-    if (!draftRest && sameSelection(current.selected, refine.selected)) return;
+    if (!draftRest && sameOrder(current.selected, refine.selected)) return;
     clearRefineRest();
     scheduleRefineDraft();
   },
@@ -5022,7 +5022,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     set({ refine: { ...current!, detect, features, selected } });
     if (map && !found.length)
       get().notify('No surfaces found. Try a local pick or paint a seam.', 'info');
-    if (!sameSelection(selected, current!.selected)) scheduleRefineDraft();
+    if (!sameOrder(selected, current!.selected)) scheduleRefineDraft();
   },
   cancelRefineDetect: () => refineDetect?.abort(),
   cleanRefine: async (action = 'add') => {
@@ -7498,7 +7498,7 @@ let refineDrag: {
   built: typeof builtDraft;
   previews: WeakMap<RefineProposal, ReturnType<typeof saveProposalPreview>>;
   /** Last draft that actually included the handle. A large selection can skip the next one. */
-  shown?: { guide: RefineProposal; selected: string[] };
+  shown?: { mode: RefineSession['mode']; proposals: RefineProposal[] };
   onCancel?: Pick<RefineSession, 'features' | 'selected'>;
   detected?: DragDetection;
 } | null = null;
@@ -7580,8 +7580,8 @@ function visibleDetected(result: DragDetection, guide: RefineFeature, mesh: Refi
   };
 }
 
-function sameSelection(a: string[], b: string[]) {
-  return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
+function sameOrder<T>(a: T[], b: T[]) {
+  return a === b || (a.length === b.length && a.every((item, i) => item === b[i]));
 }
 
 function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
@@ -7589,21 +7589,25 @@ function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
   const guide = refine.features.find((f) => f.id === drag.id);
   if (!guide) return refine;
   const { mesh } = refine.model;
-  const result =
+  const current =
     drag.detected && guide.feature !== drag.detected.at
-      ? visibleDetected(allDetected(refine, drag.detected), guide, mesh)
+      ? { ...refine, ...visibleDetected(allDetected(refine, drag.detected), guide, mesh) }
       : refine;
+  // A replacement region changes the selection without changing an Edge draft.
+  // Compare the ordered inputs in the mode that produced the displayed guides.
   const { shown } = drag;
-  if (shown?.guide === guide.feature && sameSelection(shown.selected, result.selected))
-    return result === refine ? refine : { ...refine, ...result };
+  if (shown) {
+    const inputs = drafted({ ...current, mode: shown.mode }).map((f) => f.feature);
+    if (sameOrder(shown.proposals, inputs)) return current;
+  }
 
   // A fast release, mode switch or newly uncovered ninth suggestion can leave
   // the last temporary preview on screen. It fits neither the moved guide nor
   // the guides that followed it on the temporary surface. Pick their drawn
   // lines until a draft for the final selection can replace them.
-  const selected = new Set(result.selected);
+  const selected = new Set(current.selected);
   let affected = false;
-  const features = result.features.map((f) => {
+  const features = current.features.map((f) => {
     if (f.id === guide.id) affected = true;
     if (!affected || f.state !== 'pending') return f;
     const previewed = drag.previews.has(f.feature);
@@ -7613,12 +7617,12 @@ function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
     if (
       shown &&
       previewed &&
-      (builtDraft?.proposals.includes(shown.guide) || !builtDraft?.proposals.includes(f.feature))
+      (builtDraft?.proposals === shown.proposals || !builtDraft?.proposals.includes(f.feature))
     )
       latestSolves.delete(solveKey(f.feature));
     return f;
   });
-  return { ...refine, features, selected: result.selected };
+  return { ...current, features };
 }
 
 interface RefineStroke {
@@ -8518,8 +8522,7 @@ function rebuildRefineDraft(
     builtDraft.model === model &&
     refine.draftSkipped === skipped &&
     (refine.draft !== null) === proposals.length > 0 &&
-    builtDraft.proposals.length === proposals.length &&
-    builtDraft.proposals.every((p, i) => p === proposals[i])
+    sameOrder(builtDraft.proposals, proposals)
   ) {
     if (refine.draftStatus !== draftStatus)
       useEditor.setState({ refine: { ...refine, draftStatus } });
@@ -8573,11 +8576,7 @@ function rebuildRefineDraft(
       pass.push({ id, notice: solve ? null : smallRegionNotice });
     }
   }
-  const drag = refineDrag;
-  if (drag) {
-    const handle = features.find((f) => f.id === drag.id);
-    if (handle) drag.shown = { guide: handle.feature, selected: refine.selected };
-  }
+  if (refineDrag && guides.has(refineDrag.id)) refineDrag.shown = { mode: refine.mode, proposals };
   const curved = refine.features.map((f) => {
     const guide = guides.get(f.id);
     return guide ? displayedGuide(model.mesh, f, guide) : f;

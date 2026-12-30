@@ -3395,6 +3395,67 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     },
   );
 
+  it.each(['queued', 'presented'] as const)(
+    'keeps the Edge draft when a replacement region is %s before release',
+    async (stage) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      crestGuide(0.85, 1.55);
+      editor().setRefineMode('detect');
+      const { finish } = holdDetect();
+      const reply = () =>
+        finish([
+          { type: 'region', input: { ...session().region, triangles: Uint32Array.of(10, 11, 12) } },
+        ]);
+      const initial = editor().detectRefine();
+      reply();
+      await initial;
+      editor().selectRefine(session().features.map((f) => f.id));
+      const previous = session().selected[2];
+      const present = framedDrafts();
+      const search = editor().detectRefine();
+      editor().setRefineMode('edge');
+      present();
+      editor().clickRefinePoint(first, 0, 1);
+      editor().beginRefineDrag();
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      try {
+        editor().moveRefinePoint(first, 0, 1, crest(1.6), true);
+        vi.advanceTimersByTime(refineDragRest);
+        present();
+      } finally {
+        vi.useRealTimers();
+      }
+      const draft = session().draft;
+      const [edge, later] = session().features;
+      expect(edge.curve).toBeDefined();
+      expect(refineFailure(session())).toMatch(/Width/);
+      reply();
+      await search;
+      expect(session().selected[2]).not.toBe(previous);
+      if (stage === 'presented') present();
+      editor().endRefineDrag();
+      if (stage === 'queued') present();
+      expect(session().draft).toBe(draft);
+      expect(refineSolved(session(), session().features[0])).toBeTruthy();
+      const check = () => {
+        expect(session().features[0]).toBe(edge);
+        expect(session().features[1]).toBe(later);
+        expect(refineFailure(session())).toMatch(/Width/);
+      };
+      check();
+      editor().setRefineMode('region');
+      present();
+      editor().undoRefine();
+      present();
+      editor().redoRefine();
+      present();
+      check();
+    },
+  );
+
   it.each(['release', 'rest', 'Region', 'Escape'] as const)(
     'removes a temporary curve and refusal across the preview limit on %s',
     async (end) => {
