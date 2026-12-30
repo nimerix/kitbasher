@@ -5,7 +5,15 @@ import { STLLoader } from 'three/addons/loaders/STLLoader.js';
 import { serializeGeometry } from '../../src/core/geometry';
 import { hasClosedEdges, weldedPositionIndex } from '../../src/core/mesh-topology';
 import { openBlock } from '../helpers/sculpt-heal';
-import { clickSurface, drag, fixture, inStore, openScene, screen } from './helpers/refine';
+import {
+  clickSurface,
+  drag,
+  fixture,
+  inEditor,
+  inStore,
+  openScene,
+  screen,
+} from './helpers/refine';
 import { failOnBrowserErrors } from './helpers/warp-grid';
 import { readSavedScene } from './saved-scene';
 
@@ -201,6 +209,54 @@ test('covers a long gap in a single stroke and leaves a partial stroke uncommitt
   expect(await triangles(page)).toBeGreaterThan(source.index!.count / 3);
   await page.keyboard.press('ControlOrMeta+z');
   await expect.poll(() => triangles(page)).toBe(source.index!.count / 3);
+});
+
+test('finishes a gap after repairing a different rim in the same stroke', async ({ page }) => {
+  // Small triangles keep the default brush from subdividing the surface.
+  // Each hole has 32 rim edges, so filling one adds 30 triangles.
+  const source = openBlock((x, y) => Math.abs(Math.abs(x) - 1) < 0.5 && Math.abs(y) < 0.5, 32);
+  const before = source.index!.count / 3;
+  const position = source.getAttribute('position');
+  let dent = -1;
+  for (let i = 0; i < position.count; i++)
+    if (position.getX(i) === 0.5 && position.getY(i) === 0 && position.getZ(i) === 1) dent = i;
+  expect(dent).toBeGreaterThanOrEqual(0);
+  position.setZ(dent, 0.93);
+  source.computeVertexNormals();
+  await start(page, source);
+  await setRadius(page, 0.61);
+  const height = () =>
+    inEditor(
+      page,
+      ({ useEditor }, vertex) =>
+        useEditor.getState().scene.parts[0].geometry.getAttribute('position').getZ(vertex),
+      dent,
+    );
+
+  // Cover the left edge of the first hole. Go around its top to repair
+  // the dent beside the second hole, then return to finish the first.
+  await drag(
+    page,
+    [
+      [-1.31, 0, 1],
+      [-1.31, 0.88, 1],
+      [0, 0.88, 1],
+      [0.18, 0, 1],
+      [-0.72, 0, 1],
+      [-1.05, 0, 1],
+    ],
+    4,
+  );
+  await expect.poll(() => strokes(page)).toBe(1);
+  const healed = await height();
+  expect(healed).toBeGreaterThan(0.96);
+  expect(await triangles(page)).toBe(before + 30);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect.poll(() => triangles(page)).toBe(before);
+  expect(await height()).toBeCloseTo(0.93);
+  await page.keyboard.press('ControlOrMeta+Shift+z');
+  await expect.poll(() => triangles(page)).toBe(before + 30);
+  expect(await height()).toBe(healed);
 });
 
 test('mirrors the repair across local X as one undoable stroke', async ({ page }) => {

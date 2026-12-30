@@ -95,6 +95,7 @@ export function coverOpening(opening: Opening, center: Vector3, radius: number) 
 export function sculptOpenings(
   edges: Iterable<RimEdge & { from: number }>,
   position: (vertex: number) => Vector3,
+  untouched?: ReadonlyMap<number, Opening>,
 ) {
   const outgoing = new Map<number, RimEdge>();
   const incoming = new Set<number>();
@@ -117,10 +118,30 @@ export function sculptOpenings(
       current = edge.to;
     } while (current !== start);
     if (current !== start || rim.length < 3 || rim.length > maxRimEdges) continue;
-    const patch = triangulate(
-      rim,
-      rim.map((e) => position(e.vertex)),
-    );
+    const points = rim.map((e) => position(e.vertex));
+    // Coverage is subdivided in triangle order. Reuse it only for the
+    // same ordered loop with every input to triangulation intact.
+    const prior = untouched?.get(rim[0].face);
+    if (
+      prior?.coverage &&
+      !prior.closed &&
+      prior.rim.length === rim.length &&
+      rim.every((edge, i) => {
+        const old = prior.rim[i];
+        return (
+          untouched?.get(edge.face) === prior &&
+          edge.face === old.face &&
+          edge.vertex === old.vertex &&
+          edge.to === old.to &&
+          edge.normal.equals(old.normal) &&
+          points[i].equals(prior.points[i])
+        );
+      })
+    ) {
+      openings.push(prior);
+      continue;
+    }
+    const patch = triangulate(rim, points);
     if (patch) openings.push(patch);
   }
   return openings;

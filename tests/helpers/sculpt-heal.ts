@@ -3,8 +3,9 @@ import { BoxGeometry, Vector3 } from 'three';
 /** A 4 x 4 x 2 block with a missing patch on the front (z = 1). */
 export function openBlock(
   missing: (x: number, y: number) => boolean = (x, y) => Math.max(Math.abs(x), Math.abs(y)) < 0.5,
+  segments = 8,
 ) {
-  const block = new BoxGeometry(4, 4, 2, 8, 8, 4);
+  const block = new BoxGeometry(4, 4, 2, segments, segments, 4);
   const position = block.getAttribute('position');
   const index = block.index!.array;
   const kept: number[] = [];
