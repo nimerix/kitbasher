@@ -66,7 +66,7 @@ export function GoogleDriveDialog() {
 }
 
 function DriveDialog() {
-  const { connected, status, message, progress, conflict } = useDrive();
+  const { connected, status, message, progress, conflict, openingScene } = useDrive();
   const binding = useEditor((state) => state.driveFile);
   const name = useEditor((state) => state.scene.name);
   const [ready, setReady] = useState(false);
@@ -78,6 +78,7 @@ function DriveDialog() {
   const [selected, setSelected] = useState<DriveFile | null>(null);
   const [discardEpoch, setDiscardEpoch] = useState<number | null>(null);
   const cancelOpen = useRef<HTMLButtonElement>(null);
+  const failureMessage = useRef<HTMLParagraphElement>(null);
   const opening = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
   const [resolution, setResolution] = useState<'load' | 'overwrite' | null>(null);
@@ -128,6 +129,10 @@ function DriveDialog() {
     if (discardEpoch !== null) cancelOpen.current?.focus();
   }, [discardEpoch]);
   useEffect(() => {
+    // The progress view (and its focused cancel button) disappears on failure.
+    if (error && document.activeElement === document.body) failureMessage.current?.focus();
+  }, [error]);
+  useEffect(() => {
     if (!googleClientId) return;
     let active = true;
     Promise.all([loadGoogleIdentity(), restoreDriveSession()])
@@ -169,6 +174,21 @@ function DriveDialog() {
       active = false;
     };
   }, [connected, refresh]);
+
+  if (openingScene)
+    return (
+      <Modal title="Google Drive" onClose={close}>
+        <div className="drive-inline-actions" role="status">
+          <LoaderCircle className="spin" size={16} />
+          Opening scene from Google Drive…
+        </div>
+        <div className="modal-footer">
+          <button key="cancel-open" autoFocus className="button secondary" onClick={close}>
+            Cancel open
+          </button>
+        </div>
+      </Modal>
+    );
 
   return (
     <Modal
@@ -451,7 +471,7 @@ function DriveDialog() {
           </>
         )}
         {error || message ? (
-          <p className="drive-error" role="alert">
+          <p className="drive-error" role="alert" ref={failureMessage} tabIndex={-1}>
             {error ?? message}
           </p>
         ) : null}
@@ -487,7 +507,11 @@ function DriveDialog() {
             Disconnect
           </button>
         ) : null}
-        <button className="button secondary" onClick={() => void downloadCurrentScene()}>
+        <button
+          className="button secondary"
+          disabled={working}
+          onClick={() => void downloadCurrentScene()}
+        >
           <Download size={14} />
           Download scene copy
         </button>

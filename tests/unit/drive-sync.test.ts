@@ -42,6 +42,7 @@ beforeEach(() => {
     savedRevision: -1,
     message: null,
     dialogOpen: false,
+    openingScene: false,
     conflict: null,
   });
   sync = new DriveAutosave({ save, rename });
@@ -98,6 +99,8 @@ describe('Opening a Drive scene', () => {
       });
       const pending = openDriveScene(file.id, true, controller.signal);
       await ready;
+      expect(useDrive.getState().openingScene).toBe(true);
+      expect(useEditor.getState().busy).toBeTruthy();
       expect(open).toHaveBeenCalledWith(file.id, controller.signal);
       if (action === 'dismiss') controller.abort();
       if (action === 'unbind') useEditor.setState({ driveFile: null });
@@ -107,6 +110,7 @@ describe('Opening a Drive scene', () => {
       if (action === 'dismiss') await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
       else await expect(pending).rejects.toThrow('workbench changed');
       expect(useEditor.getState()).toMatchObject({ scene, sceneEpoch, driveFile, busy: null });
+      expect(useDrive.getState().openingScene).toBe(false);
     },
   );
 });

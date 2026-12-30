@@ -20,6 +20,7 @@ type DriveStatus =
 export const useDrive = create<{
   connected: boolean;
   dialogOpen: boolean;
+  openingScene: boolean;
   status: DriveStatus;
   progress: number;
   savedRevision: number;
@@ -28,6 +29,7 @@ export const useDrive = create<{
 }>(() => ({
   connected: false,
   dialogOpen: false,
+  openingScene: false,
   status: 'disconnected',
   progress: 0,
   savedRevision: -1,
@@ -441,6 +443,7 @@ export async function openDriveScene(id: string, discardLocal = false, signal?: 
   if (!saved) return false;
   return driveAutosave.whilePaused(async () => {
     checkCurrent(state.revision);
+    useDrive.setState({ openingScene: true });
     state.setBusy('Opening scene from Google Drive…');
     try {
       const { scene, file } = await googleDrive.open(id, signal);
@@ -451,6 +454,7 @@ export async function openDriveScene(id: string, discardLocal = false, signal?: 
       return true;
     } finally {
       state.setBusy(null);
+      useDrive.setState({ openingScene: false });
     }
   });
 }

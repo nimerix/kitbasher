@@ -26,7 +26,9 @@ const canAcceptFiles = () => !useEditor.getState().busy && !useDrive.getState().
 
 function BusyOverlay() {
   const busy = useEditor((s) => s.busy);
-  return busy ? (
+  // The Drive dialog shows progress and must keep its cancel button reachable.
+  const driveProgress = useDrive((s) => s.dialogOpen && s.openingScene);
+  return busy && !driveProgress ? (
     <div className="busy-overlay" role="status">
       <div>
         <LoaderCircle className="spin" size={18} />
