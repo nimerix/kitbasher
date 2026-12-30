@@ -184,6 +184,27 @@ async function moveTorso(page: Page, x: number) {
   await position.press('Enter');
 }
 
+test('Drive saves and renames without crypto.randomUUID', async ({ page }) => {
+  const cloud = await mockGoogle(page);
+  await page.addInitScript(() => {
+    delete (Crypto.prototype as Partial<Crypto>).randomUUID;
+  });
+  await connectAndSave(page);
+  expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe('undefined');
+  const first = cloud.files.get('cloud-1')!.appProperties.kitbasherWrite;
+  expect(first).toBeTruthy();
+  await rename(page, 'Renamed assembly');
+  await saved(page);
+  expect(cloud.renames).toEqual(['cloud-1']);
+  await moveTorso(page, 12);
+  await saved(page);
+  expect(cloud.uploads).toEqual(['cloud-1', 'cloud-1']);
+  const file = cloud.files.get('cloud-1')!;
+  expect(file.name).toBe('Renamed assembly.kitbash');
+  expect(file.appProperties.kitbasherWrite).toBeTruthy();
+  expect(file.appProperties.kitbasherWrite).not.toBe(first);
+});
+
 test('saves edits to one portable Drive file and stays connected after local recovery', async ({
   page,
 }) => {
