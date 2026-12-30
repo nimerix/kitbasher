@@ -127,6 +127,28 @@ describe('local callout layout', () => {
     expect(placed[1].offset.y).toBeLessThan(0);
   });
 
+  it('keeps a new label off a neighboring connector even when the two badges clear', () => {
+    const points = [item('a', 400, 300), item('b', 373, 350)];
+    const prior = new Map([['a', { x: 70, y: 0 }]]);
+    const placed = layoutCallouts(points, { leader: 48 }, viewport, prior);
+    checkSeparate(points, placed);
+    expect(placed[0].offset).toEqual(prior.get('a'));
+    // The upper right position covers A's horizontal connector. Go left instead.
+    expect(placed[1].offset.x).toBeLessThan(0);
+    expect(placed[1].offset.y).toBeLessThan(0);
+  });
+
+  it('keeps the same control penalty when reconsidering a label on the second pass', () => {
+    const point = item('a', 60, 36);
+    const obstacle = { left: 0, top: 0, right: 90, bottom: 65 };
+    const [placed] = layoutCallouts([point], settings, viewport, new Map(), [obstacle]);
+    // Every connector starts inside the control. Charging its cost twice
+    // would push the label away from its preferred lower right diagonal.
+    expect(overlaps(bounds(placed, point), obstacle)).toBe(false);
+    expect(placed.offset.x).toBeGreaterThan(0);
+    expect(placed.offset.y).toBeGreaterThan(0);
+  });
+
   it.each(['horizontal', 'vertical'])(
     'avoids a control touching a nearly %s connector even when the label clears it',
     (direction) => {
