@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises';
 import { strToU8, zipSync } from 'fflate';
 import { SphereGeometry, type Mesh } from 'three';
 import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
+import { softBox } from '../helpers/soft-edges';
 import { lightingScene } from './helpers/lighting';
 import type { BinarySceneHeader, Part, SceneDocument, Vec3 } from '../../src/core/types';
 import type { InspectionResult } from '../../src/core/inspection-types';
@@ -1213,6 +1214,171 @@ test('flattens a ridge in Refine through the rendered preview and restores the s
     .digest('hex');
   console.log(JSON.stringify({ flattenDigest }));
   report(result.samples);
+});
+
+test('repeats Refine Detect on edited edges and regions through the rendered frame', async ({
+  page,
+}) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const block = softBox([2, 1.5, 1], 0.3);
+  const input = block.attributes.position.array;
+  if (block.index || !(input instanceof Float32Array)) throw Error('Expected a flat block mesh');
+  const data = Buffer.from(input.buffer, input.byteOffset, input.byteLength).toString('base64');
+  block.dispose();
+  const result = await scene.evaluate(async ({ editor, commit, part }, data) => {
+    const { BufferAttribute, Mesh }: typeof import('three') = (window as any).__workflows;
+    const { useEditor }: typeof import('../../src/core/store') = (window as any).__lightingTest;
+    // Four separate shells in one part, from one seeded scan.
+    const source = new Float32Array(Uint8Array.from(atob(data), (c) => c.charCodeAt(0)).buffer);
+    const positions = new Float32Array(4 * source.length);
+    for (let i = 0; i < 4; i++) {
+      const offset = i * source.length;
+      positions.set(source, offset);
+      for (let j = offset; j < offset + source.length; j += 3) {
+        positions[j] += (i % 3) * 5;
+        positions[j + 1] += Math.floor(i / 3) * 4;
+      }
+    }
+    const geometry = new Mesh().geometry;
+    geometry.setAttribute('position', new BufferAttribute(positions, 3));
+    geometry.computeVertexNormals();
+    const scan: Part = {
+      ...editor().scene.parts[0],
+      id: 'blocks',
+      name: 'Rounded blocks',
+      geometry,
+      position: [0, 0, 0],
+      quaternion: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+      locked: false,
+      visible: true,
+    };
+    editor().setScene({ name: 'Detect', parts: [scan], joints: [] });
+    editor().select(scan.id);
+    await commit(scan.id);
+    const original = editor().scene;
+    const deadline = performance.now() + 30_000;
+    if (!editor().startRefine()) throw Error('Unable to enter Refine');
+    while (editor().refine?.stage !== 'ready' || !editor().refine?.preview?.boundsTree) {
+      if (!editor().refine || performance.now() > deadline) throw Error('Missing Refine scan');
+      await commit();
+    }
+    editor().setRefineMode('detect');
+    await commit(scan.id);
+    const { model, preview } = editor().refine!;
+    const triangles = model!.mesh.triangleCount;
+    if (triangles !== 115_376 || positions.length !== triangles * 9)
+      throw Error('Unexpected number of triangles in the scan');
+
+    const detect = async () => {
+      let reply = 0,
+        published = 0,
+        proposed = 0;
+      const messages = new AbortController();
+      const post = Worker.prototype.postMessage;
+      const unsubscribe = useEditor.subscribe(({ refine }, previous) => {
+        if (previous.refine?.detect.running && refine && !refine.detect.running)
+          published = performance.now();
+      });
+      // A pooled worker can predate the test. Capture its final reply before
+      // the job's onmessage handler reads the result and resumes Detect.
+      Worker.prototype.postMessage = function (this: Worker, message) {
+        if (message?.type === 'detect')
+          this.addEventListener(
+            'message',
+            (event) => {
+              const at = performance.now();
+              if (Array.isArray(event.data?.result)) {
+                reply = at;
+                proposed = event.data.result.length;
+              }
+            },
+            { capture: true, signal: messages.signal },
+          );
+        Reflect.apply(post, this, arguments);
+      };
+      try {
+        const start = performance.now();
+        await editor().detectRefine();
+        await commit(scan.id);
+        const frame = performance.now();
+        if (proposed !== 72 || reply < start || published < reply || published > frame)
+          throw Error('Expected a fresh Detect reply and publication of all proposals');
+        return {
+          detectReply: reply - start,
+          detectPublish: published - reply,
+          detectRedraw: frame - reply,
+          detectFrame: frame - start,
+        };
+      } finally {
+        Worker.prototype.postMessage = post;
+        messages.abort();
+        unsubscribe();
+      }
+    };
+    await detect();
+    const initial = editor().refine!.features;
+    const edges = initial.filter((f) => f.feature.type === 'edge').length;
+    const regions = initial.filter((f) => f.feature.type === 'region').length;
+    const ids = initial.map((f) => f.id);
+    if (edges !== 48 || regions !== 24 || new Set(ids).size !== 72)
+      throw Error('Expected 48 distinct edges and 24 regions');
+    editor().selectRefine(ids);
+    editor().setRefineEdge({ strength: 0.8 });
+    editor().setRefineRegion({ strength: 0.8 });
+    await commit(scan.id);
+    const edited = editor().refine!.features.slice();
+    const check = () => {
+      const { scene, refine } = editor();
+      if (
+        scene !== original ||
+        scene.parts[0].geometry !== geometry ||
+        refine?.source !== geometry ||
+        refine.model !== model ||
+        refine.preview !== preview ||
+        part(scan.id).geometry !== preview ||
+        !refine.draftSkipped ||
+        refine.draft
+      )
+        throw Error('Detect changed the scan or its preview');
+      if (
+        refine.features.length !== ids.length ||
+        refine.selected.length !== ids.length ||
+        refine.features.some(
+          (f, i) =>
+            f !== edited[i] ||
+            f.id !== ids[i] ||
+            refine.selected[i] !== f.id ||
+            f.origin !== 'detected' ||
+            f.state !== 'pending' ||
+            !f.edited ||
+            f.feature.input.strength !== 0.8,
+        )
+      )
+        throw Error('Detect changed the edited proposals or selection');
+    };
+    // Fingerprint just the ordered inputs, excluding session-specific feature IDs.
+    const fingerprint = async () => {
+      const text = JSON.stringify(editor().refine!.features.map((f) => f.feature));
+      const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+      return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, '0')).join('');
+    };
+    check();
+    const detectDigest = await fingerprint();
+    const samples: Record<string, number[]> = {};
+    for (let run = 0; run <= 7; run++) {
+      const times = await detect();
+      check();
+      if (run) for (const [key, value] of Object.entries(times)) (samples[key] ??= []).push(value);
+    }
+    if ((await fingerprint()) !== detectDigest) throw Error('The edited feature inputs changed');
+    editor().cancelRefine();
+    return { triangles, edges, regions, detectDigest, samples };
+  }, data);
+  const { samples, ...summary } = result;
+  console.log(JSON.stringify(summary));
+  report(samples);
 });
 
 test('reconstructs a scan and adjusts the strength of the same pass', async ({ page }) => {
