@@ -108,6 +108,7 @@ describe('inspection result reuse', () => {
     parts[2].geometry = new PlaneGeometry(10, 10);
     const all = inspect(parts);
     expect(all.warnings).toHaveLength(1);
+    expect(canReuseInspectionWorker(1024, all)).toBe(true);
     expect(scopeInspection(all, new Set(['a', 'b']))).toEqual(inspect(parts.slice(0, 2)));
     expect(scopeInspection(all, new Set(['a', 'open']))).toEqual(inspect([parts[0], parts[2]]));
   });
@@ -119,6 +120,12 @@ describe('inspection result reuse', () => {
     });
     try {
       const all = inspect(parts);
+      expect(completeInspectionResult(all, 3)).toBe(true);
+      expect(canReuseInspectionWorker(1024, all)).toBe(false);
+      const cache = new InspectionCache();
+      const input = inspectionInput(parts, 0.5);
+      cache.set(input, all);
+      expect(cache.get(input)).toBeNull();
       expect(scopeInspection(all, new Set(['a', 'b']))).toEqual(inspect(parts.slice(0, 2)));
       expect(scopeInspection(all, new Set(['a', 'c']))).toEqual(inspect([parts[0], parts[2]]));
       all.warnings.push({ partIds: [], message: 'Surface band is incomplete' });

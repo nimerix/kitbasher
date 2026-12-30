@@ -67,10 +67,19 @@ function overlayBytes(result: InspectionResult) {
   return bytes;
 }
 
+/** Open sheets have no solid volume by design. A failed intersection
+ * between closed parts can leave the geometry library's traversal state
+ * unusable. Show the partial result once and retry in a new worker. */
+function solidChecksFinished(result: InspectionResult) {
+  const n = result.solidParts.length;
+  return result.solidPairs === (n * (n - 1)) / 2;
+}
+
 /** Limit idle reuse to 8 MiB of input and overlay data combined. Also bound
  * pair work and contact records, which can grow quadratically even for tiny meshes. */
 export function canReuseInspectionWorker(inputBytes: number, result: InspectionResult) {
   return (
+    solidChecksFinished(result) &&
     result.checkedPairs <= 8192 &&
     result.pairs.length <= 1024 &&
     inputBytes + overlayBytes(result) <= 8 * 1024 * 1024
@@ -138,6 +147,7 @@ export class InspectionCache {
   }
 
   set(input: InspectionInput, result: InspectionResult) {
+    if (!solidChecksFinished(result)) return;
     // A wider result replaces any narrower results it already covers.
     this.entries = this.entries.filter((entry) => !covers(input, entry.input));
     this.entries.unshift({ input, result, bytes: overlayBytes(result) });
