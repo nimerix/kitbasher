@@ -1018,7 +1018,7 @@ interface Blocks {
 }
 const blockCache = new WeakMap<EdgeCurve, Blocks>();
 
-const segmentCount = (curve: EdgeCurve) => {
+const segmentCount = (curve: Pick<EdgeCurve, 'points' | 'closed'>) => {
   const count = curve.points.length / 3;
   return curve.closed ? count : count - 1;
 };
@@ -1072,10 +1072,20 @@ function blocksOf(curve: EdgeCurve) {
     for (let a = 0; a < 3; a++) centres[b * 3 + a] = (low[a] + high[a]) / 2;
     radii[b] = Math.hypot(high[0] - low[0], high[1] - low[1], high[2] - low[2]) / 2;
   }
-  // A balanced tree over contiguous runs of segments. Bound its temporary
-  // space even for a guide with millions of samples.
+  const { boxes, leaves, width } = curveBoxes(curve);
+  const result = { fingerprint, size, centres, radii, samples, boxes, leaves, width };
+  blockCache.set(curve, result);
+  return result;
+}
+
+/** A bounded tree over contiguous runs of segments for projection and proximity queries. */
+export function curveBoxes(curve: Pick<EdgeCurve, 'points' | 'closed'>) {
+  const p = curve.points,
+    count = p.length / 3,
+    segments = segmentCount(curve);
   const width = Math.max(4, Math.ceil(segments / 16384));
-  const leaves = 2 ** Math.ceil(Math.log2(Math.ceil(segments / width)));
+  const leaves = 2 ** Math.ceil(Math.log2(Math.max(1, Math.ceil(segments / width))));
+  let maxStep = 0;
   const boxes = new Float64Array(leaves * 12);
   for (let leaf = 0; leaf < leaves; leaf++) {
     const at = (leaves + leaf) * 6;
@@ -1090,7 +1100,9 @@ function blocksOf(curve: EdgeCurve) {
       for (let a = 0; a < 3; a++) {
         // Include the endpoints as evaluated by the projection below.
         const x = p[v + a],
-          y = x + (p[w + a] - x);
+          step = p[w + a] - x,
+          y = x + step;
+        maxStep = Math.max(maxStep, Math.abs(step));
         boxes[at + a] = Math.min(boxes[at + a], x, y);
         boxes[at + 3 + a] = Math.max(boxes[at + 3 + a], x, y);
       }
@@ -1103,9 +1115,7 @@ function blocksOf(curve: EdgeCurve) {
       boxes[at + 3 + a] = Math.max(boxes[2 * at + 3 + a], boxes[2 * at + 9 + a]);
     }
   }
-  const result = { fingerprint, size, centres, radii, samples, boxes, leaves, width };
-  blockCache.set(curve, result);
-  return result;
+  return { boxes, leaves, width, maxStep };
 }
 
 function nearestBlock({ centres, radii }: Blocks, x: number, y: number, z: number) {

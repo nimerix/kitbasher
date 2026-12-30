@@ -109,12 +109,13 @@ import {
   cloneRefineMesh,
   foldedTriangles,
   moveVertex,
-  triangleArea,
   trimRefineMesh,
   writeRefinedGeometry,
 } from './refine-mesh';
 import { prepareRefineWorker } from './refine-worker-pool';
 import type { RefineModel } from './refine-model';
+import type { DetectionMatches } from './refine-matching';
+import { insideShare, repeatedRegionShare } from './refine-overlap';
 import {
   type GuideConstraint,
   type LineKind,
@@ -4997,11 +4998,13 @@ export const useEditor = create<EditorState>((set, get) => ({
     // features can rule it out permanently before release or cancellation.
     const moving = drag && kept.find((f) => f.id === drag.id);
     const fixed = moving ? kept.filter((f) => f !== moving) : kept;
+    const matches = new refineCode!.matching.DetectionMatches(model.mesh, solvable);
     const found: RefineFeature[] = proposals
-      .filter((feature) => !repeatsKept(feature, fixed, model.mesh))
+      .filter((feature) => !matches.repeatsKept(feature, fixed))
       .map((feature) => ({ id: uid(), state: 'pending', origin: 'detected', feature }));
-    const searches = drag && moving && dragSearches(drag.detected, previous, keep, found, map);
-    let result = detectionResult(previous, kept, found, model.mesh, searches?.sources);
+    const searches =
+      drag && moving && dragSearches(drag.detected, previous, keep, found, map, matches);
+    let result = detectionResult(previous, kept, found, matches, searches?.sources);
     if (drag && moving) {
       // On Escape the entire search must apply as if the guide had never moved.
       // In particular a detected guide may have been untouched before the drag.
@@ -5012,11 +5015,11 @@ export const useEditor = create<EditorState>((set, get) => ({
       drag.onCancel = detectionResult(
         original,
         retained,
-        restored ? found.filter((f) => !repeatsKept(f.feature, [restored], model.mesh)) : found,
-        model.mesh,
+        restored ? found.filter((f) => !matches.repeatsKept(f.feature, [restored])) : found,
+        matches,
       );
       drag.detected = searches ? { ...result, ...searches, at: moving.feature } : undefined;
-      if (drag.detected) result = visibleDetected(drag.detected, moving, model.mesh);
+      if (drag.detected) result = visibleDetected(drag.detected, moving, matches);
     }
     const { features, selected } = result;
     set({ refine: { ...current!, detect, features, selected } });
@@ -6948,7 +6951,8 @@ const importRefineCode = () =>
     import('./refine-model'),
     import('./refine-job'),
     import('./refine-curve'),
-  ]).then(([edge, region, brush, paint, cut, model, job, curve]) => ({
+    import('./refine-matching'),
+  ]).then(([edge, region, brush, paint, cut, model, job, curve, matching]) => ({
     edge,
     region,
     brush,
@@ -6957,6 +6961,7 @@ const importRefineCode = () =>
     model,
     job,
     curve,
+    matching,
   }));
 /** The Refine modules are shared between tool preparation and the first session. */
 let refineCode: Awaited<ReturnType<typeof importRefineCode>> | null = null;
@@ -7518,6 +7523,7 @@ function dragSearches(
   keep: (f: RefineFeature) => boolean,
   found: RefineFeature[],
   map: boolean,
+  matches: DetectionMatches,
 ) {
   // A surface map updates regions only. An empty edge search ends all matches.
   if (map) return last && { sources: last.sources, searches: last.searches };
@@ -7537,7 +7543,8 @@ function dragSearches(
   // identical reply, even duplicate matches are exact and follow selection order.
   // Further identical replies only replace the IDs.
   const same = (prior: RefineFeature[] | undefined) =>
-    prior?.length === edges.length && prior.every((f, i) => identical(f.feature, edges[i].feature));
+    prior?.length === edges.length &&
+    prior.every((f, i) => matches.identical(f.feature, edges[i].feature));
   if (same(searches.at(-1)) && same(searches.at(-2))) searches.pop();
   searches.push(edges);
   return { sources, searches };
@@ -7551,7 +7558,7 @@ function allDetected(refine: RefineSession, result: DragDetection) {
 
 /** Match each search as if the handle had been here throughout. A temporary
  * overlap must neither pass on a hidden choice nor lose a visible replacement. */
-function visibleDetected(result: DragDetection, guide: RefineFeature, mesh: RefineMesh) {
+function visibleDetected(result: DragDetection, guide: RefineFeature, matches: DetectionMatches) {
   const { features, selected, sources, searches } = result;
   const choices = new Map<string, RefineFeature>();
   for (const id of selected) {
@@ -7563,11 +7570,11 @@ function visibleDetected(result: DragDetection, guide: RefineFeature, mesh: Refi
     const latest = edges === searches.at(-1);
     if (!latest && !choices.size) continue;
     const candidates = edges.filter((f) => {
-      if (!repeatsKept(f.feature, [guide], mesh)) return true;
+      if (!matches.repeatsKept(f.feature, [guide])) return true;
       if (latest) hidden.add(f.id);
       return false;
     });
-    const next = counterparts([...choices.values()], candidates, mesh);
+    const next = matches.counterparts([...choices.values()], candidates);
     for (const [id, previous] of choices) {
       const match = next.get(previous.id);
       if (match) choices.set(id, match);
@@ -7591,7 +7598,14 @@ function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
   const { mesh } = refine.model;
   const current =
     drag.detected && guide.feature !== drag.detected.at
-      ? { ...refine, ...visibleDetected(allDetected(refine, drag.detected), guide, mesh) }
+      ? {
+          ...refine,
+          ...visibleDetected(
+            allDetected(refine, drag.detected),
+            guide,
+            new refineCode!.matching.DetectionMatches(mesh, solvable),
+          ),
+        }
       : refine;
   // A replacement region changes the selection without changing an Edge draft.
   // Compare the ordered inputs in the mode that produced the displayed guides.
@@ -8213,192 +8227,20 @@ function solvedForm(input: EdgeInput): EdgeInput {
   };
 }
 
-/** How near an accepted edge's curve a detected edge runs to repeat it, mm. */
-const repeatedEdge = 0.15;
-/** Spacing of the samples along a detected edge, mm, and the fewest samples taken. */
-const repeatStep = 0.2,
-  repeatSamples = 5;
-/** The share of a detected edge's samples, or of a region's area, that makes it a repeat. */
-const repeatedEdgeShare = 0.8,
-  repeatedRegionShare = 0.5;
-
-/**
- * Whether a detected proposal repeats a feature the session keeps: an edge that runs along the
- * other's solved curve (or, for a pending one not solved yet, its drawn guide) over most of its
- * length, or a region mostly inside another by area.
- */
-function repeatsKept(proposal: RefineProposal, kept: RefineFeature[], mesh: RefineMesh) {
-  if (!kept.length) return false;
-  if (proposal.type === 'region')
-    return kept.some(
-      (f) =>
-        f.feature.type === 'region' &&
-        insideShare(proposal.input.triangles, f.feature.input.triangles, mesh) >
-          repeatedRegionShare,
-    );
-  const samples = drawnSamples(proposal.input);
-  return kept.some((f) => {
-    const drawn = drawnCurve(f);
-    if (drawn && mostlyNear(samples, drawn)) return true;
-    // An accepted edge is on the surface now, so a guide drawn there lies on its solved curve.
-    return f.state === 'accepted' && !!f.curve && mostlyNear(samples, f.curve);
-  });
-}
-
 function detectionResult(
   previous: Pick<RefineSession, 'features' | 'selected'>,
   kept: RefineFeature[],
   found: RefineFeature[],
-  mesh: RefineMesh,
+  matches: DetectionMatches,
   deferred?: ReadonlyMap<string, RefineFeature>,
 ) {
   const ids = new Set(kept.map((f) => f.id));
   const byId = new Map(previous.features.map((f) => [f.id, f]));
   const keep = (id: string) => ids.has(id) || deferred?.has(id);
   const replaced = previous.selected.flatMap((id) => (keep(id) ? [] : (byId.get(id) ?? [])));
-  const heir = counterparts(replaced, found, mesh);
+  const heir = matches.counterparts(replaced, found);
   const selected = previous.selected.flatMap((id) => (keep(id) ? id : (heir.get(id)?.id ?? [])));
   return { features: [...kept, ...found], selected };
-}
-
-/** An identical proposal takes the selection first, then one that covers the
- * original and is covered by it. Each successor is used only once. */
-function counterparts(replaced: RefineFeature[], found: RefineFeature[], mesh: RefineMesh) {
-  const taken = new Set<string>();
-  const heir = new Map<string, RefineFeature>();
-  for (const match of [identical, sameDetection])
-    for (const old of replaced) {
-      if (heir.has(old.id)) continue;
-      const next = found.find((f) => !taken.has(f.id) && match(old.feature, f.feature, mesh));
-      if (!next) continue;
-      taken.add(next.id);
-      heir.set(old.id, next);
-    }
-  return heir;
-}
-
-/** Whether a new detection is the very proposal it replaces. */
-function identical(old: RefineProposal, next: RefineProposal) {
-  if (old.type !== next.type) return false;
-  if (old.type === 'region' && next.type === 'region') {
-    // A single surface can span most of a scan. Compare its triangle IDs
-    // directly and only stringify the settings, preserving their key order.
-    const a = old.input.triangles,
-      b = next.input.triangles;
-    if (a.length !== b.length) return false;
-    for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-    const settings = (p: RefineProposal) =>
-      JSON.stringify({ ...p, input: { ...p.input, triangles: null } });
-    return settings(old) === settings(next);
-  }
-  return JSON.stringify(old) === JSON.stringify(next);
-}
-
-/**
- * Whether a new detection repeats one it replaces, each covering the other: edges whose guides
- * run along each other, or regions each more than half inside the other by area. A fragment of
- * the old one does not stand in for it.
- */
-function sameDetection(old: RefineProposal, next: RefineProposal, mesh: RefineMesh) {
-  if (old.type === 'region' || next.type === 'region')
-    return (
-      old.type === 'region' &&
-      next.type === 'region' &&
-      insideShare(next.input.triangles, old.input.triangles, mesh) > repeatedRegionShare &&
-      insideShare(old.input.triangles, next.input.triangles, mesh) > repeatedRegionShare
-    );
-  if (!solvable(old.input) || !solvable(next.input)) return false;
-  const [a, b] = [drawnSamples(old.input), drawnSamples(next.input)];
-  const line = (samples: Vec3[]) => ({ points: Float64Array.from(samples.flat()), closed: false });
-  return mostlyNear(b, line(a)) && mostlyNear(a, line(b));
-}
-
-/** Whether at least repeatedEdgeShare of `samples` lie within repeatedEdge of `curve`. */
-function mostlyNear(samples: Vec3[], curve: Pick<EdgeCurve, 'points' | 'closed'>) {
-  const required = samples.length * repeatedEdgeShare;
-  let near = 0;
-  for (let i = 0; i < samples.length; i++) {
-    if (distanceToCurve(curve, samples[i]) <= repeatedEdge) {
-      if (++near >= required) return true;
-    } else if (near + samples.length - i - 1 < required) return false;
-  }
-  return near >= required;
-}
-
-/** The share of the area of `triangles` that lies in `other`. */
-function insideShare(
-  triangles: Uint32Array,
-  other: Uint32Array | ReadonlySet<number>,
-  mesh: RefineMesh,
-) {
-  const covered = other instanceof Uint32Array ? new Set(other) : other;
-  let total = 0,
-    inside = 0;
-  for (const t of triangles) {
-    const area = triangleArea(mesh, t);
-    total += area;
-    if (covered.has(t)) inside += area;
-  }
-  return total > 0 ? inside / total : 0;
-}
-
-/** The line an edge feature's guide points draw; null for a region or an unfinished guide. */
-function drawnCurve({ feature }: RefineFeature): Pick<EdgeCurve, 'points' | 'closed'> | null {
-  if (feature.type !== 'edge' || !solvable(feature.input)) return null;
-  return { points: Float64Array.from(drawnSamples(feature.input).flat()), closed: false };
-}
-
-/** Points along the curves a guide's segments draw, every repeatStep and at least repeatSamples. */
-function drawnSamples(input: EdgeInput): Vec3[] {
-  const polylines = input.segments.map(
-    ({ kind, points }) =>
-      refineCode!.curve.fitCurve(
-        kind,
-        points.flatMap((p) => p.position),
-        points.length,
-        repeatStep / 4,
-      ).points,
-  );
-  const spans: [Vec3, Vec3, number][] = [];
-  let length = 0;
-  for (const line of polylines)
-    for (let i = 3; i < line.length; i += 3) {
-      const a: Vec3 = [line[i - 3], line[i - 2], line[i - 1]],
-        b: Vec3 = [line[i], line[i + 1], line[i + 2]];
-      const span = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
-      spans.push([a, b, span]);
-      length += span;
-    }
-  if (!spans.length) return input.segments.flatMap((s) => s.points.map((p) => p.position));
-  const count = Math.max(repeatSamples, Math.ceil(length / repeatStep) + 1);
-  const samples: Vec3[] = [];
-  let k = 0,
-    start = 0;
-  for (let i = 0; i < count; i++) {
-    const s = (i * length) / (count - 1);
-    while (k < spans.length - 1 && start + spans[k][2] < s) start += spans[k++][2];
-    const [a, b, span] = spans[k];
-    const t = span > 0 ? Math.min(1, Math.max(0, (s - start) / span)) : 0;
-    samples.push([0, 1, 2].map((j) => a[j] + t * (b[j] - a[j])) as Vec3);
-  }
-  return samples;
-}
-
-/** Distance from `p` to the polyline of `curve`, its closing span included when closed. */
-function distanceToCurve({ points, closed }: Pick<EdgeCurve, 'points' | 'closed'>, p: Vec3) {
-  const count = points.length / 3;
-  let nearest = Infinity;
-  for (let i = 0; i < (closed ? count : count - 1); i++) {
-    const a = i * 3,
-      b = ((i + 1) % count) * 3;
-    const d = [0, 1, 2].map((k) => points[b + k] - points[a + k]);
-    const q = [0, 1, 2].map((k) => p[k] - points[a + k]);
-    const length = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
-    const t =
-      length > 0 ? Math.max(0, Math.min(1, (q[0] * d[0] + q[1] * d[1] + q[2] * d[2]) / length)) : 0;
-    nearest = Math.min(nearest, Math.hypot(q[0] - t * d[0], q[1] - t * d[1], q[2] - t * d[2]));
-  }
-  return count === 1 ? Math.hypot(p[0] - points[0], p[1] - points[1], p[2] - points[2]) : nearest;
 }
 
 /** The sorted union of two sorted triangle sets. */
