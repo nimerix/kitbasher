@@ -22,7 +22,10 @@ const inspections = idleWorker();
 const unreadable = 'The inspection worker returned an unreadable result.';
 
 function completeResult(result: InspectionResult, parts: number) {
-  const overlay = (mesh: { positions: Float32Array }) => mesh?.positions instanceof Float32Array;
+  const overlay = (mesh: { positions: Float32Array }) =>
+    mesh?.positions instanceof Float32Array && mesh.positions.length % 9 === 0;
+  const point = (value: number[]) =>
+    Array.isArray(value) && value.length === 3 && value.every(Number.isFinite);
   return (
     result?.checkedPairs === (parts * (parts - 1)) / 2 &&
     Number.isInteger(result.solidPairs) &&
@@ -35,10 +38,12 @@ function completeResult(result: InspectionResult, parts: number) {
     Array.isArray(result.pairs) &&
     result.pairs.every(
       (pair) =>
-        typeof pair?.distance === 'number' &&
-        (pair.volume === null || typeof pair.volume === 'number') &&
+        Number.isFinite(pair?.distance) &&
+        (pair.volume === null || Number.isFinite(pair.volume)) &&
         Array.isArray(pair.points) &&
-        pair.points.length === 2,
+        pair.points.length === 2 &&
+        point(pair.points[0]) &&
+        point(pair.points[1]),
     ) &&
     Array.isArray(result.overlaps) &&
     result.overlaps.every(overlay) &&
@@ -230,8 +235,12 @@ export function useInspection() {
             if (!data || typeof data !== 'object') return finish({ error: unreadable });
             if ('error' in data)
               finish({ error: typeof data.error === 'string' ? data.error : unreadable });
-            else if ('result' in data && completeResult(data.result, request.parts.length))
-              finish({ result: data.result });
+            else if ('result' in data)
+              finish(
+                completeResult(data.result, request.parts.length)
+                  ? { result: data.result }
+                  : { error: unreadable },
+              );
             else if ('progress' in data && typeof data.progress?.detail === 'string')
               report(data.progress);
             else finish({ error: unreadable });
