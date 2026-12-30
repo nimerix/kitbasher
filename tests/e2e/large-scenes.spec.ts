@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFile, rm, stat } from 'node:fs/promises';
+import { lightingScene } from './helpers/lighting';
 
 const browserErrors = new WeakMap<Page, string[]>();
 test.beforeEach(async ({ page }) => {
@@ -12,6 +13,26 @@ test.beforeEach(async ({ page }) => {
 });
 test.afterEach(({ page }) => {
   expect(browserErrors.get(page)).toEqual([]);
+});
+
+test('shared mesh replacements keep the number of rendered geometries stable', async ({ page }) => {
+  const bench = await lightingScene(page, 'sample');
+  const counts = await bench.evaluate(async ({ editor, part, root, commit }) => {
+    const counts: number[] = [];
+    for (let i = 0; i < 12; i++) {
+      const scene = editor().scene;
+      const geometry = part('torso').geometry.clone().translate(0.1, 0, 0);
+      editor().receiveScene({
+        ...scene,
+        parts: scene.parts.map((p) => (p.id === 'torso' ? { ...p, geometry } : p)),
+      });
+      await commit('torso');
+      if (part('torso').geometry !== geometry) throw Error('The viewport missed a replacement');
+      counts.push(root.gl.info.memory.geometries);
+    }
+    return counts;
+  });
+  expect(Math.max(...counts)).toBe(Math.min(...counts));
 });
 
 /** Hidden, so the check covers files and memory without depending on the test machine's GPU. */

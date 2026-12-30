@@ -445,6 +445,84 @@ describe('geometry lifetime', () => {
     return disposed;
   };
 
+  it('releases each replaced mesh when another editor changes the same part repeatedly', () => {
+    const first = part('a'),
+      second = part('a'),
+      third = part('a');
+    const disposals = [first, second, third].map((p) => watched(p.geometry));
+    open([first]);
+    const { scene, receiveScene } = useEditor.getState();
+    receiveScene({ ...scene, parts: [second] });
+    expect(disposals[0]).toHaveBeenCalledTimes(1);
+    expect(disposals[1]).not.toHaveBeenCalled();
+    receiveScene({ ...scene, parts: [third] });
+    expect(disposals[1]).toHaveBeenCalledTimes(1);
+    expect(disposals[2]).not.toHaveBeenCalled();
+    open([]);
+    for (const disposed of disposals) expect(disposed).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps shared meshes and only frees buffers missing from the replacement', () => {
+    const first = part('a'),
+      copy = { ...first, id: 'b' },
+      replacement = part('a');
+    const { geometry } = first;
+    const uv = geometry.getAttribute('uv');
+    replacement.geometry.setIndex(geometry.index);
+    replacement.geometry.setAttribute('uv', uv);
+    const released = vi.fn();
+    geometry.addEventListener('dispose', () =>
+      released(geometry.index, geometry.hasAttribute('uv'), geometry.hasAttribute('position')),
+    );
+    open([first, copy]);
+    const { scene, receiveScene } = useEditor.getState();
+    receiveScene({ ...scene, parts: [replacement, copy] });
+    expect(released).not.toHaveBeenCalled();
+    receiveScene({ ...scene, parts: [replacement, part('b')] });
+    expect(released).toHaveBeenCalledExactlyOnceWith(null, false, true);
+    expect(geometry.index).toBe(replacement.geometry.index);
+    expect(geometry.getAttribute('uv')).toBe(uv);
+  });
+
+  it('keeps a free move baseline until a shared edit accepts the preview mesh', () => {
+    const original = part('a'),
+      preview = part('a', [2, 0, 0]);
+    const disposed = watched(original.geometry);
+    open([original]);
+    const editor = useEditor.getState();
+    editor.select('a');
+    expect(editor.beginFreeTransform('translate')).toBe(true);
+    editor.previewFreeTransform([
+      { id: 'a', patch: { position: preview.position, geometry: preview.geometry } },
+    ]);
+    expect(useEditor.getState().scene.parts[0].geometry).toBe(preview.geometry);
+    expect(disposed).not.toHaveBeenCalled();
+    editor.receiveScene({ ...editor.scene, parts: [preview] });
+    expect(disposed).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips undo history for selection changes and free moves', () => {
+    const source = part('a');
+    const read = vi.fn(() => source.geometry);
+    open([
+      {
+        ...source,
+        get geometry() {
+          return read();
+        },
+      },
+    ]);
+    const editor = useEditor.getState();
+    editor.patchParts(['a'], { name: 'Moved' });
+    // Only the undo snapshot still has the getter.
+    read.mockClear();
+    editor.select('a');
+    expect(editor.beginFreeTransform('translate')).toBe(true);
+    editor.previewFreeTransform([{ id: 'a', patch: { position: [1, 0, 0] } }]);
+    editor.finishFreeTransform(false);
+    expect(read).not.toHaveBeenCalled();
+  });
+
   it('keeps geometry that undo can restore and releases it when opening another scene', () => {
     const removed = part('removed');
     const disposed = watched(removed.geometry);
