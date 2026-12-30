@@ -4910,7 +4910,7 @@ export const useEditor = create<EditorState>((set, get) => ({
     refineDrag = null;
     const { refine } = get();
     if (!refine) return;
-    const current = restoreDetected(refine, drag);
+    const current = finishRefineDrag(refine, drag);
     if (refine.draggingHandle || current !== refine)
       set({ refine: { ...current, draggingHandle: false } });
     if (!draftRest && sameSelection(current.selected, refine.selected)) return;
@@ -7497,6 +7497,8 @@ let refineDrag: {
   >;
   built: typeof builtDraft;
   previews: WeakMap<RefineProposal, ReturnType<typeof saveProposalPreview>>;
+  /** Last draft that actually included the handle. A large selection can skip the next one. */
+  shown?: { guide: RefineProposal; selected: string[] };
   onCancel?: Pick<RefineSession, 'features' | 'selected'>;
   detected?: DragDetection;
 } | null = null;
@@ -7582,12 +7584,41 @@ function sameSelection(a: string[], b: string[]) {
   return a === b || (a.length === b.length && a.every((id, i) => id === b[i]));
 }
 
-function restoreDetected(refine: RefineSession, drag: typeof refineDrag) {
-  if (!drag?.detected || drag.session !== refine.id || !refine.model) return refine;
+function finishRefineDrag(refine: RefineSession, drag: typeof refineDrag) {
+  if (!drag || drag.session !== refine.id || !refine.model) return refine;
   const guide = refine.features.find((f) => f.id === drag.id);
-  if (!guide || guide.feature === drag.detected.at) return refine;
-  const result = visibleDetected(allDetected(refine, drag.detected), guide, refine.model.mesh);
-  return { ...refine, ...result };
+  if (!guide) return refine;
+  const { mesh } = refine.model;
+  const result =
+    drag.detected && guide.feature !== drag.detected.at
+      ? visibleDetected(allDetected(refine, drag.detected), guide, mesh)
+      : refine;
+  const { shown } = drag;
+  if (shown?.guide === guide.feature && sameSelection(shown.selected, result.selected))
+    return result === refine ? refine : { ...refine, ...result };
+
+  // A fast release, mode switch or newly uncovered ninth suggestion can leave
+  // the last temporary preview on screen. It fits neither the moved guide nor
+  // the guides that followed it on the temporary surface. Pick their drawn
+  // lines until a draft for the final selection can replace them.
+  const selected = new Set(result.selected);
+  let affected = false;
+  const features = result.features.map((f) => {
+    if (f.id === guide.id) affected = true;
+    if (!affected || f.state !== 'pending') return f;
+    const previewed = drag.previews.has(f.feature);
+    if (!previewed && !selected.has(f.id)) return f;
+    if (f.feature.type === 'edge') return displayedGuide(mesh, f, {});
+    // Leave a newer Region-only preview intact.
+    if (
+      shown &&
+      previewed &&
+      (builtDraft?.proposals.includes(shown.guide) || !builtDraft?.proposals.includes(f.feature))
+    )
+      latestSolves.delete(solveKey(f.feature));
+    return f;
+  });
+  return { ...refine, features, selected: result.selected };
 }
 
 interface RefineStroke {
@@ -8522,6 +8553,11 @@ function rebuildRefineDraft(
       if (solve) moved.push(region.applyRegion(mesh, solve));
       pass.push({ id, notice: solve ? null : smallRegionNotice });
     }
+  }
+  const drag = refineDrag;
+  if (drag) {
+    const handle = features.find((f) => f.id === drag.id);
+    if (handle) drag.shown = { guide: handle.feature, selected: refine.selected };
   }
   const curved = refine.features.map((f) => {
     const guide = guides.get(f.id);

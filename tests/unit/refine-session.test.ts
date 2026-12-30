@@ -3372,6 +3372,90 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     },
   );
 
+  it.each(['release', 'rest', 'Region', 'Escape'] as const)(
+    'removes a temporary curve and refusal across the preview limit on %s',
+    async (end) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      editor().setRefineMode('detect');
+      const { finish } = holdDetect();
+      const reply = () =>
+        finish([
+          detectedCrest(0.5, 1.2),
+          detectedCrest(),
+          ...Array.from({ length: refineDraftLimit - 2 }, (_, i) => ({
+            type: 'region' as const,
+            input: { ...session().region, triangles: Uint32Array.of(10 + i) },
+          })),
+        ]);
+      const initial = editor().detectRefine();
+      reply();
+      await initial;
+      editor().selectRefine(session().features.map((f) => f.id));
+      const original = session().features[0].curve;
+      expect(original).toBeDefined();
+      expect(session().draftSkipped).toBe(true);
+      const present = framedDrafts();
+      const search = editor().detectRefine();
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(1.03), true);
+      reply();
+      await search;
+      present();
+      const temporary = session().features[0].curve;
+      expect(session().draftSkipped).toBe(false);
+      expect(temporary).toBeDefined();
+      expect(temporary).not.toBe(original);
+      expect(refineFailure(session())).toMatch(/Width/);
+      if (end === 'rest') vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      editor().moveRefinePoint(first, 0, 1, crest(0.15));
+      if (end === 'Escape') {
+        editor().cancelRefineDrag();
+        present();
+        expect(session().features[0].curve).toBe(original);
+        expect(refineFailure(session())).toBeNull();
+        return;
+      }
+      if (end === 'rest') {
+        try {
+          vi.advanceTimersByTime(refineDragRest);
+          present();
+        } finally {
+          vi.useRealTimers();
+        }
+      }
+      if (end === 'Region') editor().setRefineMode('region');
+      editor().endRefineDrag();
+      present();
+      const check = () => {
+        expect(session().selected).toHaveLength(refineDraftLimit + 1);
+        expect(session().draftSkipped).toBe(end !== 'Region');
+        expect(session().features[0].curve).toBeUndefined();
+        expect(refineSolved(session(), session().features[0])).toBeNull();
+        expect(refineFailure(session())).toBeNull();
+      };
+      check();
+      editor().undoRefine();
+      present();
+      expect(session().features[0].curve).toBe(original);
+      editor().redoRefine();
+      present();
+      check();
+      editor().setRefineMode('detect');
+      editor().selectRefine(
+        session()
+          .features.slice(0, 3)
+          .map((f) => f.id),
+      );
+      present();
+      expect(session().features[0].curve).toBeDefined();
+      expect(session().features[0].curve).not.toBe(temporary);
+      expect(refineFailure(session())).toBeNull();
+    },
+  );
+
   it('keeps the original choice when two matching results change order during a drag', async () => {
     const { first, run } = await searchAlongCrest([0.7, 1.4]);
     editor().selectRefine([first, session().features[1].id]);
