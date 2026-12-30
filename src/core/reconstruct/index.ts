@@ -11,7 +11,7 @@ import { safePositions } from './guard';
 import { settleJoins } from './joins';
 import { fitJunctions } from './junctions';
 import { fitPosts } from './posts';
-import type { ReconstructionPreview } from './preview';
+import type { ReconstructionPreview } from '../refine-worker-preview';
 import { fitProfiles, releaseFragments } from './profiles';
 import { fitRelief, finishRelief } from './relief';
 import { fitRibbing } from './ribbing';

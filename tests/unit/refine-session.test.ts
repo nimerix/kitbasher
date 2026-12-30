@@ -15,6 +15,7 @@ import {
 import { MeshBVH } from 'three-mesh-bvh';
 import { pickRaycast, prepareEditedForPicking, type BvhRequest } from '../../src/core/bvh';
 import { runRefineRequest, type RefineRequest } from '../../src/core/refine-model';
+import { releaseIdleRefineWorker } from '../../src/core/refine-job';
 import { dismissNotification, requestTaskCancellation, useActivity } from '../../src/core/activity';
 import { editorCommands, undoTarget } from '../../src/core/commands';
 import { partMatrix, triangleCount } from '../../src/core/geometry';
@@ -101,6 +102,7 @@ const initial = useEditor.getState();
 afterEach(() => {
   job.failure = null;
   editor().cancelRefine();
+  releaseIdleRefineWorker();
   useEditor.setState(initial);
   useXR.setState({ session: null });
   useActivity.setState({ tasks: [], notifications: [] });

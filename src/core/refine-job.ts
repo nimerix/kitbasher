@@ -1,5 +1,5 @@
 import { createRefineWorker, refineWorkers as workers } from './refine-worker-pool';
-import { keepRefineWorker } from './reconstruct/preview';
+import { keepRefineWorker } from './refine-worker-preview';
 import type { CleanInput, CleanResult } from './refine-clean';
 import type { DetectOptions, RefineProposal } from './refine-detect';
 import type { SurfaceRequest } from './refine-surface';
@@ -19,7 +19,7 @@ const cancelled = () => new DOMException('Refine cancelled', 'AbortError');
 
 export const releaseIdleRefineWorker = workers.release;
 
-/** Drop the session's private scan and fit. Messages to this worker are
+/** Drop the session's private scan, fit and edge checks. Messages to this worker are
  * ordered, so a subsequent build cannot race ahead of the release. */
 export function finishRefineSession() {
   workers.notify({ type: 'release' });

@@ -11,6 +11,7 @@ import {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type RefineProposal, detectDefaults, detectFeatures } from '../../src/core/refine-detect';
 import { solveEdge } from '../../src/core/refine-edge';
+import { EdgeChecks } from '../../src/core/refine-edge-checks';
 import { buildRefineModelJob, detectRefineJob } from '../../src/core/refine-job';
 import * as refineMesh from '../../src/core/refine-mesh';
 import { buildRefineMesh, buildTopology } from '../../src/core/refine-mesh';
@@ -310,5 +311,44 @@ describe('keepSolvable', () => {
       keepSolvable(model, found, () => ++reports === 2 && controller.abort(), controller.signal),
     ).toThrow('cancelled');
     expect(reports).toBe(2);
+  });
+
+  it('still reports and honours cancellation between previously checked proposals', () => {
+    const model = buildRefineModel(refineModelInput(new BoxGeometry(), new Matrix4()));
+    const checks = new EdgeChecks();
+    const found: RefineProposal[] = [0, 1, 2].map((triangle) => {
+      const proposal: RefineProposal = {
+        type: 'edge',
+        input: {
+          segments: [
+            {
+              kind: 'line',
+              points: [
+                { triangle, position: [0, 0, 0] },
+                { triangle, position: [1, 0, 0] },
+              ],
+            },
+          ],
+          closed: false,
+          joints: [],
+          width: null,
+          strength: 1,
+        },
+      };
+      checks.check(proposal.input, () => triangle !== 1);
+      return proposal;
+    });
+    const copy = structuredClone(found);
+    const kept = keepSolvable(model, copy, () => {}, undefined, checks);
+    expect(kept).toHaveLength(2);
+    expect(kept[0]).toBe(copy[0]);
+    expect(kept[1]).toBe(copy[2]);
+    const controller = new AbortController();
+    const report = vi.fn(() => controller.abort());
+    expect(() => keepSolvable(model, found, report, controller.signal, checks)).toThrow(
+      'cancelled',
+    );
+    expect(report).toHaveBeenCalledOnce();
+    expect(report.mock.calls[0]).toEqual([0.7 + 0.3 / 3]);
   });
 });

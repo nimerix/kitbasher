@@ -1,13 +1,13 @@
 /// <reference lib="webworker" />
-import { reconstructionPreview } from './reconstruct/preview';
+import { refineWorkerPreview } from './refine-worker-preview';
 import { type RefineRequest, buffersOf, runRefineRequest } from './refine-model';
 
-let preview = reconstructionPreview();
+let preview = refineWorkerPreview();
 self.onmessage = ({ data }: MessageEvent<RefineRequest | { type: 'release' }>) => {
   // A control message never replies. The next job can already have installed
   // its own response handler by the time this runs.
   if (data.type === 'release') {
-    preview = reconstructionPreview();
+    preview = refineWorkerPreview();
     return;
   }
   try {
@@ -19,6 +19,7 @@ self.onmessage = ({ data }: MessageEvent<RefineRequest | { type: 'release' }>) =
     );
     self.postMessage({ result }, { transfer: buffersOf(result) });
   } catch (error) {
+    preview = refineWorkerPreview();
     self.postMessage({ error: (error as Error).message });
   }
 };

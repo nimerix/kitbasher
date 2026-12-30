@@ -1,5 +1,5 @@
 import { remapTriangles } from './refine-cut';
-import type { ReconstructionPreview } from './reconstruct/preview';
+import type { ReconstructionPreview } from './refine-worker-preview';
 import { reconstruct } from './reconstruct';
 import {
   type RefineMesh,
