@@ -390,6 +390,10 @@ export const beginRefinePointer = (event: ThreeEvent<PointerEvent>, partId: stri
 export const beginRefinePaint = (event: ThreeEvent<PointerEvent>, partId: string) =>
   painter?.(event, partId) ?? false;
 
+/** Releasing a second pointer must leave the first one's live paint stroke intact. */
+export const paintingRefineWithAnotherPointer = (pointerId: number) =>
+  gesture?.kind === 'paint' && !gesture.waiting && gesture.pointer !== pointerId;
+
 /** Whether the click under way ends a Refine gesture rather than picks. */
 export const endingRefinePointer = () => swallowing;
 
