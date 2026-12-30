@@ -20,7 +20,12 @@ function expectSameGeometry(actual: BufferGeometry, expected: BufferGeometry) {
     expect(!!a, `${name} present`).toBe(!!b);
     if (!a || !b) continue;
     expect(a.count, `${name} count`).toBe(b.count);
-    expect(Array.from(a.array as Float32Array), name).toEqual(Array.from(b.array as Float32Array));
+    // Keep signed-zero checks without boxing millions of floats for a deep diff.
+    const left = a.array;
+    const right = b.array;
+    expect(left.length, name).toBe(right.length);
+    for (let i = 0; i < left.length; i++)
+      if (!Object.is(left[i], right[i])) expect(left[i], `${name}[${i}]`).toBe(right[i]);
   }
 }
 

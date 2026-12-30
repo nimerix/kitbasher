@@ -13,6 +13,11 @@ const units: Record<string, number> = {
   meter: 1000,
 };
 
+function unitFactor(model: Element) {
+  const unit = model.getAttribute('unit');
+  return unit && Object.hasOwn(units, unit) ? units[unit] : 1;
+}
+
 const open = '<mesh>';
 const close = '</mesh>';
 
@@ -23,7 +28,13 @@ function countTags(text: string, start: number, end: number) {
   return count;
 }
 
-function readMesh(text: string) {
+interface MeshData {
+  positions: Float32Array;
+  indices: Uint32Array;
+  geometry?: BufferGeometry;
+}
+
+function readMesh(text: string): MeshData | undefined {
   // Consume the entire body, allowing only XML whitespace between plain tags.
   const start = /^<mesh>[ \t\r\n]*<vertices>[ \t\r\n]*/.exec(text)?.[0].length;
   const mid = text.indexOf('</vertices>');
@@ -71,10 +82,18 @@ function readMesh(text: string) {
     }
   }
   if (triangle.lastIndex !== end) return;
-  return new BufferGeometry()
+  return { positions, indices };
+}
+
+// Distinct resources own independent buffers, even when their XML is identical.
+function buildGeometry(data: MeshData) {
+  if (data.geometry) return data.geometry.clone();
+  const { positions, indices } = data;
+  data.geometry = new BufferGeometry()
     .setAttribute('position', new BufferAttribute(positions, 3))
     .setAttribute('normal', new BufferAttribute(computedNormals(positions, indices), 3))
     .setIndex(new BufferAttribute(indices, 1));
+  return data.geometry;
 }
 
 function plain(node: Element | undefined, name: string, ...attributes: string[]): node is Element {
@@ -158,27 +177,33 @@ function simpleModel(text: string) {
     if (index === undefined) return;
     const transform = item
       .getAttribute('transform')
-      ?.split(' ')
+      ?.split(/[ \t\r\n]+/)
+      .filter(Boolean)
       .map((s) => (/^[-+0-9.eE]+$/.test(s) ? Number(s) : NaN));
     if (transform && (transform.length !== 12 || !transform.every(Number.isFinite))) return;
     placements.push({ index, transform });
   }
 
-  // Only decode after the entire object list and build are known to be plain.
-  const parsed = new Map<string, BufferGeometry>();
-  const geometries: BufferGeometry[] = [];
+  // A late unsupported face sends the entire archive to Three. Validate every
+  // numeric list before allocating normals or copying any repeated objects.
+  const parsed = new Map<string, MeshData>();
+  const resourceData: MeshData[] = [];
   for (const body of meshes) {
-    // Distinct resources own independent buffers. Items of one resource share them.
-    const previous = parsed.get(body);
-    const geometry = previous ? previous.clone() : readMesh(body);
-    if (!geometry) return;
-    if (!previous) parsed.set(body, geometry);
-    geometries.push(geometry);
+    let data = parsed.get(body);
+    if (!data) {
+      data = readMesh(body);
+      if (!data) return;
+      parsed.set(body, data);
+    }
+    resourceData.push(data);
   }
+  // Repeated items of one resource share the same geometry.
+  const geometries = new Array<BufferGeometry>(meshes.length);
   const root = new Group();
   const material = new MeshStandardMaterial();
   for (const { index, transform: t } of placements) {
-    const mesh = new Mesh(geometries[index], material);
+    const geometry = (geometries[index] ??= buildGeometry(resourceData[index]));
+    const mesh = new Mesh(geometry, material);
     mesh.name = nodes[index].getAttribute('name') ?? '';
     const group = new Group().add(mesh);
     if (t) {
@@ -198,7 +223,7 @@ function simpleModel(text: string) {
     }
     root.add(group);
   }
-  return root;
+  return { root, factor: unitFactor(model), ownsBuffers: true };
 }
 
 function singleModelRelationship(text: string, name: string) {
@@ -220,6 +245,58 @@ function singleModelRelationship(text: string, name: string) {
   );
 }
 
+// Three reads the first .model target in the package relationships. A submodel
+// can precede that entry in the archive and use a different physical unit.
+function mainModel(names: string[], rels: string | undefined) {
+  if (names.length === 1) return names[0];
+  if (rels) {
+    const doc = new DOMParser().parseFromString(rels, 'application/xml');
+    for (const node of doc.querySelectorAll('Relationship')) {
+      const target = node.getAttribute('Target');
+      if (target && /\.model$/i.test(target)) return target.slice(1);
+    }
+  }
+  return names.filter((name) => /^3D\/[^/]+\.model$/.test(name)).at(-1);
+}
+
+// Three does not expose the unit after parsing. Read only the model start
+// tag, skipping comments and processing instructions that can contain markup.
+// A literal '<' cannot occur in an XML attribute, even inside quotes.
+function generalUnit(bytes: Uint8Array) {
+  const lt = 60,
+    gt = 62;
+  let at = bytes.indexOf(lt);
+  while (at >= 0) {
+    const tag = strFromU8(bytes.subarray(at, at + 6));
+    if (tag === '<model') {
+      const end = bytes.indexOf(lt, at + 1);
+      if (end < 0) break;
+      const xml = strFromU8(bytes.subarray(at, end)) + '</model>';
+      return unitFactor(new DOMParser().parseFromString(xml, 'application/xml').documentElement);
+    }
+    if (tag === '<!DOCT') {
+      // A bare declaration has no effect on units. A subset may define them.
+      const end = bytes.indexOf(gt, at + 1);
+      if (
+        end < 0 ||
+        !/^<!DOCTYPE[ \t\r\n]+model[ \t\r\n]*>$/.test(strFromU8(bytes.subarray(at, end + 1)))
+      )
+        throw new Error('The 3MF has an unsupported document type declaration.');
+      at = bytes.indexOf(lt, end + 1);
+      continue;
+    }
+    const instruction = tag.startsWith('<?');
+    if (!instruction && !tag.startsWith('<!--')) break;
+    // Look for the whole closing delimiter (?> or -->), not just a '>'.
+    do {
+      at = bytes.indexOf(gt, at + 1);
+      if (at < 0) return 1;
+    } while (instruction ? bytes[at - 1] !== 63 : bytes[at - 1] !== 45 || bytes[at - 2] !== 45);
+    at = bytes.indexOf(lt, at + 1);
+  }
+  return 1;
+}
+
 export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relationships: string) {
   // Count entries before unzipSync collapses duplicate names.
   let models = 0,
@@ -239,26 +316,39 @@ export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relations
       return true;
     },
   });
-  const rels = entries['_rels/.rels'] && strFromU8(entries['_rels/.rels']);
+  // Only multi-model packages need an oversized relationship file to choose
+  // their physical unit. Keep the small-header limit for the plain reader.
+  let packageRels = entries['_rels/.rels'];
   delete entries['_rels/.rels'];
-  const name = Object.keys(entries)[0];
-  const model = entries[name];
-  const unit =
-    model &&
-    strFromU8(model.subarray(0, 4096)).match(/<model\b[^>]*\bunit\s*=\s*["']([^"']+)["']/i)?.[1];
+  if (!packageRels && models > 1) {
+    packageRels = unzipSync(new Uint8Array(buffer), {
+      filter: ({ name, originalSize }) => {
+        if (name !== '_rels/.rels') return false;
+        if (originalSize > maxTextBytes)
+          throw new ImportLimit('has too much 3MF relationship data to read.');
+        return true;
+      },
+    })['_rels/.rels'];
+  }
+  const rels = packageRels && strFromU8(packageRels);
+  const name = mainModel(Object.keys(entries), rels);
+  const model = name && entries[name];
   if (
+    name &&
+    model &&
     models === 1 &&
     relationshipFiles === 1 &&
     /^3D\/[^/]+\.model$/.test(name) &&
     rels &&
     ((name === '3D/3dmodel.model' && rels === relationships) || singleModelRelationship(rels, name))
   ) {
-    const root = simpleModel(strFromU8(model));
-    if (root) return { root, factor: units[unit ?? ''] ?? 1, ownsBuffers: true };
+    const simple = simpleModel(strFromU8(model));
+    if (simple) return simple;
   }
+  const factor = model ? generalUnit(model) : 1;
   return {
     root: new ThreeMFLoader().parse(buffer),
-    factor: units[unit ?? ''] ?? 1,
+    factor,
     ownsBuffers: false,
   };
 }

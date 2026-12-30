@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { BufferAttribute, BufferGeometry, Sphere, Vector3 } from 'three';
-import { strToU8, zipSync } from 'fflate';
+import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
+import { DOMParser } from 'linkedom';
 import { export3mf, exportGlb, importModels } from '../../src/core/files';
 import { exceedsDrawLimit, maxBufferBytes } from '../../src/core/geometry';
 import { blobParts } from '../../src/core/scene-file';
@@ -141,6 +142,55 @@ describe('rebasing imported meshes', () => {
     ).toEqual([-1, -2, 0]);
   });
 
+  it.each([
+    ['rounded offsets', [0.1, 0, 0, 100, 0, 0, 0.1, 1, 0]],
+    ['a centered diagonal', [-1, -1, -1, 1, 1, 1, -1, 1, -1]],
+  ] as const)('keeps every stored vertex within the cached bounds for %s', async (_, points) => {
+    const data = oneTriangleStl();
+    const view = new DataView(data);
+    points.forEach((value, i) => view.setFloat32(84 + 12 + i * 4, value, true));
+    const [{ geometry }] = await importModels([new File([data], 'bounds.stl')], options);
+    const position = geometry.getAttribute('position');
+    const box = geometry.boundingBox!.clone();
+    const sphere = geometry.boundingSphere!;
+    for (let i = 0; i < position.count; i++) {
+      const point = new Vector3().fromBufferAttribute(position, i);
+      expect(box.containsPoint(point)).toBe(true);
+      expect(sphere.containsPoint(point)).toBe(true);
+    }
+    geometry.computeBoundingBox();
+    expect(box.equals(geometry.boundingBox!)).toBe(true);
+  });
+
+  it('keeps the farthest interleaved glTF vertex inside the bounding sphere', async () => {
+    vi.stubGlobal('ProgressEvent', Event);
+    const data = new Float32Array([-1, -1, -1, 42, 1, 1, 1, 42, -1, 1, -1, 42]);
+    const byteLength = data.byteLength;
+    const uri =
+      'data:application/octet-stream;base64,' + Buffer.from(data.buffer).toString('base64');
+    const json = JSON.stringify({
+      asset: { version: '2.0' },
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      buffers: [{ byteLength, uri }],
+      bufferViews: [{ buffer: 0, byteStride: 16, byteLength }],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          type: 'VEC3',
+          count: 3,
+          min: [-1, -1, -1],
+          max: [1, 1, 1],
+        },
+      ],
+    });
+    const [{ geometry }] = await importModels([new File([json], 'interleaved.gltf')], options);
+    expect(geometry.getAttribute('position')).toHaveProperty('isInterleavedBufferAttribute', true);
+    expect(geometry.boundingSphere!.containsPoint(new Vector3(-1, -1, -1))).toBe(true);
+  });
+
   it('leaves normals untouched', async () => {
     const data = oneTriangleStl();
     new DataView(data).setFloat32(84 + 8, 1, true);
@@ -173,6 +223,34 @@ const partOf = (geometry: BufferGeometry, id = 'part') =>
   }) as Part;
 const scene = (parts: Part[]) =>
   ({ name: 'Scene', parts, joints: [], constraints: [] }) as unknown as SceneDocument;
+
+it.each([
+  ['NaN', ''],
+  ['1e308', ''],
+  ['1e308', '<!-- general -->'],
+])(
+  'rejects nonfinite transforms before or after centering a 3MF with offset %s %s',
+  async (offset, suffix) => {
+    vi.stubGlobal('DOMParser', DOMParser);
+    const geometry = new BufferGeometry().setAttribute(
+      'position',
+      new BufferAttribute(new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), 3),
+    );
+    const parts = [partOf(geometry)];
+    const entries = unzipSync(export3mf(scene(parts), parts));
+    const key = '3D/3dmodel.model';
+    entries[key] = strToU8(
+      strFromU8(entries[key]).replace(
+        /transform="[^"]+"/,
+        `transform="1 0 0 0 1 0 0 0 1 ${offset} 0 0"`,
+      ) + suffix,
+    );
+    const file = new File([zipSync(entries).slice()], 'invalid.3mf');
+    await expect(importModels([file], { ...options, center: true })).rejects.toThrow(
+      'invalid.3mf contains an invalid transform',
+    );
+  },
+);
 
 describe('export limits', () => {
   // 12 bytes per vertex, so this is just past the 2 GiB the exporter can read back.

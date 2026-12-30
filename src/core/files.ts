@@ -8,6 +8,7 @@ import {
   Mesh,
   MeshStandardMaterial,
   Object3D,
+  Quaternion,
   Sphere,
   Vector3,
 } from 'three';
@@ -19,7 +20,6 @@ import {
   isMirrored,
   partMatrix,
   sceneBounds,
-  transformFromMatrix,
   triangleCount,
   uid,
 } from './geometry';
@@ -130,6 +130,10 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
     geometry.computeBoundingBox();
     const center = geometry.boundingBox!.getCenter(new Vector3());
     geometry.translate(-center.x, -center.y, -center.z);
+    // Three already took the square root here. Allow for rounding down when
+    // Sphere.containsPoint squares it again, as on interleaved glTF meshes.
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+    geometry.boundingSphere!.radius *= 1 + Number.EPSILON;
     return center;
   }
   // Three's per-vertex accessors and bounds took 4 s here on 48 million triangles.
@@ -156,17 +160,30 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
     }
   } else {
     for (let i = 0; i < values.length; i += 3) {
-      const x = (values[i] -= center.x);
-      const y = (values[i + 1] -= center.y);
-      const z = (values[i + 2] -= center.z);
-      const distance = x * x + y * y + z * z;
-      if (distance > radiusSquared) radiusSquared = distance;
+      // Measure the same Float32 coordinates that the renderer will see.
+      const x = Math.fround(values[i] - center.x);
+      const y = Math.fround(values[i + 1] - center.y);
+      const z = Math.fround(values[i + 2] - center.z);
+      values[i] = x;
+      values[i + 1] = y;
+      values[i + 2] = z;
+      radiusSquared = Math.max(radiusSquared, x * x + y * y + z * z);
     }
+    // Subtraction and rounding are monotone, so these remain the extrema.
+    for (const end of [min, max])
+      end.set(
+        Math.fround(end.x - center.x),
+        Math.fround(end.y - center.y),
+        Math.fround(end.z - center.z),
+      );
   }
-  min.sub(center);
-  max.sub(center);
   geometry.boundingBox = box;
-  geometry.boundingSphere = new Sphere(new Vector3(), Math.sqrt(radiusSquared));
+  const radius = Math.sqrt(radiusSquared);
+  // Sphere.containsPoint squares the radius, which can round below the maximum.
+  geometry.boundingSphere = new Sphere(
+    new Vector3(),
+    radius * radius < radiusSquared ? radius * (1 + Number.EPSILON) : radius,
+  );
   return center;
 }
 
@@ -236,6 +253,12 @@ export async function importModels(
     const correction = new Matrix4().makeScale(factor, factor, factor);
     if (up === 'z') correction.multiply(new Matrix4().makeRotationX(-Math.PI / 2));
     root.updateMatrixWorld(true);
+    // Reuse transform scratch space across all instances in this file.
+    const placement = new Matrix4();
+    const offset = new Matrix4();
+    const position = new Vector3();
+    const rotation = new Quaternion();
+    const scale = new Vector3();
     let meshIndex = 0;
     // Instances of one mesh stay one mesh, as a GLB of 10,000 bolts could not fit otherwise.
     const rebased = new Map<BufferGeometry, { geometry: BufferGeometry; center: Vector3 }>();
@@ -265,27 +288,29 @@ export async function importModels(
         object.name ||
         object.parent?.name ||
         `${file.name.replace(/\.[^.]+$/, '')}${meshIndex ? ` ${meshIndex + 1}` : ''}`;
+      placement
+        .multiplyMatrices(correction, object.matrixWorld)
+        .multiply(offset.makeTranslation(center))
+        .decompose(position, rotation, scale);
       const part: Part = {
         id: uid(),
         name,
         geometry,
-        position: [0, 0, 0],
-        quaternion: [0, 0, 0, 1],
-        scale: [1, 1, 1],
+        position: position.toArray(),
+        quaternion: rotation.toArray(),
+        scale: scale.toArray(),
         color: `#${color}`,
         visible: true,
         locked: false,
         source: file.name,
       };
-      results.push(
-        transformFromMatrix(
-          part,
-          correction
-            .clone()
-            .multiply(object.matrixWorld)
-            .multiply(new Matrix4().makeTranslation(center.x, center.y, center.z)),
-        ),
-      );
+      if (
+        !part.position.every(Number.isFinite) ||
+        !part.quaternion.every(Number.isFinite) ||
+        !part.scale.every(Number.isFinite)
+      )
+        throw new Error(`${file.name} contains an invalid transform for ${name}.`);
+      results.push(part);
       meshIndex++;
     });
   }
@@ -294,7 +319,11 @@ export async function importModels(
     const bounds = sceneBounds(results),
       center = bounds.getCenter(new Vector3());
     const offset = new Vector3(-center.x, -bounds.min.y, -center.z);
-    for (const part of results) part.position = new Vector3(...part.position).add(offset).toArray();
+    for (const part of results) {
+      part.position = new Vector3(...part.position).add(offset).toArray();
+      if (!part.position.every(Number.isFinite))
+        throw new Error(`${part.source} contains an invalid transform for ${part.name}.`);
+    }
   }
   return results;
 }
