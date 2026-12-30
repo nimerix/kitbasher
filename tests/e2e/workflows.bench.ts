@@ -1,6 +1,9 @@
 import { expect, test } from '@playwright/test';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
+import { strToU8, zipSync } from 'fflate';
+import { SphereGeometry } from 'three';
+import { mergeVertices } from 'three/addons/utils/BufferGeometryUtils.js';
 import { lightingScene } from './helpers/lighting';
 import type { BinarySceneHeader, Part, SceneDocument, Vec3 } from '../../src/core/types';
 
@@ -146,6 +149,84 @@ test('saves, restores and exchanges full models in Chrome', async ({ page }) => 
     return { samples, sizes };
   });
   console.log(JSON.stringify(result.sizes));
+  report(result.samples);
+});
+
+test('imports a plain external 3MF through the rendered frame', async ({ page }) => {
+  // Generate independently of the Kitbasher writer, outside the timed path.
+  const sphere = mergeVertices(
+    new SphereGeometry(20, 256, 201).deleteAttribute('normal').deleteAttribute('uv'),
+  );
+  const positions = sphere.attributes.position;
+  const index = sphere.index!.array;
+  const lines = [
+    '<model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02">',
+    '<resources><object type="model" id="42" name="Globe"><mesh>',
+    '<vertices>',
+  ];
+  for (let v = 0; v < positions.count; v++)
+    lines.push(
+      `  <vertex x="${positions.getX(v)}" y="${positions.getY(v)}" z="${positions.getZ(v)}" />`,
+    );
+  lines.push('</vertices>', '<triangles>');
+  for (let i = 0; i < index.length; i += 3)
+    lines.push(`  <triangle v1="${index[i]}" v2="${index[i + 1]}" v3="${index[i + 2]}" />`);
+  lines.push(
+    '</triangles>',
+    '</mesh></object></resources>',
+    '<build><item objectid="42"/></build></model>',
+  );
+  sphere.dispose();
+  const bytes = zipSync({
+    '[Content_Types].xml': strToU8(
+      '<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="model" ContentType="application/vnd.ms-package.3dmanufacturing-3dmodel+xml"/></Types>',
+    ),
+    '_rels/.rels': strToU8(
+      '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="model" Type="http://schemas.microsoft.com/3dmanufacturing/2013/01/3dmodel" Target="/3D/3dmodel.model"/></Relationships>',
+    ),
+    '3D/3dmodel.model': strToU8(lines.join('\n')),
+  });
+  await page.route('**/globe.3mf', (route) => route.fulfill({ body: Buffer.from(bytes) }));
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, commit, drawMesh, gl, part }) => {
+    const api: typeof import('../../src/core/files') = (window as any).__workflows;
+    const file = new File([await (await fetch('/globe.3mf')).blob()], 'globe.3mf');
+    const samples: Record<string, number[]> = {};
+    const signatures = new Set<string>();
+    for (let run = 0; run <= 7; run++) {
+      editor().setScene({ name: 'Import', parts: [], joints: [] });
+      await commit();
+      const start = performance.now();
+      const record = (name: string) =>
+        (samples[name + (run ? '' : 'First')] ??= []).push(performance.now() - start);
+      const parts = await api.importModels([file], { units: 'auto', up: 'auto', center: true });
+      record('external3mfImport');
+      const { id, geometry, name, position, quaternion, scale, color } = parts[0];
+      if (parts.length !== 1 || name !== 'Globe' || geometry.index?.count !== 307200)
+        throw Error('3MF import changed the model');
+      editor().addParts(parts);
+      while (!part(id)) await new Promise<void>((done) => requestAnimationFrame(() => done()));
+      const mesh = part(id);
+      if (mesh.geometry !== geometry) throw Error('Missing imported mesh');
+      drawMesh(mesh);
+      record('external3mfFrame');
+      const hashes = [];
+      for (const { array } of [
+        geometry.index,
+        geometry.attributes.position,
+        geometry.attributes.normal,
+      ]) {
+        const bytes = new Uint8Array(array.buffer, array.byteOffset, array.byteLength).slice();
+        const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
+        hashes.push(Array.from(digest, (b) => b.toString(16).padStart(2, '0')).join(''));
+      }
+      signatures.add(JSON.stringify([position, quaternion, scale, color, ...hashes]));
+    }
+    if (signatures.size !== 1) throw Error('Inconsistent 3MF imports');
+    return { samples, signature: [...signatures][0], error: gl.getError() };
+  });
+  expect(result.error).toBe(0);
+  console.log(JSON.stringify({ external3mf: result.signature }));
   report(result.samples);
 });
 
@@ -1217,7 +1298,7 @@ test('loads a visible scan through picking and Auto display preparation', async 
   test.setTimeout(180_000);
   const scene = await lightingScene(page, 'sample');
   const result = await scene.evaluate(
-    async ({ editor, commit, draw, root, part, gl, useDisplayPerformance }) => {
+    async ({ editor, commit, drawMesh, root, part, gl, useDisplayPerformance }) => {
       const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
       const api: typeof import('../../src/core/files') = (window as any).__workflows;
       const n = 256;
@@ -1232,22 +1313,6 @@ test('loads a visible scan through picking and Auto display preparation', async 
       fixture.geometry.dispose();
       const samples: Record<string, number[]> = {};
       const frame = () => new Promise<void>((done) => requestAnimationFrame(() => done()));
-      const pixel = new Uint8Array(4);
-      const flush = (mesh: ReturnType<typeof part>) => {
-        let drawn = false;
-        const previous = mesh.onAfterRender;
-        mesh.onAfterRender = function (...args) {
-          if (args[2] === root.camera) drawn = true;
-          previous.apply(this, args);
-        };
-        try {
-          draw();
-          gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
-        } finally {
-          mesh.onAfterRender = previous;
-        }
-        if (!drawn) throw Error('Missing scan in the rendered frame');
-      };
       const signature: string[] = [];
       const digests = new Set<string>();
       useDisplayPerformance.setState({ detail: 'auto' });
@@ -1275,12 +1340,12 @@ test('loads a visible scan through picking and Auto display preparation', async 
           const mesh = part(added.id);
           if (!mesh) continue;
           if (!first) {
-            flush(mesh);
+            drawMesh(mesh);
             record('scanVisible');
             first = true;
           }
           if (!picked && source.boundsTree) {
-            flush(mesh);
+            drawMesh(mesh);
             const ray = root.raycaster;
             ray.ray.origin.set(0.13, 0.46, 110).applyMatrix4(mesh.matrixWorld);
             ray.ray.direction.set(0, 0, -1).transformDirection(mesh.matrixWorld);
@@ -1291,7 +1356,7 @@ test('loads a visible scan through picking and Auto display preparation', async 
             signature.push(JSON.stringify([hit.faceIndex, ...hit.point.toArray()]));
           }
           if (!moving && mesh.geometry !== source) {
-            flush(mesh);
+            drawMesh(mesh);
             if (
               !mesh.geometry.index?.count ||
               mesh.geometry.index.count >= source.attributes.position.count
