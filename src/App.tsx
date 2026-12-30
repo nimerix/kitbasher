@@ -142,14 +142,24 @@ export default function App() {
     if (!files.length || editor.busy) return;
     if (files.length === 1 && files[0].name.toLowerCase().endsWith('.kitbash')) {
       editor.setBusy('Opening scene…');
+      let percent = -1;
+      let frame: number | undefined;
       try {
-        const scene = await readSceneFile(files[0], (fraction) =>
-          editor.setBusy(`Opening scene… ${Math.round(fraction * 100)}%`),
-        );
+        const scene = await readSceneFile(files[0], (fraction) => {
+          // A frame can decode thousands of mesh sections. Publish only the latest percentage.
+          const next = Math.round(fraction * 100);
+          if (next === percent) return;
+          percent = next;
+          frame ??= requestAnimationFrame(() => {
+            frame = undefined;
+            editor.setBusy(`Opening scene… ${percent}%`);
+          });
+        });
         setPendingScene({ scene, id: ++openRequestId.current });
       } catch (error) {
         editor.notify((error as Error).message, 'error');
       } finally {
+        if (frame !== undefined) cancelAnimationFrame(frame);
         editor.setBusy(null);
       }
     } else {

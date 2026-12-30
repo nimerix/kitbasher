@@ -62,7 +62,7 @@ export function Header({ openScene }: { openScene: () => void }) {
   useEditor((state) => state.isolated);
   useEditor((state) => state.view.isolation);
   useEditor((state) => state.clipboard);
-  useEditor((state) => state.busy);
+  const busy = useEditor((state) => !!state.busy);
   useEditor((state) => state.paintHistory);
   usePreferences((state) => state.keybindings);
   const partColors = useEditor((state) => state.view.partColors);
@@ -182,7 +182,10 @@ export function Header({ openScene }: { openScene: () => void }) {
                         </button>
                       ) : null}
                       {!liveSession ? (
-                        <button onClick={() => act(() => useDrive.setState({ dialogOpen: true }))}>
+                        <button
+                          disabled={busy}
+                          onClick={() => act(() => useDrive.setState({ dialogOpen: true }))}
+                        >
                           <Cloud size={14} />
                           Google Drive…
                         </button>
@@ -344,7 +347,7 @@ export function Header({ openScene }: { openScene: () => void }) {
         <ActivityCenter />
         <WhatsNew />
         <div className="header-divider" />
-        <DriveButton />
+        <DriveButton disabled={busy} />
         {!driveFile ? (
           <button
             className="button secondary save-button"
