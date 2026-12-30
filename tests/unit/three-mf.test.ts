@@ -252,6 +252,39 @@ it('leaves mixed mesh tag layouts to one full XML parse', async () => {
   expect(parser.mock.calls.filter(([xml]) => xml.includes('<triangle '))).toHaveLength(1);
 });
 
+it('builds normals only for used mesh bodies and shares geometry only within a resource', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const normals = vi.spyOn(arrays, 'computedNormals');
+  const entries = archive(copies());
+  entries[path] = strToU8(
+    strFromU8(entries[path]).replace(
+      /<build>.*<\/build>/,
+      '<build><item objectid="2"/><item objectid="1"/><item objectid="2"/></build>',
+    ),
+  );
+  const [a, b, same] = await read(entries);
+  expect(normals).toHaveBeenCalledOnce();
+  expect(a.geometry).toBe(same.geometry);
+  expect(a.geometry.attributes.position.array).not.toBe(b.geometry.attributes.position.array);
+  expect(binaryGeometry(a.geometry)).toEqual(binaryGeometry(b.geometry));
+});
+
+it('defers geometry normals until the last numeric list is known to be plain', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const entries = external();
+  const expected = (await read(entries)).map(inspect);
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');
+  const normals = vi.spyOn(arrays, 'computedNormals');
+  const xml = strFromU8(entries[path]);
+  const last = xml.lastIndexOf('<triangle ');
+  entries[path] = strToU8(
+    xml.slice(0, last) + xml.slice(last).replace(/v1="(\d+)" v2="(\d+)"/, 'v2="$2" v1="$1"'),
+  );
+  expect((await read(entries)).map(inspect)).toEqual(expected);
+  expect(general).toHaveBeenCalledOnce();
+  expect(normals).not.toHaveBeenCalled();
+});
+
 it('uses Three for material properties or composite objects', async () => {
   vi.stubGlobal('DOMParser', DOMParser);
   const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');

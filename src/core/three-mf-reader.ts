@@ -28,7 +28,13 @@ function countTags(text: string, start: number, end: number) {
   return count;
 }
 
-function readMesh(text: string) {
+interface MeshData {
+  positions: Float32Array;
+  indices: Uint32Array;
+  geometry?: BufferGeometry;
+}
+
+function readMesh(text: string): MeshData | undefined {
   // Consume the entire body, allowing only XML whitespace between plain tags.
   const start = /^<mesh>[ \t\r\n]*<vertices>[ \t\r\n]*/.exec(text)?.[0].length;
   const mid = text.indexOf('</vertices>');
@@ -76,10 +82,18 @@ function readMesh(text: string) {
     }
   }
   if (triangle.lastIndex !== end) return;
-  return new BufferGeometry()
+  return { positions, indices };
+}
+
+// Distinct resources own independent buffers, even when their XML is identical.
+function buildGeometry(data: MeshData) {
+  if (data.geometry) return data.geometry.clone();
+  const { positions, indices } = data;
+  data.geometry = new BufferGeometry()
     .setAttribute('position', new BufferAttribute(positions, 3))
     .setAttribute('normal', new BufferAttribute(computedNormals(positions, indices), 3))
     .setIndex(new BufferAttribute(indices, 1));
+  return data.geometry;
 }
 
 function plain(node: Element | undefined, name: string, ...attributes: string[]): node is Element {
@@ -170,21 +184,26 @@ function simpleModel(text: string) {
     placements.push({ index, transform });
   }
 
-  // Only decode after the entire object list and build are known to be plain.
-  const parsed = new Map<string, BufferGeometry>();
-  const geometries: BufferGeometry[] = [];
+  // A late unsupported face sends the entire archive to Three. Validate every
+  // numeric list before allocating normals or copying any repeated objects.
+  const parsed = new Map<string, MeshData>();
+  const resourceData: MeshData[] = [];
   for (const body of meshes) {
-    // Distinct resources own independent buffers. Items of one resource share them.
-    const previous = parsed.get(body);
-    const geometry = previous ? previous.clone() : readMesh(body);
-    if (!geometry) return;
-    if (!previous) parsed.set(body, geometry);
-    geometries.push(geometry);
+    let data = parsed.get(body);
+    if (!data) {
+      data = readMesh(body);
+      if (!data) return;
+      parsed.set(body, data);
+    }
+    resourceData.push(data);
   }
+  // Repeated items of one resource share the same geometry.
+  const geometries = new Array<BufferGeometry>(meshes.length);
   const root = new Group();
   const material = new MeshStandardMaterial();
   for (const { index, transform: t } of placements) {
-    const mesh = new Mesh(geometries[index], material);
+    const geometry = (geometries[index] ??= buildGeometry(resourceData[index]));
+    const mesh = new Mesh(geometry, material);
     mesh.name = nodes[index].getAttribute('name') ?? '';
     const group = new Group().add(mesh);
     if (t) {
