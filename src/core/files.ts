@@ -156,17 +156,31 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
     }
   } else {
     for (let i = 0; i < values.length; i += 3) {
-      const x = (values[i] -= center.x);
-      const y = (values[i + 1] -= center.y);
-      const z = (values[i + 2] -= center.z);
+      // Assignment returns a double, but the renderer sees the rounded Float32.
+      values[i] -= center.x;
+      values[i + 1] -= center.y;
+      values[i + 2] -= center.z;
+      const x = values[i],
+        y = values[i + 1],
+        z = values[i + 2];
       const distance = x * x + y * y + z * z;
       if (distance > radiusSquared) radiusSquared = distance;
     }
+    // Subtraction and rounding are monotone, so these remain the extrema.
+    for (const end of [min, max])
+      end.set(
+        Math.fround(end.x - center.x),
+        Math.fround(end.y - center.y),
+        Math.fround(end.z - center.z),
+      );
   }
-  min.sub(center);
-  max.sub(center);
   geometry.boundingBox = box;
-  geometry.boundingSphere = new Sphere(new Vector3(), Math.sqrt(radiusSquared));
+  const radius = Math.sqrt(radiusSquared);
+  // Sphere.containsPoint squares the radius, which can round below the maximum.
+  geometry.boundingSphere = new Sphere(
+    new Vector3(),
+    radius * radius < radiusSquared ? radius * (1 + Number.EPSILON) : radius,
+  );
   return center;
 }
 
@@ -277,15 +291,20 @@ export async function importModels(
         locked: false,
         source: file.name,
       };
-      results.push(
-        transformFromMatrix(
-          part,
-          correction
-            .clone()
-            .multiply(object.matrixWorld)
-            .multiply(new Matrix4().makeTranslation(center.x, center.y, center.z)),
-        ),
+      const placed = transformFromMatrix(
+        part,
+        correction
+          .clone()
+          .multiply(object.matrixWorld)
+          .multiply(new Matrix4().makeTranslation(center.x, center.y, center.z)),
       );
+      if (
+        !placed.position.every(Number.isFinite) ||
+        !placed.quaternion.every(Number.isFinite) ||
+        !placed.scale.every(Number.isFinite)
+      )
+        throw new Error(`${file.name} contains an invalid transform for ${name}.`);
+      results.push(placed);
       meshIndex++;
     });
   }
