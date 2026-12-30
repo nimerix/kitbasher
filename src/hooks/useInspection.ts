@@ -3,7 +3,13 @@ import { packedVectors } from '../core/mesh-arrays';
 import { partMatrix } from '../core/geometry';
 import type { Part } from '../core/types';
 import { useEditor } from '../core/store';
-import { InspectionCache, inspectionInput } from '../core/inspection-cache';
+import { idleWorker } from '../core/idle-worker';
+import {
+  canReuseInspectionWorker,
+  InspectionCache,
+  inspectionInput,
+  inspectionMeshBytes,
+} from '../core/inspection-cache';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from '../core/activity';
 import type {
   InspectionMesh,
@@ -11,6 +17,35 @@ import type {
   InspectionResponse,
   InspectionResult,
 } from '../core/inspection-types';
+
+const inspections = idleWorker();
+const unreadable = 'The inspection worker returned an unreadable result.';
+
+function completeResult(result: InspectionResult, parts: number) {
+  const overlay = (mesh: { positions: Float32Array }) => mesh?.positions instanceof Float32Array;
+  return (
+    result?.checkedPairs === (parts * (parts - 1)) / 2 &&
+    Number.isInteger(result.solidPairs) &&
+    Number.isFinite(result.resolution) &&
+    Array.isArray(result.solidParts) &&
+    Array.isArray(result.warnings) &&
+    result.warnings.every(
+      (warning) => typeof warning?.message === 'string' && Array.isArray(warning.partIds),
+    ) &&
+    Array.isArray(result.pairs) &&
+    result.pairs.every(
+      (pair) =>
+        typeof pair?.distance === 'number' &&
+        (pair.volume === null || typeof pair.volume === 'number') &&
+        Array.isArray(pair.points) &&
+        pair.points.length === 2,
+    ) &&
+    Array.isArray(result.overlaps) &&
+    result.overlaps.every(overlay) &&
+    Array.isArray(result.surfaces) &&
+    result.surfaces.every(overlay)
+  );
+}
 
 /** Copy each distinct mesh once. Instances use the same transferred arrays
  * but have independent matrices and get separate world-space geometry. */
@@ -118,6 +153,7 @@ export function useInspection() {
       previous.distance === request.distance &&
       previous.retryId === request.retryId;
     let worker: Worker | null = null;
+    let inputBytes = Infinity;
     let taskId: string | null = null;
     let active = true;
     let frame = 0;
@@ -133,13 +169,23 @@ export function useInspection() {
         if (taskId) updateTask(taskId, { detail: latest.detail, progress: latest.fraction });
       });
     };
-    const finish = (response: { result?: InspectionResult; error?: string }) => {
-      if (!active) return;
-      if (!response.result && !response.error)
-        response = { error: 'The inspection worker returned an unreadable result.' };
+    const release = (result?: InspectionResult) => {
       active = false;
       cancelAnimationFrame(frame);
-      worker?.terminate();
+      clearTimeout(debounce);
+      window.removeEventListener('pagehide', cancel);
+      if (cancelCurrent.current === cancel) cancelCurrent.current = null;
+      // Cleanup for this request must never terminate the next request's worker.
+      const current = worker;
+      worker = null;
+      if (current && result && canReuseInspectionWorker(inputBytes, result))
+        inspections.keep(current);
+      else current?.terminate();
+    };
+    const finish = (response: { result?: InspectionResult; error?: string }) => {
+      if (!active) return;
+      if (!response.result && !response.error) response = { error: unreadable };
+      release(response.result);
       if (response.result) cache.set(request.input, response.result);
       if (taskId) {
         if (response.error) failTask(taskId, response.error);
@@ -158,14 +204,12 @@ export function useInspection() {
     };
     const cancel = () => {
       if (!active) return;
-      active = false;
-      cancelAnimationFrame(frame);
-      clearTimeout(debounce);
-      worker?.terminate();
+      release();
       if (taskId) cancelTask(taskId, 'Inspection cancelled');
       setCompleted({ request, cancelled: true });
     };
     cancelCurrent.current = cancel;
+    window.addEventListener('pagehide', cancel);
     const debounce = setTimeout(
       async () => {
         taskId = startTask({
@@ -175,23 +219,30 @@ export function useInspection() {
           cancel,
         });
         try {
-          worker = new Worker(new URL('../core/inspection.worker.ts', import.meta.url), {
-            type: 'module',
-          });
+          worker =
+            inspections.take() ??
+            new Worker(new URL('../core/inspection.worker.ts', import.meta.url), {
+              type: 'module',
+            });
           worker.onmessage = (event: MessageEvent<InspectionResponse>) => {
             if (!active) return;
             const data = event.data;
-            if (data && 'progress' in data) report(data.progress);
-            else if (data && ('result' in data || 'error' in data)) finish(data);
-            else finish({ error: 'The inspection worker returned an unreadable result.' });
+            if (!data || typeof data !== 'object') return finish({ error: unreadable });
+            if ('error' in data)
+              finish({ error: typeof data.error === 'string' ? data.error : unreadable });
+            else if ('result' in data && completeResult(data.result, request.parts.length))
+              finish({ result: data.result });
+            else if ('progress' in data && typeof data.progress?.detail === 'string')
+              report(data.progress);
+            else finish({ error: unreadable });
           };
           worker.onerror = (event) =>
             finish({ error: event.message || 'The inspection worker stopped.' });
-          worker.onmessageerror = () =>
-            finish({ error: 'The inspection worker returned an unreadable result.' });
+          worker.onmessageerror = () => finish({ error: unreadable });
           const input = await copyMeshes(request.parts, report, () => active);
           if (!active || !input) return;
           const { meshes, transfer } = input;
+          inputBytes = inspectionMeshBytes(meshes);
           worker.postMessage({ meshes, distance: request.distance }, transfer);
         } catch (error) {
           finish({ error: (error as Error).message });
@@ -200,14 +251,9 @@ export function useInspection() {
       settle ? 100 : 0,
     );
     return () => {
-      const wasActive = active;
-      active = false;
-      cancelAnimationFrame(frame);
-      clearTimeout(debounce);
-      worker?.terminate();
-      if (wasActive && taskId)
-        cancelTask(taskId, 'Inspection stopped because the view or parts changed');
-      if (cancelCurrent.current === cancel) cancelCurrent.current = null;
+      if (!active) return;
+      release();
+      if (taskId) cancelTask(taskId, 'Inspection stopped because the view or parts changed');
     };
   }, [request, cache, cached]);
   const current = completed?.request === request ? completed : null;

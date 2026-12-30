@@ -3,7 +3,13 @@ import { BoxGeometry, PlaneGeometry } from 'three';
 import { Evaluator } from 'three-bvh-csg';
 import { partMatrix } from '../../src/core/geometry';
 import { inspectMeshes } from '../../src/core/inspection';
-import { InspectionCache, inspectionInput, scopeInspection } from '../../src/core/inspection-cache';
+import {
+  canReuseInspectionWorker,
+  InspectionCache,
+  inspectionInput,
+  inspectionMeshBytes,
+  scopeInspection,
+} from '../../src/core/inspection-cache';
 import type { Part } from '../../src/core/types';
 
 function part(id: string, x = 0): Part {
@@ -33,6 +39,34 @@ function inspect(parts: Part[], distance = 0.5) {
     })),
   });
 }
+
+describe('inspection worker reuse', () => {
+  it('counts each transformed instance before transfer and both kinds of returned geometry', () => {
+    const mib = 1024 * 1024;
+    const mesh = { positions: new Float32Array((3 * mib) / 8), indices: new Uint32Array(mib / 8) };
+    const inputBytes = inspectionMeshBytes([mesh, mesh]);
+    structuredClone(mesh, { transfer: [mesh.positions.buffer, mesh.indices.buffer] });
+    expect(inputBytes).toBe(4 * mib);
+    const result = inspect([part('a'), part('b', 30)]);
+    result.surfaces.push({ id: 'a', otherId: 'b', positions: new Float32Array((3 * mib) / 4) });
+    result.overlaps.push({ a: 'a', b: 'b', positions: new Float32Array(mib / 4) });
+    expect(canReuseInspectionWorker(inputBytes, result)).toBe(true);
+    expect(canReuseInspectionWorker(inputBytes + 4, result)).toBe(false);
+  });
+
+  it('allows sparse assemblies but discards workers after large pair searches or outputs', () => {
+    const result = inspect([part('a'), part('b', 8)]);
+    result.checkedPairs = (128 * 127) / 2;
+    expect(canReuseInspectionWorker(1024, result)).toBe(true);
+    result.checkedPairs = (129 * 128) / 2;
+    expect(canReuseInspectionWorker(1024, result)).toBe(false);
+    result.checkedPairs = (100 * 99) / 2;
+    result.pairs = Array(1024).fill(result.pairs[0]);
+    expect(canReuseInspectionWorker(1024, result)).toBe(true);
+    result.pairs.push(result.pairs[0]);
+    expect(canReuseInspectionWorker(1024, result)).toBe(false);
+  });
+});
 
 describe('inspection result reuse', () => {
   it('reuses all-parts results for selections without leaking third-party contact surfaces', () => {
