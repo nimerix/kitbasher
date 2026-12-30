@@ -130,6 +130,10 @@ function rebaseGeometry(geometry: BufferGeometry, fileName: string, decodedBound
     geometry.computeBoundingBox();
     const center = geometry.boundingBox!.getCenter(new Vector3());
     geometry.translate(-center.x, -center.y, -center.z);
+    // Three already took the square root here. Allow for rounding down when
+    // Sphere.containsPoint squares it again, as on interleaved glTF meshes.
+    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
+    geometry.boundingSphere!.radius *= 1 + Number.EPSILON;
     return center;
   }
   // Three's per-vertex accessors and bounds took 4 s here on 48 million triangles.

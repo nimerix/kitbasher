@@ -162,6 +162,35 @@ describe('rebasing imported meshes', () => {
     expect(box.equals(geometry.boundingBox!)).toBe(true);
   });
 
+  it('keeps the farthest interleaved glTF vertex inside the bounding sphere', async () => {
+    vi.stubGlobal('ProgressEvent', Event);
+    const data = new Float32Array([-1, -1, -1, 42, 1, 1, 1, 42, -1, 1, -1, 42]);
+    const byteLength = data.byteLength;
+    const uri =
+      'data:application/octet-stream;base64,' + Buffer.from(data.buffer).toString('base64');
+    const json = JSON.stringify({
+      asset: { version: '2.0' },
+      scenes: [{ nodes: [0] }],
+      nodes: [{ mesh: 0 }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
+      buffers: [{ byteLength, uri }],
+      bufferViews: [{ buffer: 0, byteStride: 16, byteLength }],
+      accessors: [
+        {
+          bufferView: 0,
+          componentType: 5126,
+          type: 'VEC3',
+          count: 3,
+          min: [-1, -1, -1],
+          max: [1, 1, 1],
+        },
+      ],
+    });
+    const [{ geometry }] = await importModels([new File([json], 'interleaved.gltf')], options);
+    expect(geometry.getAttribute('position')).toHaveProperty('isInterleavedBufferAttribute', true);
+    expect(geometry.boundingSphere!.containsPoint(new Vector3(-1, -1, -1))).toBe(true);
+  });
+
   it('leaves normals untouched', async () => {
     const data = oneTriangleStl();
     new DataView(data).setFloat32(84 + 8, 1, true);
