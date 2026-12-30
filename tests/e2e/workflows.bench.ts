@@ -72,6 +72,102 @@ test('moves and selects parts through the rendered frame', async ({ page }) => {
   report(result.samples);
 });
 
+test('drags large selections with one hard pin through the rendered frame', async ({ page }) => {
+  test.setTimeout(180_000);
+  const scene = await lightingScene(page, 'sample');
+  const samples = await scene.evaluate(async ({ editor, commit, gl, part, root }) => {
+    const { BoxGeometry }: typeof import('three') = (window as any).__lightingTest.three;
+    const geometry = new BoxGeometry(2, 2, 2);
+    const samples: Record<string, number[]> = {};
+    const controls = root.controls as unknown as import('three-stdlib').OrbitControls;
+    for (const count of [500, 2_000]) {
+      const columns = count === 500 ? 25 : 50;
+      const middle = Math.floor(count / 2) + Math.floor(columns / 2);
+      const parts = Array.from({ length: count }, (_, i): Part => ({
+        id: String(i),
+        name: 'Copy ' + i,
+        geometry,
+        // Keep one visible mover out of the instanced draw to verify its own render.
+        color: i === middle ? '#42a5bf' : '#d98b52',
+        source: 'Box',
+        position: [(i % columns) * 3, Math.floor(i / columns) * 3, 0],
+        quaternion: [0, 0, 0, 1],
+        scale: [1, 1, 1],
+        locked: false,
+        visible: true,
+      }));
+      parts[0].pins = [
+        { id: 'pin', point: [0, 0, 0], target: [0, 0, 0], kind: 'hard', priority: 50 },
+      ];
+      editor().setScene({ name: 'Pinned copies', parts, joints: [] });
+      editor().setView({ clip: { enabled: true, overlap: 0.1 } });
+      editor().selectParts(parts.map((p) => p.id));
+      editor().setTool('translate');
+      await commit();
+      await commit();
+      controls.target.fromArray(parts[middle].position);
+      root.camera.position
+        .set(0.2, 0.3, 1)
+        .multiplyScalar(5 * columns)
+        .add(controls.target);
+      root.camera.lookAt(controls.target);
+      controls.update();
+      controls.enabled = false;
+      const id = String(middle);
+      await commit(id);
+      const check = (z: number) => {
+        const current = editor().scene.parts;
+        if (
+          current.length !== count ||
+          current.some(
+            (p, i) =>
+              p.id !== parts[i].id ||
+              p.position[0] !== parts[i].position[0] ||
+              p.position[1] !== parts[i].position[1] ||
+              p.position[2] !== (i === 0 ? 0 : z),
+          ) ||
+          part('0').matrixWorld.elements[14] !== 0 ||
+          part(id).matrixWorld.elements[14] !== z
+        )
+          throw Error('The selection or its hard pin moved incorrectly');
+      };
+      const drag = {};
+      for (let run = 0; run <= 7; run++) {
+        const patches = parts.map(({ id, position: [x, y] }) => ({
+          id,
+          patch: { position: [x, y, run + 1] as Vec3 },
+        }));
+        const start = performance.now();
+        const record = (metric: string) =>
+          (samples['pinned' + count + metric + (run ? '' : 'First')] ??= []).push(
+            performance.now() - start,
+          );
+        editor().transformMany(patches, run === 0, true, false, undefined, undefined, false, drag);
+        record('Move');
+        await commit(id);
+        record('Frame');
+        check(run + 1);
+        if (run === 7) {
+          const release = performance.now();
+          editor().transformMany(patches, false, true, true, undefined, parts, false, drag);
+          await commit(id);
+          samples['pinned' + count + 'Release'] = [performance.now() - release];
+          check(run + 1);
+        }
+      }
+      editor().undo();
+      await commit(id);
+      check(0);
+      editor().redo();
+      await commit(id);
+      check(8);
+      if (gl.getError() !== gl.NO_ERROR) throw Error('Failed to render pinned selection');
+    }
+    return samples;
+  });
+  report(samples);
+});
+
 test('saves, restores and exchanges full models in Chrome', async ({ page }) => {
   test.setTimeout(240_000);
   const scene = await lightingScene(page, 'sample');
