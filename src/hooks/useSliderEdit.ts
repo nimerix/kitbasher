@@ -106,11 +106,27 @@ export function useSliderEdit({
     const focused = (event: Event) => {
       if (event.target === window && current.cancelled) release();
     };
+    // WebKit can leave focus on the page during a range drag. Give that drag
+    // Escape before the workbench handles it, without taking keys from other controls.
+    const escape = (event: globalThis.KeyboardEvent) => {
+      if (
+        !current.held ||
+        event.target !== document.body ||
+        event.key !== 'Escape' ||
+        event.defaultPrevented ||
+        event.isComposing
+      )
+        return;
+      event.preventDefault();
+      if (!current.cancelled) cancel.current();
+    };
+    document.addEventListener('keydown', escape);
     window.addEventListener('pointerup', up);
     window.addEventListener('pointermove', moved);
     window.addEventListener('pointercancel', aborted);
     window.addEventListener('focus', focused);
     current.detach = () => {
+      document.removeEventListener('keydown', escape);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointermove', moved);
       window.removeEventListener('pointercancel', aborted);

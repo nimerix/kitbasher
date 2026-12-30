@@ -1697,16 +1697,72 @@ test('undoes each point and each handle drag as its own step', async ({ page }) 
   }
 });
 
-test('Undo in Region restores picking on a later guide changed by a drag in Detect', async ({
-  page,
-}) => {
+/** A smooth rounded box with small overlapping guides and a flat centre. */
+async function openGuideBox(page: Page) {
   const geometry = softBox([2, 1.5, 1], 0.3);
-  const { mesh } = modelOf(geometry);
-  const inset = 0.3 - 0.3 / Math.SQRT2;
-  const point = (x: number) => pointOn(mesh, [x, 1.5 - inset, 1 - inset]);
   await openRefine(page, {
     scene: { ...fixture, parts: [{ ...fixture.parts[0], geometry: serializeGeometry(geometry) }] },
   });
+  return modelOf(geometry).mesh;
+}
+
+test('Escape during Strength restores the skipped guides and their refusal', async ({ page }) => {
+  const mesh = await openGuideBox(page);
+  const lines = Array.from({ length: 9 }, (_, i) =>
+    [-1, 1].map((x) => pointOn(mesh, [x, 1.5, i * 0.02])),
+  );
+  await inEditor(
+    page,
+    ({ useEditor }, lines) => {
+      const editor = useEditor.getState;
+      for (const [a, b] of lines) {
+        editor().selectRefine([]);
+        editor().addRefinePoint(a);
+        editor().addRefinePoint(b);
+      }
+      editor().selectRefine(editor().refine!.features.map((f) => f.id));
+      editor().setRefineEdge({ width: 0.5 });
+    },
+    lines,
+  );
+  await expect(page.getByText('Preview is off while more than 8 are selected.')).toBeVisible();
+  await page.getByRole('button', { name: 'Accept', exact: true }).click();
+  const toast = page.locator('.toast').filter({ hasText: 'No edge found' });
+  await toast.getByRole('button', { name: 'Dismiss notification' }).click();
+  await expect(toast).toHaveCount(0);
+  const refusal = page.locator('.refine-refusal');
+  await expect(refusal).toHaveText(/^No edge found/);
+  const slider = page.getByRole('slider', { name: 'Strength slider', exact: true });
+  await slider.scrollIntoViewIfNeeded();
+  const box = (await slider.boundingBox())!;
+  const move = (fraction: number) =>
+    page.mouse.move(box.x + box.width * fraction, box.y + box.height / 2, { steps: 4 });
+  const strengths = () =>
+    inStore(page, (s) => s.refine!.features.map((f) => f.feature.input.strength));
+  const before = await strengths();
+  await move(0.65);
+  await page.mouse.down();
+  await move(0.3);
+  await expect.poll(strengths).not.toEqual(before);
+  await page.keyboard.press('Escape');
+  await move(0.5);
+  await page.mouse.up();
+  await expect.poll(strengths).toEqual(before);
+  await expect(refusal).toBeVisible();
+  // A fresh drag can still commit.
+  await page.mouse.down();
+  await move(0.4);
+  await page.mouse.up();
+  await expect.poll(strengths).not.toEqual(before);
+  await expect(refusal).toHaveCount(0);
+});
+
+test('Undo in Region restores picking on a later guide changed by a drag in Detect', async ({
+  page,
+}) => {
+  const mesh = await openGuideBox(page);
+  const inset = 0.3 - 0.3 / Math.SQRT2;
+  const point = (x: number) => pointOn(mesh, [x, 1.5 - inset, 1 - inset]);
   const second = await inEditor(
     page,
     ({ useEditor }, [a, b, c, d]) => {
