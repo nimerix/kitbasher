@@ -41,6 +41,43 @@ const nearRig = (
   ).toBeLessThan(1e-6);
 };
 
+test('desktop placement shortcuts leave camera control with the headset', async ({ page }) => {
+  await setup(page);
+  await page.evaluate(async () => {
+    const url = '/src/core/store.ts';
+    (await import(url)).useEditor.getState().select('source');
+  });
+  await page.locator('.viewport').focus();
+  const orbitEnabled = () =>
+    page.evaluate(async () => {
+      const url = performance
+        .getEntriesByType('resource')
+        .find((entry) => entry.name.includes('/@react-three_fiber.js'))!.name;
+      const fiber = await import(url);
+      return fiber._roots.get(document.querySelector('canvas')).store.getState().controls.enabled;
+    });
+  const before = await read(page);
+  expect(before.selected).toEqual(['source']);
+  expect(await orbitEnabled()).toBe(false);
+  for (const shortcut of ['Shift+g', 'Shift+r']) {
+    await page.keyboard.press(shortcut);
+    await frames(page);
+    await page.keyboard.press('Enter');
+    await frames(page);
+    expect(await orbitEnabled()).toBe(false);
+    await expect(page.locator('.free-transform-prompt')).toHaveCount(0);
+    expect((await read(page)).tool).toBe(before.tool);
+  }
+  await page.evaluate(async () => {
+    const url = '/src/core/xr-session.ts';
+    await (await import(url)).useXR.getState().session.end();
+  });
+  await expect.poll(orbitEnabled).toBe(true);
+  await page.keyboard.press('Shift+g');
+  await expect(page.locator('.free-transform-prompt')).toHaveText(/Free move/);
+  await page.keyboard.press('Escape');
+});
+
 test('one controller zooms around a fixed work point, turns once per deflection, and restores its view', async ({
   page,
 }) => {

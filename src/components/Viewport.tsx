@@ -78,7 +78,11 @@ import { useAssembly } from '../hooks/useAssembly';
 import { useSnapOnPause } from '../hooks/useSnapOnPause';
 import type { SnapDrag } from '../core/snap-move';
 import { PrecisionDrag } from '../core/precision';
-import { FreeTransformController, FreeTransformPrompt } from './FreeTransform';
+import {
+  FreeTransformController,
+  FreeTransformPrompt,
+  useFreeTransformInput,
+} from './FreeTransform';
 import { CombinedTransform } from './CombinedTransform';
 import { ManagedTransformControls } from './ManagedTransformControls';
 import { WarpOverlay, shownWarpPreview } from './WarpOverlay';
@@ -1225,11 +1229,13 @@ function AssemblyAnnotations() {
 }
 
 function Scene({
+  transformInput,
   inspection,
   projection,
   dark,
 }: {
   dark: boolean;
+  transformInput: ReturnType<typeof useFreeTransformInput>;
   inspection: InspectionState;
   projection: ViewProjection;
 }) {
@@ -1367,7 +1373,7 @@ function Scene({
       {/* Handles and the view cube answer to the mouse, which a headset session does not have. */}
       {headset ? null : (
         <>
-          <FreeTransformController />
+          <FreeTransformController controls={transformInput} />
           <TransformGizmo />
           {tool === 'transform' ? (
             <CombinedTransform
@@ -1419,6 +1425,7 @@ function Scene({
 }
 
 export function Viewport() {
+  const transformInput = useFreeTransformInput();
   const [dark, toggleDark] = useDarkViewport();
   const freeTransform = useEditor((s) => !!s.freeTransform);
   const inspection = useInspection();
@@ -1538,7 +1545,12 @@ export function Viewport() {
               else if (state.warp.selectedPoints.length) state.selectWarpPoints([]);
             }}
           >
-            <Scene inspection={inspection} projection={projection} dark={dark} />
+            <Scene
+              transformInput={transformInput}
+              inspection={inspection}
+              projection={projection}
+              dark={dark}
+            />
           </Canvas>
         </Suspense>
       </ViewportBoundary>

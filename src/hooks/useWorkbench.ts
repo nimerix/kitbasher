@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { activeBrush } from '../core/editor-brush';
 import { joinLiveSession } from '../core/live';
 import {
@@ -179,16 +179,17 @@ export function useRecovery(opening: Promise<boolean> | null) {
 }
 
 export function useKeyboard(openScene: () => void, searchParts: () => void) {
-  useEffect(() => {
+  // Reattaching listeners must not lose a held key or how a control received focus.
+  const focusedByKeyboard = useRef(false);
+  const orbitKey = useRef<string | null>(null);
+  // The canvas can already be visible when passive effects run.
+  useLayoutEffect(() => {
     // :focus-visible cannot tell these apart, because browsers set it on any key press.
-    let focusedByKeyboard = false;
-    // The physical key that started a held orbit, so its release ends it.
-    let orbitKey: string | null = null;
     const onPointerDown = () => {
-      focusedByKeyboard = false;
+      focusedByKeyboard.current = false;
     };
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Tab') focusedByKeyboard = true;
+      if (event.key === 'Tab') focusedByKeyboard.current = true;
       if (event.defaultPrevented || event.isComposing) return;
       const target = event.target instanceof HTMLElement ? event.target : document.body;
       const state = useEditor.getState();
@@ -209,17 +210,17 @@ export function useKeyboard(openScene: () => void, searchParts: () => void) {
       // A control reached by keyboard keeps its native Space and Enter activation. Mouse
       // clicks also leave focus on buttons, and those must not capture the tool shortcuts.
       const nativeActivation =
-        focusedByKeyboard &&
+        focusedByKeyboard.current &&
         !!target.closest('button, a[href], summary, [role="button"], [role="switch"]');
       const action = command ? null : matchKeyAction(event, usePreferences.getState().keybindings);
       const inMenu = !!target.closest('[role=menu]');
       if (action === 'holdOrbit' && !nativeActivation && !inMenu) {
         event.preventDefault();
         state.endPaintStroke();
-        orbitKey = event.code || keyName(event.key);
-        const held = orbitKey;
+        const held = event.code || keyName(event.key);
+        orbitKey.current = held;
         const orbit = () => {
-          if (orbitKey === held) useEditor.setState({ temporaryOrbit: true });
+          if (orbitKey.current === held) useEditor.setState({ temporaryOrbit: true });
         };
         if (!afterReleasedSculpt(orbit)) orbit();
         return;
@@ -376,14 +377,14 @@ export function useKeyboard(openScene: () => void, searchParts: () => void) {
     };
     const up = (event: KeyboardEvent) => {
       if (event.key === 'Shift') useEditor.setState({ precision: false });
-      if (orbitKey !== null && (event.code || keyName(event.key)) === orbitKey) {
+      if (orbitKey.current !== null && (event.code || keyName(event.key)) === orbitKey.current) {
         event.preventDefault();
-        orbitKey = null;
+        orbitKey.current = null;
         useEditor.setState({ temporaryOrbit: false });
       }
     };
     const blur = () => {
-      orbitKey = null;
+      orbitKey.current = null;
       useEditor.setState({ temporaryOrbit: false, precision: false });
     };
     window.addEventListener('pointerdown', onPointerDown, true);

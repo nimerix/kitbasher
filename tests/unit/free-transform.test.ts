@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BoxGeometry,
   BufferGeometry,
@@ -16,6 +16,7 @@ import { committedScene, useEditor, type WarpPoint } from '../../src/core/store'
 import { readFace } from '../../src/core/surfaces';
 import { transformSelection } from '../../src/core/transform-selection';
 import { deformPoint } from '../../src/core/warp-evaluate';
+import { enterXR, useXR } from '../../src/core/xr-session';
 import type { Part } from '../../src/core/types';
 
 const original = useEditor.getState();
@@ -121,6 +122,30 @@ describe('pointer placement math', () => {
 });
 
 describe('free transform transactions', () => {
+  it('rolls back a desktop move started while headset entry was pending', async () => {
+    const previous = useXR.getState();
+    const before = state();
+    const session = new EventTarget();
+    vi.stubGlobal('navigator', { xr: { requestSession: async () => session } });
+    try {
+      const entering = enterXR('vr');
+      expect(state().beginFreeTransform('translate')).toBe(true);
+      preview(12);
+      expect(state().scene).not.toBe(before.scene);
+      await entering;
+      expect(useXR.getState().session).toBe(session);
+      expect(state().freeTransform).toBeNull();
+      expect(state().scene).toBe(before.scene);
+      expect(state().past).toBe(before.past);
+      expect(state().beginFreeTransform('rotate')).toBe(false);
+      session.dispatchEvent(new Event('end'));
+      expect(state().beginFreeTransform('rotate')).toBe(true);
+    } finally {
+      vi.unstubAllGlobals();
+      useXR.setState(previous, true);
+    }
+  });
+
   it('previews without changing history or the document revision; cancel restores redo exactly', () => {
     state().transform('a', { position: [3, 0, 0] });
     state().undo();
