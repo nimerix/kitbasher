@@ -24,6 +24,7 @@ import { fitCurve, GuideLengthError, type EdgeCurve } from '../../src/core/refin
 import type { GuidePoint } from '../../src/core/refine-band';
 import type { RefineProposal } from '../../src/core/refine-detect';
 import type { RegionInput, RegionSolve } from '../../src/core/refine-region';
+import * as regionCode from '../../src/core/refine-region';
 import * as edgeCode from '../../src/core/refine-edge';
 import { patchRefinedGeometry } from '../../src/core/refine-preview';
 import { solveEdge } from '../../src/core/refine-edge';
@@ -1066,6 +1067,45 @@ describe('picking and editing scan surfaces', () => {
 });
 
 describe('refine regions', () => {
+  it('publishes a checked Offset draft with one solve per selected region', async () => {
+    const { geometry } = rivetedPlate({ step: 0.12, ripple: 0.04, noise: 0.008 });
+    setup([boxPart({ geometry })], ['box']);
+    await ready();
+    editor().setRefineMode('region');
+    const { mesh } = session().model!;
+    for (const x0 of [-2, -0.65, 0.65, 2])
+      for (const z0 of [-0.8, 0.8]) {
+        const triangles = trianglesWhere(
+          mesh,
+          (x, y, z) => y < -0.3 && Math.abs(x - x0) < 0.52 && Math.abs(z - z0) < 0.65,
+        );
+        useEditor.setState({ refine: { ...session(), triangles: [...triangles] } });
+        editor().makeRefineRegion();
+      }
+    editor().selectRefine(session().features.map((f) => f.id));
+    const before = session();
+    const starts = Object.fromEntries(
+      before.features.map((f) => {
+        const solve = refineSolved(before, f) as RegionSolve;
+        const detail = solve.resolved[0]!.detail;
+        expect(detail).toBeGreaterThan(0);
+        return [f.id, { detail }];
+      }),
+    );
+    const solve = vi.spyOn(regionCode, 'solveRegion');
+    try {
+      expect(editor().setRefineRegion({}, starts, true)).toBe(true);
+      expect(solve).toHaveBeenCalledTimes(8);
+      expect(session().draft).not.toBe(before.draft);
+      expect(maxMove(before.draft!, session().draft!)).toBeLessThan(0.02);
+      for (const f of session().features)
+        expect(f.feature.type === 'region' && f.feature.input.detail).toBe(starts[f.id].detail);
+      expect(differingAttributes(session().preview!, freshShown())).toEqual([]);
+    } finally {
+      solve.mockRestore();
+    }
+  });
+
   it('leaves the whole selection automatic if one fixed offset would flatten detail', async () => {
     const { geometry } = rivetedPlate({ step: 0.2, ripple: 0.04, noise: 0.008 });
     setup([boxPart({ geometry })], ['box']);
@@ -1097,6 +1137,9 @@ describe('refine regions', () => {
     expect(editor().setRefineRegion({}, starts, true)).toBe(false);
     expect(session()).toBe(before);
     expect(mesh.position).toEqual(original);
+    // A discarded draft must not replace the cache entry for the displayed preview.
+    editor().selectRefine(before.selected);
+    expect(session().draft).toBe(before.draft);
     // An explicit edit must still be honored. Both regions fit, but the rivet moves.
     expect(editor().setRefineRegion({}, starts)).toBe(true);
     expect(session().features.every((f) => refineSolved(session(), f))).toBe(true);

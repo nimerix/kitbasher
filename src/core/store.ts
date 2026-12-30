@@ -800,6 +800,7 @@ interface EditorState {
     edge?: Partial<RefineSession['edge']>;
     region?: Partial<RefineSession['region']>;
   }) => void;
+  /** A provisional Offset updates the settings only if it keeps the preview. */
   setRefineRegion: (
     options: Partial<RefineSession['region']>,
     each?: Record<string, Partial<RefineSession['region']>>,
@@ -4123,7 +4124,9 @@ export const useEditor = create<EditorState>((set, get) => ({
         ? { type: 'region', input: { ...proposal.input, ...options, ...each[id] } }
         : null,
     );
-    if (preserveOffsetPreview && !offsetsKeepPreview(refine, features)) return false;
+    // Check and publish a proposed Offset in a single pass over the selected regions.
+    if (preserveOffsetPreview)
+      return rebuildRefineDraft(framesRefineDraft() ? 'presenting' : null, features);
     refineDrag = null;
     const region = features === refine.features ? { ...refine.region, ...options } : refine.region;
     set({ refine: { ...refine, region, features } });
@@ -7678,40 +7681,6 @@ function solveProposal<P extends RefineProposal>(
   return solve as Solve;
 }
 
-/**
- * An automatic Offset is recalculated at each refit. Its final value, applied
- * from the start, can lose a patch or move the preview by 0.02 mm or more.
- * Check only when opening the field. The ordinary single-region draft then
- * reuses this solve. Subsequent regions must see the preceding moves in order.
- */
-function offsetsKeepPreview(refine: RefineSession, features: RefineFeature[]) {
-  const { model } = refine;
-  if (!model || !refine.draft || refine.draftStatus === 'building') return false;
-  const before = drafted(refine);
-  const after = drafted({ ...refine, features });
-  let mesh = model.mesh;
-  for (let i = 0; i < after.length; i++) {
-    const { feature } = after[i];
-    if (feature.type !== 'region') return false;
-    const shown = refineSolved(refine, before[i]) as RegionSolve | null;
-    const fixed = solveProposal(model, mesh, feature);
-    if (!shown || !fixed || fixed.resolved.includes(null)) return false;
-    // Identical triangle selection and vertex order. Targets at zero weight
-    // are the original positions, so a lost or newly moved vertex counts too.
-    for (let j = 0; j < shown.target.length; j += 3) {
-      const x = shown.target[j] - fixed.target[j];
-      const y = shown.target[j + 1] - fixed.target[j + 1];
-      const z = shown.target[j + 2] - fixed.target[j + 2];
-      if (x * x + y * y + z * z >= 0.02 ** 2) return false;
-    }
-    if (i + 1 < after.length) {
-      if (mesh === model.mesh) mesh = cloneRefineMesh(mesh, false);
-      refineCode!.region.applyRegion(mesh, fixed);
-    }
-  }
-  return true;
-}
-
 const edgeFailure = (input: EdgeInput) => {
   const latest = latestSolves.get(input.segments);
   if (latest?.tooLong) return longGuideNotice;
@@ -8276,14 +8245,44 @@ function clearRefineRest() {
   draftRest = null;
 }
 
-function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
-  const refine = readyRefine();
-  if (!refine || refineStroke) return;
+/**
+ * Automatic Offset changes at each refit. Fixing its last value from the start
+ * must retain every fit and stay within the 0.02 mm preview tolerance.
+ * The triangle selection and the order of the target vertices are unchanged.
+ */
+function offsetKeepsPreview(shown: RegionSolve | null, fixed: RegionSolve | null) {
+  if (!shown || !fixed || shown.resolved.includes(null) || fixed.resolved.includes(null))
+    return false;
+  for (let j = 0; j < shown.target.length; j += 3) {
+    const x = shown.target[j] - fixed.target[j];
+    const y = shown.target[j + 1] - fixed.target[j + 1];
+    const z = shown.target[j + 2] - fixed.target[j + 2];
+    if (!(x * x + y * y + z * z < 0.02 ** 2)) return false;
+  }
+  return true;
+}
+
+/** Optional fixed offsets are provisional. Publish neither the settings nor the
+ * new draft if any region would lose its fit or move too far. */
+function rebuildRefineDraft(
+  draftStatus: RefineSession['draftStatus'] = null,
+  fixedOffsets?: RefineFeature[],
+): boolean {
+  const current = readyRefine();
+  if (!current || refineStroke) return false;
+  if (
+    fixedOffsets &&
+    (current.mode !== 'region' || !current.draft || current.draftStatus === 'building')
+  )
+    return false;
+  const refine = fixedOffsets ? { ...current, features: fixedOffsets } : current;
+  const previous = fixedOffsets ? drafted(current) : null;
   const model = refine.model!;
   const selected = drafted(refine);
   // Solving and applying a large selection on the main thread would stall the editor.
   const skipped = selected.length > refineDraftLimit;
   const features = skipped ? [] : selected;
+  if (fixedOffsets && !features.length) return false;
   const proposals = features.map((f) => f.feature);
   if (
     builtDraft?.session === refine.id &&
@@ -8295,14 +8294,15 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
   ) {
     if (refine.draftStatus !== draftStatus)
       useEditor.setState({ refine: { ...refine, draftStatus } });
-    return;
+    return true;
   }
-  builtDraft = { session: refine.id, model, proposals };
+  const nextDraft = { session: refine.id, model, proposals };
   if (!proposals.length) {
+    builtDraft = nextDraft;
     useEditor.setState({
       refine: showDraft({ ...refine, draftSkipped: skipped, draftStatus }, null, noFolds),
     });
-    return;
+    return true;
   }
   const { edge, region } = refineCode!;
   const mesh = {
@@ -8313,7 +8313,8 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
   const moved: Uint32Array[] = [];
   const curves = new Map<string, EdgeCurve | undefined>();
   const pass: { id: string; notice: string | null }[] = [];
-  for (const { id, feature: proposal } of features) {
+  for (let i = 0; i < features.length; i++) {
+    const { id, feature: proposal } = features[i];
     // Until something moves, the draft's surface is the model's, whose solves are kept.
     const on = moved.some((m) => m.length) ? mesh : model.mesh;
     if (proposal.type === 'edge') {
@@ -8330,6 +8331,10 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
       pass.push({ id, notice: solve ? null : edgeFailure(proposal.input) });
     } else {
       const solve = solveProposal(model, on, proposal);
+      if (previous) {
+        const shown = refineSolved(current, previous[i]) as RegionSolve | null;
+        if (!offsetKeepsPreview(shown, solve)) return false;
+      }
       if (solve) moved.push(region.applyRegion(mesh, solve));
       pass.push({ id, notice: solve ? null : smallRegionNotice });
     }
@@ -8341,6 +8346,7 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
     return curve ? { ...rest, curve } : rest;
   });
   const changed = Uint32Array.from(new Set(moved.flatMap((m) => [...m])));
+  builtDraft = nextDraft;
   draftMoves.set(mesh, { base: model.mesh, moved: changed });
   useEditor.setState({
     refine: showDraft(
@@ -8350,6 +8356,7 @@ function rebuildRefineDraft(draftStatus: RefineSession['draftStatus'] = null) {
     ),
   });
   solvePass(refine.id, pass);
+  return true;
 }
 
 /**
