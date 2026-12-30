@@ -1111,6 +1111,36 @@ test('settings with no matching selection go to the next guide and region', asyn
 test.describe('stroke interruption', () => {
   test.use({ hasTouch: true });
 
+  test('tapping the active Region mode preserves the full mouse paint stroke', async ({ page }) => {
+    await openRefine(page);
+    const region = page.getByRole('radio', { name: 'Region', exact: true });
+    await region.click();
+    await brushRadius(page, 0.5);
+    const a = await screen(page, front(-3, 0));
+    const b = await screen(page, front(-1, 0));
+    const c = await screen(page, front(3, 0));
+    const coverage = () => inStore(page, (s) => s.refine!.triangles.length);
+    await page.mouse.move(a.x, a.y);
+    await page.mouse.down();
+    await page.mouse.move(b.x, b.y, { steps: 12 });
+    await expect.poll(coverage).toBeGreaterThan(0);
+    const start = await coverage();
+    await region.tap();
+    await expect(region).toBeChecked();
+    expect(await inStore(page, (s) => s.painting)).toBe(true);
+    const touch = { pointerType: 'touch', pointerId: 77 };
+    await region.dispatchEvent('pointerdown', touch);
+    await region.dispatchEvent('pointercancel', touch);
+    expect(await inStore(page, (s) => s.painting)).toBe(true);
+    await page.mouse.move(c.x, c.y, { steps: 24 });
+    await page.mouse.up();
+    await expect.poll(coverage).toBeGreaterThan(start);
+    expect(await inStore(page, (s) => s.painting)).toBe(false);
+    expect(await steps(page)).toEqual({ undo: 1, redo: 0 });
+    await undo(page);
+    await expect.poll(coverage).toBe(0);
+  });
+
   test('only a completed tap on another mode interrupts the captured brush', async ({ page }) => {
     await openRefine(page);
     const brush = page.getByRole('radio', { name: 'Brush', exact: true });
