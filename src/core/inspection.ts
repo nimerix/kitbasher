@@ -18,6 +18,17 @@ const identity = new Matrix4();
 const maxBandTriangles = 250000;
 const maxBandQueries = 2000000;
 
+/** Inspection geometries have one root. Check the actual split, since
+ * coincident centroids can leave even a large mesh in one leaf. */
+function singleLeaf(tree: MeshBVH) {
+  let leaf = false;
+  tree.traverse((_, isLeaf) => {
+    leaf = isLeaf;
+    return true; // Skip the root's children.
+  });
+  return leaf;
+}
+
 export function inspectionGeometry(mesh: InspectionMesh, consume = false) {
   const geometry = new BufferGeometry();
   geometry.setAttribute(
@@ -334,6 +345,7 @@ export function inspectMeshes(
     geometries.forEach((geometry, i) => {
       geometry.boundsTree = bvh[i];
     });
+    const leaves = bvh.map(singleLeaf);
     const closed = geometries.map((geometry, i) => {
       report(
         'validating',
@@ -372,7 +384,12 @@ export function inspectMeshes(
         if (!reach.intersectsBox(geometryB.boundingBox!)) continue;
         const one = { point: new Vector3(), distance: 0, faceIndex: 0 };
         const two = { point: new Vector3(), distance: 0, faceIndex: 0 };
-        bvh[a].closestPointToGeometry(geometryB, identity, one, two);
+        // three-mesh-bvh 0.9.18 seeds its inner bounds test while descending
+        // the outer tree. A leaf root skips that step and can prune the other
+        // tree with bounds from an earlier pair. Put the split tree first,
+        // keeping each target with its own part. Two leaves need no pruning.
+        if (leaves[a] && !leaves[b]) bvh[b].closestPointToGeometry(geometryA, identity, two, one);
+        else bvh[a].closestPointToGeometry(geometryB, identity, one, two);
         let volume: number | null = closed[a] && closed[b] ? 0 : null;
         if (volume !== null && geometryA.boundingBox!.intersectsBox(geometryB.boundingBox!)) {
           let intersection: Brush | null = null;

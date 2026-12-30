@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
-import { BoxGeometry, Matrix4, PlaneGeometry, Quaternion, Vector3 } from 'three';
+import {
+  BoxGeometry,
+  Matrix4,
+  PlaneGeometry,
+  Quaternion,
+  TetrahedronGeometry,
+  Vector3,
+} from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { inspectMeshes, inspectionGeometry, solidVolume } from '../../src/core/inspection';
 import type {
@@ -21,6 +28,37 @@ function box(id: string, x = 0, size = 10): InspectionMesh {
 }
 
 describe('interference inspection', () => {
+  it.each(['same inspection', 'previous inspection'])(
+    'finds the closest face of a small part after distant work in the %s',
+    (when) => {
+      const distant = [box('a'), box('b', 8)];
+      for (const mesh of distant) mesh.matrix[14] = -100;
+      const tetrahedron = new TetrahedronGeometry(1);
+      const base = new BoxGeometry(10, 10, 10, 3, 3, 3);
+      const small: InspectionMesh = {
+        id: 'tip',
+        name: 'Tip',
+        positions: tetrahedron.attributes.position.array.slice() as Float32Array,
+        matrix: new Matrix4().toArray(),
+      };
+      const large: InspectionMesh = {
+        id: 'base',
+        name: 'Base',
+        positions: base.attributes.position.array.slice() as Float32Array,
+        indices: new Uint32Array(base.index!.array),
+        matrix: new Matrix4().makeTranslation(0, 0, -5.7).toArray(),
+      };
+      if (when === 'previous inspection') inspectMeshes({ meshes: distant, distance: 0.5 });
+      const meshes = when === 'same inspection' ? [...distant, small, large] : [small, large];
+      const result = inspectMeshes({ meshes, distance: 0.5 });
+      const pair = result.pairs.find((pair) => pair.a === 'tip' && pair.b === 'base');
+      expect(pair?.distance).toBeCloseTo(0.7 - 1 / Math.sqrt(3), 5);
+      expect(pair?.points[0][2]).toBeCloseTo(-1 / Math.sqrt(3), 5);
+      expect(pair?.points[1][2]).toBeCloseTo(-0.7, 5);
+      expect(result.surfaces.filter((s) => s.id === 'tip' || s.id === 'base')).toHaveLength(2);
+    },
+  );
+
   it('announces each worker part immediately while throttling repeated indexing and pair updates', async () => {
     const messages: InspectionResponse[] = [];
     const host = {
