@@ -21,6 +21,7 @@ import { partMatrix, triangleCount } from '../../src/core/geometry';
 import { detectDefaults } from '../../src/core/refine-detect';
 import { buildTopology, writeRefinedGeometry } from '../../src/core/refine-mesh';
 import { fitCurve, GuideLengthError, type EdgeCurve } from '../../src/core/refine-curve';
+import * as curveCode from '../../src/core/refine-curve';
 import type { GuidePoint } from '../../src/core/refine-band';
 import type { RefineProposal } from '../../src/core/refine-detect';
 import type { RegionInput, RegionSolve } from '../../src/core/refine-region';
@@ -2529,6 +2530,31 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
         .features.filter((f) => f.state === 'pending')
         .map((f) => f.feature),
     ).toEqual([chord, surrounding]);
+  });
+
+  it('samples a retained guide only once per Detect reply', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    const first = crestGuide(-1.5, -0.8);
+    const second = crestGuide(0.7, 1.4);
+    editor().selectRefine([]);
+    const found = [detectedCrest(-0.5, 0.4), detectedCrest(0.7, 1.4), detectedCrest(-1.5, -0.8)];
+    const held = holdDetect();
+    const fit = vi.spyOn(curveCode, 'fitCurve');
+    const detection = editor().detectRefine();
+    held.finish(found);
+    await detection;
+    expect(
+      session()
+        .features.map((f) => f.id)
+        .slice(0, 2),
+    ).toEqual([first, second]);
+    expect(
+      session()
+        .features.slice(2)
+        .map((f) => f.feature),
+    ).toEqual([found[0]]);
+    expect(fit).toHaveBeenCalledTimes(found.length + 2);
   });
 
   it('proposes nothing again along a detected edge the user edited', async () => {
