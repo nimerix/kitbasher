@@ -3254,36 +3254,60 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
     expect(refineFailure(session())).toMatch(/^No edge found/);
     expect(session().model).toBe(before.model);
     expect(session().undo).toBe(before.undo);
+    const saved = session().features;
+    editor().setRefineEdge({ strength: 0.3 });
+    editor().restoreRefineFeatures(saved);
+    expect(refineFailure(session())).toMatch(/^No edge found/);
     editor().setRefineEdge({ width: 0.4 });
     expect(refineFailure(session())).toBeNull();
   });
 
-  it('keeps the visible counterpart selected through a second identical search during a drag', async () => {
+  it('restores a refused guide before the first frame of a cancelled Strength edit', async () => {
     setup([boxPart()], ['box']);
     await ready();
-    editor().setRefineEdge({ ...alongPreset, width: 0.6 });
-    const first = crestGuide(-1.6, 0);
-    editor().setRefineMode('detect');
-    const { finish } = holdDetect();
-    const initial = editor().detectRefine();
-    finish([detectedCrest(0.7, 1.4)]);
-    await initial;
-    editor().selectRefine([first, session().features[1].id]);
-    editor().beginRefineDrag();
-    editor().moveRefinePoint(first, 0, 1, crest(1.05), true);
-    for (let run = 0; run < 2; run++) {
-      const detection = editor().detectRefine();
-      finish([detectedCrest(0.5, 1.2), detectedCrest()]);
-      await detection;
-      expect(session().features).toHaveLength(2);
-      const visible = session().features[1];
-      expect(visible.feature).toEqual(detectedCrest());
-      expect(session().selected).toEqual([first, visible.id]);
-    }
-    const selected = session().selected;
-    editor().endRefineDrag();
-    expect(session().selected).toEqual(selected);
+    editor().addRefinePoint(top(-1));
+    editor().addRefinePoint(top(1));
+    const saved = session().features;
+    expect(refineFailure(session())).toMatch(/^No edge found/);
+    const present = framedDrafts();
+    editor().setRefineEdge({ strength: 0.3 });
+    editor().restoreRefineFeatures(saved);
+    expect(refineFailure(session())).toMatch(/^No edge found/);
+    present();
+    expect(refineFailure(session())).toMatch(/^No edge found/);
   });
+
+  it.each([1.05, 0.15])(
+    'keeps the visible counterpart selected after a second identical search at %s',
+    async (end) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, 0);
+      editor().setRefineMode('detect');
+      const { finish } = holdDetect();
+      const initial = editor().detectRefine();
+      finish([detectedCrest(0.7, 1.4)]);
+      await initial;
+      editor().selectRefine([first, session().features[1].id]);
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(end), true);
+      for (let run = 0; run < 2; run++) {
+        const detection = editor().detectRefine();
+        finish([detectedCrest(0.5, 1.2), detectedCrest()]);
+        await detection;
+        expect(session().features).toHaveLength(end === 1.05 ? 2 : 3);
+        expect(session().selected).toEqual([first, session().features[1].id]);
+      }
+      // When both were clear, only the second candidate will remain at release.
+      // It matches the original selection but not the temporary first candidate.
+      const remaining = session().features.at(-1)!;
+      expect(remaining.feature).toEqual(detectedCrest());
+      if (end !== 1.05) editor().moveRefinePoint(first, 0, 1, crest(1.05));
+      editor().endRefineDrag();
+      expect(session().selected).toEqual([first, remaining.id]);
+    },
+  );
 
   it.each([
     'Escape',
@@ -3341,6 +3365,37 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       }
     },
   );
+
+  it('keeps the original choice when two matching results change order during a drag', async () => {
+    setup([boxPart()], ['box']);
+    await ready();
+    editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+    const first = crestGuide(-1.6, 0);
+    editor().setRefineMode('detect');
+    const { finish } = holdDetect();
+    const initial = editor().detectRefine();
+    finish([detectedCrest(0.7, 1.4)]);
+    await initial;
+    editor().selectRefine([first, session().features[1].id]);
+    editor().beginRefineDrag();
+    editor().moveRefinePoint(first, 0, 1, crest(1.05), true);
+    const left = () => detectedCrest(0.5, 1.2);
+    for (const reply of [
+      [left(), detectedCrest()],
+      [detectedCrest(), left()],
+    ]) {
+      const detection = editor().detectRefine();
+      finish(reply);
+      await detection;
+      expect(session().selected).toEqual([first, session().features[1].id]);
+    }
+    editor().moveRefinePoint(first, 0, 1, crest(0.15));
+    editor().endRefineDrag();
+    // Both proposals are clear again. The first search selected the left match
+    // on the unmodified guide and the second search still contains it.
+    expect(session().features[2].feature).toEqual(left());
+    expect(session().selected).toEqual([first, session().features[2].id]);
+  });
 
   it('rechecks both newly exposed and newly covered guides at release', async () => {
     setup([boxPart()], ['box']);
