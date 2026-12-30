@@ -1,7 +1,17 @@
 import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
-import { Box3, BufferGeometry, DoubleSide, Matrix4, PlaneGeometry, Ray, Vector3 } from 'three';
+import {
+  Box3,
+  BufferAttribute,
+  BufferGeometry,
+  DoubleSide,
+  Matrix4,
+  PlaneGeometry,
+  Ray,
+  Vector3,
+} from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { cutAlongField } from '../../src/core/refine-cut';
 import {
   buildRefineMesh,
   buildTopology,
@@ -11,6 +21,7 @@ import {
   writeRefinedGeometry,
 } from '../../src/core/refine-mesh';
 import { patchRefinedGeometry, patchRefinedVertices } from '../../src/core/refine-preview';
+import { wideFan } from '../helpers/refine';
 
 const identity = new Matrix4();
 
@@ -105,6 +116,135 @@ describe('whole-surface preview changes', () => {
 });
 
 describe('patchRefinedVertices', () => {
+  it.each([false, true])('checks the output layout when smoothing a cut, indexed %s', (indexed) => {
+    const plane = new PlaneGeometry(2, 2);
+    const source = indexed ? plane : plane.toNonIndexed();
+    const mesh = buildRefineMesh(source, identity);
+    const vertices = Uint32Array.from({ length: mesh.weldedCount }, (_, v) => v);
+    const { chain } = cutAlongField(
+      mesh,
+      buildTopology(mesh),
+      vertices,
+      Float32Array.from(vertices, (v) => mesh.position[3 * v]),
+      (x, y, z, out) => {
+        out.set([x, y, z + 0.3]);
+      },
+    );
+    const topology = buildTopology(mesh);
+    const preview = writeRefinedGeometry(source, identity, mesh, topology);
+    const original = preview.clone();
+    const next = cloneRefineMesh(mesh, false);
+    // Only the middle flag changes. The fans at both ends of the ridge change too.
+    const middle = chain.find((v) => mesh.position[3 * v + 1] === 0)!;
+    next.crease[middle] = 0;
+    const fresh = writeRefinedGeometry(source, identity, next, topology);
+    expect(fresh.attributes.normal.array).not.toEqual(original.attributes.normal.array);
+    expect(preview.attributes.position.count).toBe(indexed ? 10 : 18);
+    expect(fresh.attributes.position.count).toBe(indexed ? 7 : 18);
+    expect(patchRefinedVertices(preview, source, identity, mesh, next, topology, [middle])).toBe(
+      !indexed,
+    );
+    if (indexed) {
+      expect(preview.index!.array).toEqual(original.index!.array);
+      for (const name of ['position', 'normal']) {
+        expect(preview.attributes[name].array).toEqual(original.attributes[name].array);
+        expect((preview.attributes[name] as BufferAttribute).updateRanges).toEqual([]);
+      }
+    } else {
+      expect(preview.attributes.normal.array).toEqual(fresh.attributes.normal.array);
+      expect(patchRefinedGeometry(preview, source, identity, next, mesh, topology)).toBe(true);
+      expect(preview.attributes.normal.array).toEqual(original.attributes.normal.array);
+    }
+  });
+
+  it('keeps separate normals where disconnected faces share only the moved point', () => {
+    const source = new BufferGeometry();
+    source.setAttribute(
+      'position',
+      new BufferAttribute(
+        new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, -1, 0, 0, 0, 1]),
+        3,
+      ),
+    );
+    source.computeVertexNormals();
+    const mesh = buildRefineMesh(source, identity);
+    const topology = buildTopology(mesh);
+    const preview = writeRefinedGeometry(source, identity, mesh);
+    const next = cloneRefineMesh(mesh, false);
+    lift(next, [0], 0.25);
+    expect(patchRefinedVertices(preview, source, identity, mesh, next, topology, [0])).toBe(true);
+    const fresh = writeRefinedGeometry(source, identity, next, topology);
+    expect(preview.attributes.normal.getX(0)).not.toBe(preview.attributes.normal.getX(3));
+    expect(preview.attributes.normal.array).toEqual(fresh.attributes.normal.array);
+  });
+
+  it.each([false, true])(
+    'matches fresh normals for large then small fans through undo, indexed %s',
+    (indexed) => {
+      const fan = wideFan(37);
+      const source = indexed ? fan : fan.toNonIndexed();
+      // Preserve the writer's float32 rounding even with wider normal storage.
+      source.setAttribute(
+        'normal',
+        new BufferAttribute(new Float64Array(source.attributes.normal.array), 3),
+      );
+      const matrix = new Matrix4().makeRotationX(0.4).scale(new Vector3(-2, 0.5, 3));
+      const mesh = buildRefineMesh(source, matrix);
+      const topology = buildTopology(mesh);
+      const preview = writeRefinedGeometry(source, matrix, mesh);
+      const next = cloneRefineMesh(mesh, false);
+      lift(next, [0, 1], 0.25);
+      const again = cloneRefineMesh(next, false);
+      lift(again, [2], 0.125);
+      for (const [before, after, moved] of [
+        [mesh, next, [0, 1, 0]],
+        [next, again, [2]],
+        [again, mesh, [0, 1, 2]],
+      ] as const) {
+        expect(patchRefinedVertices(preview, source, matrix, before, after, topology, moved)).toBe(
+          true,
+        );
+        const fresh = writeRefinedGeometry(source, matrix, after, topology);
+        for (const name of ['position', 'normal'])
+          expect(preview.attributes[name].array).toEqual(fresh.attributes[name].array);
+        expect(holds(preview.boundingBox!, preview)).toBe(true);
+        expect(holds(preview.boundingSphere!, preview)).toBe(true);
+      }
+    },
+  );
+
+  it('queues both distant dabs for upload without changing unrelated attributes', () => {
+    const { source, mesh, topology, preview } = grid(12);
+    const uv = source.attributes.uv.clone();
+    preview.setAttribute('uv', uv);
+    let shown = mesh;
+    for (const v of [0, mesh.weldedCount - 1]) {
+      const next = cloneRefineMesh(shown, false);
+      lift(next, [v], 0.2);
+      expect(patchRefinedVertices(preview, source, identity, shown, next, topology, [v])).toBe(
+        true,
+      );
+      shown = next;
+    }
+    expect(preview.attributes.uv).toBe(uv);
+    expect(uv.array).toEqual(source.attributes.uv.array);
+    const fresh = writeRefinedGeometry(source, identity, shown, topology);
+    for (const name of ['position', 'normal']) {
+      const { array, updateRanges } = preview.attributes[name] as BufferAttribute;
+      expect(array).toEqual(fresh.attributes[name].array);
+      expect(updateRanges.reduce((total, range) => total + range.count, 0)).toBeLessThan(
+        array.length,
+      );
+      expect(
+        array.every(
+          (value, i) =>
+            value === source.attributes[name].array[i] ||
+            updateRanges.some(({ start, count }) => i >= start && i < start + count),
+        ),
+      ).toBe(true);
+    }
+  });
+
   it('refits the picking tree where triangles moved, as a whole refit would', () => {
     const { source, mesh, topology, preview } = grid(60);
     const next = cloneRefineMesh(mesh, false);
@@ -230,7 +370,7 @@ describe('patchRefinedVertices', () => {
 const median = (values: number[]) => [...values].sort((a, b) => a - b)[values.length >> 1];
 
 it.skipIf(!process.env.KITBASHER_REFINE_BENCH)(
-  'patches one vertex and an 800-vertex dab on 430,000 vertices within a frame',
+  'patches one vertex and dabs of 613 and 800 vertices on a 430,000-vertex mesh',
   () => {
     const source = new PlaneGeometry(86, 50, 859, 499).toNonIndexed();
     const mesh = buildRefineMesh(source, identity);
@@ -241,40 +381,63 @@ it.skipIf(!process.env.KITBASHER_REFINE_BENCH)(
     // A moved mesh, so the preview is past its first write.
     const base = cloneRefineMesh(mesh, false);
     lift(base, [0], 0.001);
-    patchRefinedGeometry(preview, source, identity, mesh, base, topology);
+    expect(patchRefinedGeometry(preview, source, identity, mesh, base, topology)).toBe(true);
     const centre = 215_000 + 300;
     const disc: number[] = [];
-    for (let row = -14; row <= 14; row++)
-      for (let column = -14; column <= 14; column++)
-        if (row * row + column * column <= 14 * 14 && disc.length < 800)
-          disc.push(centre + row * 860 + column);
-    const timings = { oneDiff: [] as number[], oneListed: [] as number[], dab: [] as number[] };
+    const candidates: number[] = [];
+    for (let row = -17; row <= 17; row++)
+      for (let column = -17; column <= 17; column++) {
+        const v = centre + row * 860 + column;
+        candidates.push(v);
+        if (row * row + column * column <= 14 * 14) disc.push(v);
+      }
+    // Preserve the original disc and measure a second dab using the nearest 800 positions.
+    const distanceSq = (v: number) =>
+      (mesh.position[3 * v] - mesh.position[3 * centre]) ** 2 +
+      (mesh.position[3 * v + 1] - mesh.position[3 * centre + 1]) ** 2;
+    const nearest = candidates.sort((a, b) => distanceSq(a) - distanceSq(b) || a - b).slice(0, 800);
+    expect(disc).toHaveLength(613);
+    expect(nearest).toHaveLength(800);
+    const timings = {
+      oneDiff: [] as number[],
+      oneListed: [] as number[],
+      dab613: [] as number[],
+      dab800: [] as number[],
+    };
+    const time = (samples: number[], patch: () => boolean) => {
+      const start = performance.now();
+      const success = patch();
+      samples.push(performance.now() - start);
+      expect(success).toBe(true);
+    };
     let shown = base;
+    const listed = (samples: number[], vertices: number[]) => {
+      const next = cloneRefineMesh(shown, false);
+      lift(next, vertices, 0.001);
+      time(samples, () =>
+        patchRefinedVertices(preview, source, identity, shown, next, topology, vertices),
+      );
+      shown = next;
+    };
     for (let i = 0; i < 11; i++) {
       const one = cloneRefineMesh(shown, false);
       lift(one, [centre], 0.001);
-      let t = performance.now();
-      expect(patchRefinedGeometry(preview, source, identity, shown, one, topology)).toBe(true);
-      timings.oneDiff.push(performance.now() - t);
-      const listed = cloneRefineMesh(one, false);
-      lift(listed, [centre], 0.001);
-      t = performance.now();
-      patchRefinedVertices(preview, source, identity, one, listed, topology, [centre]);
-      timings.oneListed.push(performance.now() - t);
-      const dab = cloneRefineMesh(listed, false);
-      lift(dab, disc, 0.001);
-      t = performance.now();
-      patchRefinedVertices(preview, source, identity, listed, dab, topology, disc);
-      timings.dab.push(performance.now() - t);
-      shown = dab;
+      time(timings.oneDiff, () =>
+        patchRefinedGeometry(preview, source, identity, shown, one, topology),
+      );
+      shown = one;
+      listed(timings.oneListed, [centre]);
+      listed(timings.dab613, disc);
     }
+    // Touching the wider ring first would add work to the original disc's normal updates.
+    for (let i = 0; i < 11; i++) listed(timings.dab800, nearest);
     const result = Object.fromEntries(
       Object.entries(timings).map(([name, values]) => [name, median(values.slice(1))]),
     );
     console.log('refine preview patch, ms (median)', result);
     // A diffing patch also scans every vertex for what changed; it is reported, not held to 2 ms.
     expect(result.oneListed).toBeLessThan(2);
-    expect(result.dab).toBeLessThan(5);
+    expect(result.dab613).toBeLessThan(5);
   },
   120_000,
 );
