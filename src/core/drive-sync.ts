@@ -424,6 +424,23 @@ export async function saveNewDriveScene() {
   driveAutosave.retry();
 }
 
+// Token renewal is shared with saves, and decoding may already be running.
+// Stop waiting for those operations without cancelling them for other callers.
+async function readDriveScene(id: string, signal?: AbortSignal) {
+  if (!signal) return googleDrive.open(id);
+  signal.throwIfAborted();
+  let cancel!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    cancel = () => reject(signal.reason);
+    signal.addEventListener('abort', cancel, { once: true });
+  });
+  try {
+    return await Promise.race([googleDrive.open(id, signal), cancelled]);
+  } finally {
+    signal.removeEventListener('abort', cancel);
+  }
+}
+
 export async function openDriveScene(id: string, discardLocal = false, signal?: AbortSignal) {
   const { sceneEpoch, driveFile } = useEditor.getState();
   const checkCurrent = (revision?: number) => {
@@ -446,7 +463,7 @@ export async function openDriveScene(id: string, discardLocal = false, signal?: 
     useDrive.setState({ openingScene: true });
     state.setBusy('Opening scene from Google Drive…');
     try {
-      const { scene, file } = await googleDrive.open(id, signal);
+      const { scene, file } = await readDriveScene(id, signal);
       checkCurrent(state.revision);
       state.setScene(scene, false, driveBinding(file));
       driveAutosave.acceptOpenedScene();

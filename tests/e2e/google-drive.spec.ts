@@ -468,7 +468,9 @@ test('closing Drive during a pending save cancels the open but finishes the save
   await open.click();
   await expect(open).toBeDisabled();
   await expect(dialog.getByText('Saving to Drive…')).toBeVisible();
-  await dialog.getByRole('button', { name: 'Done', exact: true }).click();
+  await expect(dialog.getByRole('button', { name: 'Done', exact: true })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
   // Reopening the dialog must not revive the previous request.
   await driveButton(page).click();
   await expect(dialog).toBeVisible();
@@ -516,6 +518,35 @@ test('Escape cancels a Drive download on a narrow screen and keeps the current f
     'href',
     /\/cloud-1\/view$/,
   );
+});
+
+test('cancelling an open releases the workbench while a shared Drive renewal finishes', async ({
+  page,
+}) => {
+  const cloud = await mockGoogle(page, false, true);
+  await connectAndSave(page);
+  await addSecondScene(cloud.files, 'Other assembly');
+  await driveButton(page).click();
+  const dialog = page.getByRole('dialog', { name: 'Google Drive' });
+  await dialog.getByRole('button', { name: 'Other assembly.kitbash' }).click();
+  const session = /\/api\/drive\/session$/;
+  const release = await holdDriveRequest(page, session, 'POST');
+  const renewing = page.waitForRequest(session);
+  cloud.expired = true;
+  await dialog.getByRole('button', { name: 'Open scene', exact: true }).click();
+  await renewing;
+  try {
+    await dialog.getByRole('button', { name: 'Cancel open', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.locator('.busy-overlay')).toHaveCount(0);
+    await rename(page, 'Editing while renewing');
+  } finally {
+    release();
+  }
+  await saved(page);
+  expect(cloud.renewals).toBe(1);
+  expect(cloud.renames).toEqual(['cloud-1']);
+  expect(cloud.downloads).toEqual([]);
 });
 
 test('closing Drive during a conflict download preserves the local scene and allows a retry', async ({

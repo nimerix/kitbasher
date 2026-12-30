@@ -78,6 +78,7 @@ function DriveDialog() {
   const [selected, setSelected] = useState<DriveFile | null>(null);
   const [discardEpoch, setDiscardEpoch] = useState<number | null>(null);
   const cancelOpen = useRef<HTMLButtonElement>(null);
+  const done = useRef<HTMLButtonElement>(null);
   const failureMessage = useRef<HTMLParagraphElement>(null);
   const opening = useRef<AbortController | null>(null);
   const [refresh, setRefresh] = useState(0);
@@ -88,6 +89,8 @@ function DriveDialog() {
     useDrive.setState({ dialogOpen: false });
   };
   const openScene = async (id: string, discardLocal: boolean) => {
+    // The initiating button becomes disabled while the previous save finishes.
+    done.current?.focus();
     opening.current?.abort();
     const epoch = useEditor.getState().sceneEpoch;
     const controller = new AbortController();
@@ -515,7 +518,7 @@ function DriveDialog() {
           <Download size={14} />
           Download scene copy
         </button>
-        <button className="button primary" onClick={close}>
+        <button className="button primary" onClick={close} ref={done}>
           Done
         </button>
       </div>

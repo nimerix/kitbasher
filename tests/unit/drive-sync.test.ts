@@ -102,13 +102,21 @@ describe('Opening a Drive scene', () => {
       expect(useDrive.getState().openingScene).toBe(true);
       expect(useEditor.getState().busy).toBeTruthy();
       expect(open).toHaveBeenCalledWith(file.id, controller.signal);
-      if (action === 'dismiss') controller.abort();
       if (action === 'unbind') useEditor.setState({ driveFile: null });
       if (action === 'edit') edit('Keep this revision');
       const { scene, sceneEpoch, driveFile } = useEditor.getState();
-      download.resolve(file);
-      if (action === 'dismiss') await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
-      else await expect(pending).rejects.toThrow('workbench changed');
+      if (action === 'dismiss') {
+        controller.abort();
+        const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+        await vi.advanceTimersByTimeAsync(0);
+        const busy = useEditor.getState().busy;
+        download.resolve(file);
+        await cancelled;
+        expect(busy).toBeNull();
+      } else {
+        download.resolve(file);
+        await expect(pending).rejects.toThrow('workbench changed');
+      }
       expect(useEditor.getState()).toMatchObject({ scene, sceneEpoch, driveFile, busy: null });
       expect(useDrive.getState().openingScene).toBe(false);
     },
