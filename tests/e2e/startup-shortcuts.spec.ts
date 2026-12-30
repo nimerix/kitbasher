@@ -35,6 +35,25 @@ async function startWithKeys(
   await expect(page.locator('canvas[data-engine]')).toBeVisible();
 }
 
+test('the editor works where crypto.randomUUID is unavailable', async ({ page }) => {
+  await page.addInitScript(() => {
+    delete (Crypto.prototype as Partial<Crypto>).randomUUID;
+  });
+  await page.goto('/workbench/');
+  await expect(page.locator('canvas')).toBeVisible();
+  expect(await page.evaluate(() => typeof crypto.randomUUID)).toBe('undefined');
+  await page.locator('.part-select[title="Torso shell"]').click();
+  await page.keyboard.press('ControlOrMeta+d');
+  const parts = page.locator('.part-row[data-part-id]');
+  await expect(parts).toHaveCount(16);
+  const ids = await parts.evaluateAll((rows) =>
+    rows.map((row) => row.getAttribute('data-part-id')),
+  );
+  expect(new Set(ids.filter(Boolean)).size).toBe(16);
+  await page.keyboard.press('b');
+  await expect(page.getByRole('combobox', { name: 'Surface relationship' })).toBeVisible();
+});
+
 test('W opens Warp as soon as the workbench canvas appears', async ({ page }) => {
   await startWithKeys(page, { key: 'w', code: 'KeyW' });
   await page.keyboard.up('w');

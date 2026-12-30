@@ -42,6 +42,8 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
+  // Shortcuts, hidden file inputs and synthetic drops bypass the recovery overlay.
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
 });
 
 test.afterEach(async ({ page }) => {
@@ -235,10 +237,12 @@ test('switching projection keeps the view direction and scale', async ({ page })
   expect(restored.height / perspective.height).toBeCloseTo(1, 2);
 });
 
-test('keyboard-focused buttons activate with Space and Enter', async ({ page }) => {
+test('keyboard-focused buttons activate with Space and Enter', async ({ page, browserName }) => {
+  // WebKit on macOS uses Option+Tab to include buttons in keyboard navigation.
+  const tab = browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab';
   const snap = page.locator('.snap-toggle');
   await page.getByRole('button', { name: 'Measure distance (D)', exact: true }).focus();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(tab);
   await expect(snap).toBeFocused();
   await page.keyboard.press('Space');
   await expect(snap).toHaveAttribute('aria-pressed', 'true');
@@ -249,9 +253,9 @@ test('keyboard-focused buttons activate with Space and Enter', async ({ page }) 
   await page.locator('.part-select[title="Torso shell"]').click();
   await page.keyboard.press('a');
   await page.getByRole('combobox', { name: 'Target part or plane', exact: true }).focus();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(tab);
   await expect(page.getByRole('combobox', { name: 'Alignment view' })).toBeFocused();
-  await page.keyboard.press('Tab');
+  await page.keyboard.press(tab);
   await expect(page.getByRole('button', { name: 'Reset', exact: true })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.locator('.toast-error')).toHaveCount(0);
@@ -271,7 +275,6 @@ test('Space still orbits after a mouse click leaves focus on a button', async ({
 
 test('Space follows the last input used to close a free move', async ({ page }) => {
   await expect(page.locator('canvas[data-engine]')).toBeVisible();
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   const snap = page.locator('.snap-toggle');
   const prompt = page.locator('.free-transform-prompt');
   await page.keyboard.press('Tab');
@@ -307,7 +310,6 @@ test('a resize during a placement click preserves the selection and keyboard act
 }) => {
   const canvas = page.locator('.viewport canvas[data-engine]');
   await expect(canvas).toBeVisible();
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   // Click empty canvas first so a second click here would clear the selection.
   const box = (await canvas.boundingBox())!;
   await page.mouse.click(box.x + 70, box.y + box.height / 3);
@@ -567,8 +569,6 @@ test('dropping a scene over Google Drive leaves the dialog in control', async ({
 });
 
 test('dropped files are not queued again for the next import', async ({ page }) => {
-  // A synthetic drop bypasses the overlay that blocks interaction during restoration.
-  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   const stl =
     'solid a\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 10 0 0\nvertex 0 10 0\nendloop\nendfacet\nendsolid a\n';
   await page.evaluate((text) => {
@@ -605,19 +605,6 @@ test('brush radius accepts typed decimals', async ({ page }) => {
   await radius.pressSequentially('0.5');
   await radius.press('Enter');
   expect((await state(page)).brushRadius).toBe(0.5);
-});
-
-test('the editor works where crypto.randomUUID is unavailable', async ({ page }) => {
-  await page.addInitScript(() => {
-    delete (Crypto.prototype as Partial<Crypto>).randomUUID;
-  });
-  await page.goto('/workbench/');
-  await expect(page.locator('canvas')).toBeVisible();
-  await page.locator('.part-select[title="Torso shell"]').click();
-  await page.keyboard.press('ControlOrMeta+d');
-  await expect.poll(async () => (await state(page)).parts.length).toBe(16);
-  await page.keyboard.press('b');
-  await expect(page.getByRole('combobox', { name: 'Surface relationship' })).toBeVisible();
 });
 
 test('menus close with Escape and outside clicks without changing the tool', async ({ page }) => {
