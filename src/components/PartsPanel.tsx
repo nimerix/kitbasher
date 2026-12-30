@@ -46,7 +46,9 @@ const icons = {
 // navigation. Only build the icons and thumbnail observers near the scroll
 // position. Keep them once visited so scrolling back costs no extra work.
 type Row = (decorate: boolean) => ReactElement;
-function PartRows({ items, initial }: { items: Row[]; initial: boolean }) {
+const batchSize = 24;
+type RowBatch = { items: Row[]; initial: boolean; primary: boolean };
+function PartRows({ items, initial, primary }: RowBatch) {
   const ref = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(initial);
   useEffect(() => {
@@ -64,7 +66,7 @@ function PartRows({ items, initial }: { items: Row[]; initial: boolean }) {
   return (
     <div
       ref={ref}
-      className="part-rows"
+      className={primary ? 'part-rows has-primary' : 'part-rows'}
       onFocusCapture={ready ? undefined : () => setReady(true)}
       style={{ '--rows': items.length } as CSSProperties}
     >
@@ -73,8 +75,9 @@ function PartRows({ items, initial }: { items: Row[]; initial: boolean }) {
   );
 }
 
-export function PartsPanel({ onClose }: { onClose: () => void }) {
-  return <PartBrowser scene={useAssembly()} onClose={onClose} />;
+type PanelProps = { shown: boolean; onClose: () => void };
+export function PartsPanel(props: PanelProps) {
+  return <PartBrowser scene={useAssembly()} {...props} />;
 }
 
 // A pose change doesn't affect a row or its local-space thumbnail. Only
@@ -93,11 +96,12 @@ function sameRow(a: Part, b: Part) {
   );
 }
 
-type BrowserProps = { scene: ReturnType<typeof useAssembly>; onClose: () => void };
+type BrowserProps = PanelProps & { scene: ReturnType<typeof useAssembly> };
 function unchanged(a: BrowserProps, b: BrowserProps) {
   const { scene: before } = a,
     { scene: after } = b;
   return (
+    a.shown === b.shown &&
     a.onClose === b.onClose &&
     before.name === after.name &&
     before.groups === after.groups &&
@@ -108,7 +112,7 @@ function unchanged(a: BrowserProps, b: BrowserProps) {
   );
 }
 
-const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) {
+const PartBrowser = memo(function PartBrowser({ scene, shown, onClose }: BrowserProps) {
   const selected = useEditor((s) => s.selected),
     chosen = partIds(selected),
     isolated = useEditor((s) => (s.isolated ? partIds(s.isolated) : null)),
@@ -139,9 +143,9 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
     search.current?.focus();
   };
   useEffect(() => {
-    if (tab === 'parts' && selected.length === 1)
+    if (shown && tab === 'parts' && selected.length === 1)
       primaryRow.current?.scrollIntoView({ block: 'nearest' });
-  }, [selected, tab]);
+  }, [selected, tab, shown]);
   const [collapsed, setCollapsed] = useState<ReadonlySet<string>>(() => new Set()),
     [renaming, setRenaming] = useState<string | null>(null);
   const cancelRename = useRef(false);
@@ -346,18 +350,30 @@ const PartBrowser = memo(function PartBrowser({ scene, onClose }: BrowserProps) 
   };
   const rows = () => {
     const items: Row[] = [];
+    let primaryIndex = -1;
+    const addPart = (part: Part, inGroup: boolean) => {
+      if (part.id === selected[0]) primaryIndex = items.length;
+      items.push((ready) => partRow(part, inGroup, ready));
+    };
     for (const entry of tree) {
-      if (entry.kind === 'part') items.push((ready) => partRow(entry.part, false, ready));
+      if (entry.kind === 'part') addPart(entry.part, false);
       else {
         items.push(() => groupRow(entry));
         if (!collapsed.has(entry.group.id)) {
-          for (const part of entry.shown) items.push((ready) => partRow(part, true, ready));
+          for (const part of entry.shown) addPart(part, true);
         }
       }
     }
     const batches = [];
-    for (let i = 0; i < items.length; i += 24) {
-      batches.push(<PartRows key={i} items={items.slice(i, i + 24)} initial={i < 48} />);
+    for (let i = 0; i < items.length; i += batchSize) {
+      batches.push(
+        <PartRows
+          key={i}
+          items={items.slice(i, i + batchSize)}
+          initial={i < 2 * batchSize}
+          primary={primaryIndex >= i && primaryIndex < i + batchSize}
+        />,
+      );
     }
     return batches;
   };

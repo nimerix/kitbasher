@@ -49,6 +49,7 @@ export default function App() {
   const tool = useEditor((s) => s.tool),
     modal = useEditor((s) => s.modal);
   const openScene = useCallback(() => fileInput.current?.click(), []);
+  const closeParts = useCallback(() => setLeft(false), []);
   const searchParts = useCallback(() => {
     if (window.innerWidth <= 1020) {
       usePreferences.getState().closePanel();
@@ -267,7 +268,7 @@ export default function App() {
         }}
       />
       <div className="workspace">
-        <PartsPanel onClose={() => setLeft(false)} />
+        <PartsPanel shown={showParts} onClose={closeParts} />
         <PanelDivider side="left" />
         <div className="canvas-area">
           <Viewport />
