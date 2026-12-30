@@ -1146,21 +1146,24 @@ function blendWeights(
   input: RegionInput,
   edge: number,
 ) {
-  let width = input.blend ?? 4 * edge;
+  const rings = input.reach === 'aggressive' ? 12 : input.reach === 'wide' ? 7 : 4;
+  let width = input.blend ?? rings * edge;
   const adaptive = input.blend == null && input.reach;
-  // Beyond a fixed width the smoothstep is exactly one.
+  // Beyond a fixed width the smoothstep is one. For adaptive bands, by twice the
+  // width even 70% of the depth can no longer shorten it. Farther vertices can
+  // stay at Infinity in both cases. At zero width we still need zero distances.
+  const limit = adaptive ? 2 * width : width;
   const distance = surfaceDistance(
     mesh,
     topology,
     region,
     (i) => !!region.border[i],
-    adaptive || !(width > 0) ? Infinity : width,
+    limit > 0 ? limit : Infinity,
   );
   if (adaptive) {
     let depth = 0;
     for (const d of distance) depth = Math.max(d, depth);
-    const rings = input.reach === 'aggressive' ? 12 : input.reach === 'wide' ? 7 : 4;
-    width = Math.min(rings * edge, 0.7 * depth);
+    width = Math.min(width, 0.7 * depth);
   }
   const blend = new Float32Array(distance.length);
   for (let i = 0; i < distance.length; i++)

@@ -244,6 +244,29 @@ describe('solveRegion and applyRegion', () => {
     }
   });
 
+  it('caps each automatic blend at the true depth of a shallow pick', () => {
+    const spacing = 0.125;
+    const model = modelOf(heightGrid(() => 0, 56, 56, -3.5, -3.5, spacing));
+    // On a flat square the farthest point from the border is its centre.
+    for (const depth of [0.625, 1, 1.75, 3.125]) {
+      const triangles = trianglesWhere(
+        model.mesh,
+        (x, y) => Math.max(Math.abs(x), Math.abs(y)) < depth,
+      );
+      for (const [reach, rings] of [
+        ['standard', 4],
+        ['wide', 7],
+        ['aggressive', 12],
+      ] as const) {
+        const input = flatten(triangles, { reach, keepDetail: false });
+        const { solve } = run(model, input);
+        const blend = Math.min(rings * spacing, 0.7 * depth);
+        expect(solve.resolved[0]?.blend).toBe(blend);
+        expect(solve.weight).toEqual(run(model, { ...input, blend }).solve.weight);
+      }
+    }
+  });
+
   it('fades in across the blend band', () => {
     const model = modelOf(rivetedPlate().geometry);
     const triangles = topRegion(model.mesh);
