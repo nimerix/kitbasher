@@ -979,11 +979,16 @@ function RegionSelection({ view, targets }: Pick<ModeProps, 'view' | 'targets'>)
   );
 }
 
+const regionLabels = { detail: 'Offset', blend: 'Blend', scale: 'Reach' } as const;
+type RegionSetting = keyof typeof regionLabels;
+
 function RegionControls({ view, targets, owned }: ModeProps) {
-  const [pendingBlend, setPendingBlend] = useState(false);
+  const [pending, setPending] = useState<Partial<Record<RegionSetting, boolean>>>();
   const undo = useEditor((s) => s.refine?.undo);
   const building = useEditor((s) => s.refine?.draftStatus === 'building');
-  useEffect(() => setPendingBlend(false), [view.model, targets, undo]);
+  // The panel is keyed by target IDs. Editing one setting replaces the features
+  // and rebuilds the draft, but should leave the other pending fields open.
+  useEffect(() => setPending(undefined), [view.model, view.selected, undo]);
   const inputs = targets.map((f) => f.feature.input as RegionInput);
   const manual = view.surface.tool === 'manual';
   const selection = <RegionSelection view={view} targets={targets} />;
@@ -994,19 +999,27 @@ function RegionControls({ view, targets, owned }: ModeProps) {
   const strength = settingOf(inputs, (i) => i.strength, defaults.strength);
   const keepDetail = settingOf(inputs, (i) => i.keepDetail, defaults.keepDetail);
   const nearSeams = settingOf(inputs, (i) => !!i.nearSeams, true);
-  const values = (pick: (input: Omit<RegionInput, 'triangles'>) => number | null) =>
-    inputs.length ? inputs.map(pick) : [pick(defaults)];
   // Skipped previews may have cached solves from a different selection.
   const skipped = view.draftSkipped && targets.length > 0;
-  const solveOf = (f: RefineFeature) => refineSolved(editor().refine!, f) as RegionSolve | null;
-  const solves = skipped ? [] : targets.map(solveOf);
+  const solves = skipped
+    ? []
+    : targets.map((f) => refineSolved(editor().refine!, f) as RegionSolve | null);
   const solve = solves.length === 1 ? solves[0] : null;
-  const { mixedBlend, missing, total } = regionPatchSummary(solves);
+  const { mixed, missing, total } = regionPatchSummary(solves);
   const model = view.model!;
   const set = (options: Partial<RefineSession['region']>) => editor().setRefineRegion(options);
-  // Each selected region starts from what its own solve used; the model's rule stands in without one.
-  const seed =
-    (setting: 'detail' | 'blend' | 'scale', range: { min: number; max: number }) => () => {
+  const autoSetting = (setting: RegionSetting) => {
+    const label = regionLabels[setting];
+    const noun = setting === 'blend' ? 'width' : label.toLowerCase();
+    const range = setting === 'scale' ? reachRange : fieldRange;
+    const values = (inputs.length ? inputs : [defaults]).map((i) => i[setting] ?? null);
+    const editing = !!pending?.[setting] && values.every((v) => v === null);
+    const seed = () => {
+      if (skipped || mixed[setting]) {
+        setPending((prev) => ({ ...prev, [setting]: true }));
+        return false;
+      }
+      // Each region starts from its own solve, or the model's rule without one.
       const rule = autoRule(setting, model);
       if (!targets.length) {
         const start = manualStart(rule, range);
@@ -1014,8 +1027,8 @@ function RegionControls({ view, targets, owned }: ModeProps) {
         return start.adjusted;
       }
       const { each, adjusted } = manualStarts(
-        targets.map((f) => {
-          const used = solveOf(f)?.resolved;
+        targets.map((f, index) => {
+          const used = solves[index]?.resolved;
           return { id: f.id, start: used?.find((patch) => patch)?.[setting] ?? rule };
         }),
         range,
@@ -1026,6 +1039,39 @@ function RegionControls({ view, targets, owned }: ModeProps) {
       );
       return adjusted;
     };
+    return (
+      <>
+        <AutoSetting
+          label={label}
+          values={values}
+          waiting={!!targets.length && building}
+          pending={editing}
+          seed={seed}
+          onSet={(value) => {
+            if (editing) {
+              setPending((prev) => ({ ...prev, [setting]: false }));
+              if (value === null) return;
+            }
+            set({ [setting]: value });
+          }}
+        >
+          {(value, mixed, onSet) => {
+            const props = { label, value, mixed, owned, onSet };
+            return setting === 'scale' ? (
+              <SliderSetting {...props} range={range} />
+            ) : (
+              <MillimetreField {...props} />
+            );
+          }}
+        </AutoSetting>
+        {editing ? (
+          <p className="anchor-help" role="status">
+            Each patch keeps its current {noun} until you choose a value for all selected patches.
+          </p>
+        ) : null}
+      </>
+    );
+  };
   const smooth = !treatment.mixed && treatment.value === 'smooth';
   const fitted = !shape.mixed && shape.value === 'auto' ? fittedLabel(solve?.fitted ?? null) : null;
   return (
@@ -1111,76 +1157,16 @@ function RegionControls({ view, targets, owned }: ModeProps) {
       />
       {keepDetail.value && !keepDetail.mixed ? (
         <>
-          <AutoSetting
-            label="Offset"
-            values={values((i) => i.detail)}
-            seed={seed('detail', fieldRange)}
-            onSet={(detail) => set({ detail })}
-          >
-            {(detail, mixed, setDetail) => (
-              <MillimetreField
-                label="Offset"
-                value={detail}
-                mixed={mixed}
-                owned={owned}
-                onSet={setDetail}
-              />
-            )}
-          </AutoSetting>
+          {autoSetting('detail')}
           <p className="anchor-help">
             How far a feature must deviate from the surface, raised or recessed, to be preserved.
           </p>
         </>
       ) : null}
-      <AutoSetting
-        label="Blend"
-        values={values((i) => i.blend)}
-        waiting={!!targets.length && building}
-        pending={pendingBlend}
-        seed={() => {
-          if (!skipped && !mixedBlend) return seed('blend', fieldRange)();
-          setPendingBlend(true);
-          return false;
-        }}
-        onSet={(blend) => {
-          setPendingBlend(false);
-          if (!pendingBlend || blend !== null) set({ blend });
-        }}
-      >
-        {(blend, mixed, setBlend) => (
-          <MillimetreField
-            label="Blend"
-            value={blend}
-            mixed={mixed}
-            owned={owned}
-            onSet={setBlend}
-          />
-        )}
-      </AutoSetting>
-      {pendingBlend ? (
-        <p className="anchor-help" role="status">
-          Each patch keeps its current width until you enter one width for all selected patches.
-        </p>
-      ) : null}
+      {autoSetting('blend')}
       {smooth ? (
         <>
-          <AutoSetting
-            label="Reach"
-            values={values((i) => i.scale ?? null)}
-            seed={seed('scale', reachRange)}
-            onSet={(scale) => set({ scale })}
-          >
-            {(scale, mixed, setScale) => (
-              <SliderSetting
-                label="Reach"
-                value={scale}
-                mixed={mixed}
-                range={reachRange}
-                owned={owned}
-                onSet={setScale}
-              />
-            )}
-          </AutoSetting>
+          {autoSetting('scale')}
           <p className="anchor-help">The longest ripple Smooth removes.</p>
         </>
       ) : null}

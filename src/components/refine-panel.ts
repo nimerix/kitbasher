@@ -54,25 +54,30 @@ export const draftSkippedHint = (limit: number) =>
 /** What a region's Auto shape fitted, or null when nothing was fitted. */
 export const fittedLabel = (fitted: RegionSolve['fitted']) => (fitted ? `Fits a ${fitted}` : null);
 
-/** A region can store one manual Blend. Separate regions can each keep their own. */
+/** A region can store one manual value per setting. Separate regions can each keep their own. */
 export function regionPatchSummary(solves: readonly (Pick<RegionSolve, 'resolved'> | null)[]) {
-  // A width borrowed from a fitted patch can make a previously untouched one move.
-  // Only use the model's fallback for a failed solve when it is the sole target.
-  let mixedBlend = solves.length > 1 && solves.includes(null);
+  const mixed = { blend: false, detail: false, scale: false };
   let missing = 0;
   let total = 0;
   for (const solve of solves) {
     if (!solve) continue;
-    let blend: number | undefined;
+    const first = solve.resolved[0];
     for (const patch of solve.resolved) {
       total++;
       // Smooth has no fitted shape, but a successful patch still has resolved settings.
       if (!patch) missing++;
-      else if (blend === undefined) blend = patch.blend;
-      else if (patch.blend !== blend) mixedBlend = true;
+      else if (first) {
+        mixed.blend ||= patch.blend !== first.blend;
+        mixed.detail ||= patch.detail !== first.detail;
+        mixed.scale ||= patch.scale !== first.scale;
+      }
     }
   }
-  return { mixedBlend: mixedBlend || missing > 0, missing, total };
+  // Borrowing a fitted patch's settings can make an untouched one move. The model's
+  // fallback still applies when a failed solve is the only target.
+  if (missing || (solves.length > 1 && solves.includes(null)))
+    return { mixed: { blend: true, detail: true, scale: true }, missing, total };
+  return { mixed, missing, total };
 }
 
 export const endLabels = { auto: 'Auto', taper: 'Fade', hold: 'Hold' } as const;
