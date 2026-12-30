@@ -376,9 +376,11 @@ export class DriveAutosave {
   async whilePaused<T>(action: () => Promise<T>): Promise<T> {
     if (this.paused) throw new Error('A Drive action is already in progress.');
     this.paused = true;
-    this.cancel();
     try {
+      // A retry can start while the user is reviewing a discard prompt.
+      // Let that write acknowledge the revision before clearing queued work.
       await this.inFlight;
+      this.cancel();
       return await action();
     } finally {
       this.paused = false;

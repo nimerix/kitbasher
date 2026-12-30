@@ -500,7 +500,7 @@ test('Escape cancels a Drive download on a narrow screen and keeps the current f
   const release = await holdDriveRequest(page, media, 'GET');
   const pending = page.waitForRequest(media);
   await page.setViewportSize({ width: 375, height: 667 });
-  await driveButton(page).click();
+  await driveButton(page).press('Enter');
   const dialog = page.getByRole('dialog', { name: 'Google Drive' });
   await dialog.getByRole('button', { name: 'Other assembly.kitbash' }).click();
   await dialog.getByRole('button', { name: 'Open scene', exact: true }).click();
@@ -513,6 +513,7 @@ test('Escape cancels a Drive download on a narrow screen and keeps the current f
   release();
   await expect(page.locator('.busy-overlay')).toHaveCount(0);
   await saved(page);
+  await expect(driveButton(page)).toBeFocused();
   await driveButton(page).click();
   await expect(dialog.getByRole('link', { name: 'View in Drive' })).toHaveAttribute(
     'href',

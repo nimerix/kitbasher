@@ -248,6 +248,30 @@ describe('Drive autosave coordination', () => {
     expect(useDrive.getState().status).toBe('saved');
   });
 
+  it('keeps an active retry and its acknowledgement when a discard and open is cancelled', async () => {
+    const retry = deferred();
+    save
+      .mockRejectedValueOnce(new DriveError('Network', 'retryable'))
+      .mockReturnValueOnce(retry.promise);
+    bound();
+    expect(await sync.flush()).toBe(false);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(save).toHaveBeenCalledTimes(2);
+    const writer = save.mock.calls[1][2] as AbortSignal;
+    const read = vi.fn(async () => {
+      throw new DOMException('Cancelled', 'AbortError');
+    });
+    const opening = sync.whilePaused(read);
+    expect(read).not.toHaveBeenCalled();
+    retry.resolve(file);
+    await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(save).toHaveBeenCalledTimes(2);
+    expect(writer.aborted).toBe(false);
+    expect(useDrive.getState().savedRevision).toBe(useEditor.getState().revision);
+    expect(useEditor.getState().driveFile).toEqual({ id: file.id, version: '2' });
+  });
+
   it('waits for explicit reconnect after authorization expires', async () => {
     save.mockRejectedValueOnce(new DriveError('Reconnect', 'auth'));
     bound();

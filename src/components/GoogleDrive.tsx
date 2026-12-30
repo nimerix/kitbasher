@@ -34,7 +34,7 @@ import { liveSession, useEditor } from '../core/store';
 import { Modal } from './ui';
 
 export function DriveButton({ disabled }: { disabled: boolean }) {
-  const { status, message } = useDrive();
+  const { status, message, openingScene } = useDrive();
   const binding = useEditor((state) => state.driveFile);
   if (liveSession) return null;
   const text = binding ? driveStatusText(status) : 'Google Drive';
@@ -51,8 +51,12 @@ export function DriveButton({ disabled }: { disabled: boolean }) {
       className={`button secondary drive-button drive-${status}`}
       title={message ?? (binding ? text : 'Save to Google Drive automatically')}
       aria-label={`Google Drive: ${text}`}
-      disabled={disabled}
-      onClick={() => useDrive.setState({ dialogOpen: true })}
+      // The modal makes this trigger inert. Keep it focusable for dismissal
+      // while the cancelled read is still clearing the workbench busy state.
+      disabled={disabled && !openingScene}
+      onClick={() => {
+        if (!disabled) useDrive.setState({ dialogOpen: true });
+      }}
     >
       <Icon size={15} className={status === 'saving' ? 'spin' : undefined} />
       <span aria-live="polite">{text}</span>
