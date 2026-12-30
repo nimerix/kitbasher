@@ -97,6 +97,8 @@ test.beforeEach(async ({ page }) => {
   });
   await page.goto('/workbench/');
   await expect(page.locator('canvas')).toBeVisible();
+  // Setting a hidden file input bypasses the overlay while recovery is still reading.
+  await expect(page.locator('.busy-overlay')).toHaveCount(0);
   await page.getByLabel('Open Kitbasher scene').setInputFiles({
     name: 'shortcuts.kitbash',
     mimeType: 'application/json',
