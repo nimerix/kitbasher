@@ -52,11 +52,15 @@ export function useFreeTransformInput() {
         useEditor.getState().finishFreeTransform(event.button === 0);
     };
     const end = (event: MouseEvent) => {
-      if (
-        (event.type === 'contextmenu' && useEditor.getState().freeTransform) ||
-        event.button === input.suppress
-      )
-        swallow(event);
+      if (event.type === 'contextmenu' && useEditor.getState().freeTransform) return swallow(event);
+      if (event.button !== input.suppress) return;
+      if (event.type === 'click' || event.type === 'auxclick') {
+        // Keyboard and scripted clicks have no click count. They can even arrive
+        // while the placement button is still held. WebKit may change IDs on tap.
+        if (event.detail === 0) return;
+        input.suppress = null;
+      }
+      swallow(event);
     };
     const key = (event: KeyboardEvent) => {
       if (event.isComposing) return;
@@ -98,6 +102,7 @@ export function useFreeTransformInput() {
       if (event.key === 'Shift') input.fine = null;
     };
     const cancel = () => {
+      input.suppress = null;
       const state = useEditor.getState();
       if (state.freeTransform) state.finishFreeTransform(false);
     };

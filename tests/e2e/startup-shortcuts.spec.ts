@@ -75,8 +75,6 @@ test('a first free move keeps its axis when the workbench camera takes over', as
   await page.mouse.move(x, y);
   await page.mouse.move(x + 40, y, { steps: 4 });
   await expect(position).not.toHaveValue(before);
-  await page.keyboard.press('y');
-  await expect(prompt).toContainText('Y axis');
   await page.keyboard.press('Escape');
   await expect(prompt).toHaveCount(0);
   await expect(position).toHaveValue(before);

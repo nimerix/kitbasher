@@ -291,6 +291,15 @@ test('Space follows the last input used to close a free move', async ({ page }) 
   await expect(page.locator('.viewport')).toHaveClass(/\bis-orbit\b/);
   await page.keyboard.up('Space');
   await expect(snap).toHaveAttribute('aria-pressed', 'true');
+
+  // The placement click is over. A keyboard click must reach its own target.
+  await page.keyboard.press('Tab');
+  await snap.focus();
+  await page.keyboard.press('Space');
+  await expect(snap).toHaveAttribute('aria-pressed', 'false');
+  const picker = page.waitForEvent('filechooser');
+  await page.keyboard.press('Control+o');
+  await (await picker).setFiles([]);
 });
 
 test('repeating a tool shortcut keeps unfinished alignment work', async ({ page }) => {
