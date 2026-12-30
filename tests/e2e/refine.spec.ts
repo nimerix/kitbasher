@@ -1672,6 +1672,10 @@ test('Escape during a handle drag leaves the session as it was', async ({ page }
   await clickSurface(page, crest(-3));
   await clickSurface(page, crest(3));
   await expect(page.getByText('0 accepted · 1 proposed')).toBeVisible();
+  // The count appears before the draft attaches the solved curve to the feature.
+  // Compare against the presented guide that the user is about to drag.
+  const accept = page.getByRole('button', { name: 'Accept', exact: true });
+  await expect(accept).toBeEnabled();
   const keep = () =>
     inEditor(page, (store) => {
       const { features, undo, redo } = store.useEditor.getState().refine!;
@@ -1689,9 +1693,10 @@ test('Escape during a handle drag leaves the session as it was', async ({ page }
   await page.mouse.move(a.x, a.y);
   await page.mouse.down();
   await page.mouse.move(b.x, b.y, { steps: 10 });
-  await expect.poll(same).not.toEqual([true, true, true]);
+  await expect.poll(async () => (await same())[1]).toBe(false);
   await page.keyboard.press('Escape');
   await page.mouse.up();
+  await expect(accept).toBeEnabled();
   await expect.poll(same).toEqual([true, true, true]);
   expect(await inStore(page, (s) => s.tool)).toBe('refine');
 });
