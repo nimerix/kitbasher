@@ -127,10 +127,15 @@ function readLeaves(tree: MeshBVH) {
 }
 
 /**
- * Refits the nodes over `triangles` and their ancestors only. A tree that is not indirect, not over
- * `triangleCount` triangles, or not laid out as expected is refitted whole.
+ * Refits the leaves at moved vertices and their ancestors. Fall back to a full refit for
+ * direct trees, a different triangle count or an unexpected layout.
  */
-function refitTriangles(tree: MeshBVH, triangles: Iterable<number>, triangleCount: number) {
+function refitTriangles(
+  tree: MeshBVH,
+  moved: number[],
+  topology: RefineTopology,
+  triangleCount: number,
+) {
   if (!tree.indirect) {
     tree.refit();
     return;
@@ -141,9 +146,11 @@ function refitTriangles(tree: MeshBVH, triangles: Iterable<number>, triangleCoun
     return;
   }
   const { leafOf, parent } = leaves;
+  const { triangleStart, trianglesOf } = topology;
   const nodes = new Set<number>();
-  for (const t of triangles)
-    for (let n = leafOf[t]; n >= 0 && !nodes.has(n); n = parent[n]) nodes.add(n);
+  for (const v of moved)
+    for (let i = triangleStart[v]; i < triangleStart[v + 1]; i++)
+      for (let n = leafOf[trianglesOf[i]]; n >= 0 && !nodes.has(n); n = parent[n]) nodes.add(n);
   tree.refit(nodes);
 }
 
@@ -171,9 +178,18 @@ function representativeOf(mesh: RefineMesh) {
   return first;
 }
 
-/** writeRefinedGeometry's fans: triangles around `welded` joined across edges not on a crease. */
-function fansAround(mesh: RefineMesh, welded: number, triangles: Uint32Array, owner: Int32Array) {
-  const fan = Int32Array.from(triangles, (_, i) => i);
+/** As in writeRefinedGeometry, join triangles across edges away from creases.
+ * Only the first triangles.length entries are valid, until the next call. */
+function fansAround(
+  mesh: RefineMesh,
+  welded: number,
+  triangles: Uint32Array,
+  scratch: { owner: Int32Array; fan: Int32Array },
+) {
+  if (scratch.fan.length < triangles.length)
+    scratch.fan = new Int32Array(Math.max(triangles.length, 2 * scratch.fan.length));
+  const { owner, fan } = scratch;
+  for (let i = 0; i < triangles.length; i++) fan[i] = i;
   const root = (i: number) => {
     while (fan[i] !== i) i = fan[i] = fan[fan[i]];
     return i;
@@ -187,8 +203,11 @@ function fansAround(mesh: RefineMesh, welded: number, triangles: Uint32Array, ow
       if (owner[w] < 0) owner[w] = i;
       else fan[root(i)] = root(owner[w]);
     }
-  for (const t of triangles) for (let k = 0; k < 3; k++) owner[corner(t, k)] = -1;
-  return Int32Array.from(fan, (_, i) => root(i));
+  for (let i = 0; i < triangles.length; i++) {
+    for (let k = 0; k < 3; k++) owner[corner(triangles[i], k)] = -1;
+    fan[i] = root(i);
+  }
+  return fan;
 }
 
 /**
@@ -304,13 +323,14 @@ function writeChanges(
   // Each fan resets the entries it uses.
   const owners = owner?.length === weldedCount ? owner : new Int32Array(weldedCount).fill(-1);
   if (owner !== owners) fanOwners.set(preview, owners);
+  const scratch = { owner: owners, fan: new Int32Array(16) };
   const index = preview.index?.array as Uint32Array | undefined;
   const output = (c: number) => (index ? index[c] : c);
   const around = (v: number) => trianglesOf.subarray(triangleStart[v], triangleStart[v + 1]);
   // The written vertex of each corner at `v` follows its source vertex and, once moved, its fan.
   const grouping = (mesh: RefineMesh, v: number) => {
     const triangles = around(v);
-    const fan = mesh.touched[v] ? fansAround(mesh, v, triangles, owners) : null;
+    const fan = mesh.touched[v] ? fansAround(mesh, v, triangles, scratch) : null;
     const base = triangles.length + 1;
     const first = new Map<number, number>();
     const groups: number[] = [];
@@ -324,14 +344,20 @@ function writeChanges(
       }
     return groups;
   };
-  const layout = new Set<number>(creased);
-  for (const v of creased)
-    for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) layout.add(neighbours[i]);
-  for (const v of moved) if (shown.touched[v] !== next.touched[v]) layout.add(v);
-  for (const v of layout) {
-    const before = grouping(shown, v),
-      after = grouping(next, v);
-    if (before.some((group, i) => group !== after[i])) return false;
+  const normals = new Set<number>(creased);
+  const addNeighbours = (v: number) => {
+    for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) normals.add(neighbours[i]);
+  };
+  for (const v of creased) addNeighbours(v);
+  // A cut can reuse a source vertex across faces. On triangle soup every corner still has its
+  // own normal, so a different fan only changes the layout on indexed geometry.
+  if (index) {
+    for (const v of moved) if (shown.touched[v] !== next.touched[v]) normals.add(v);
+    for (const v of normals) {
+      const before = grouping(shown, v),
+        after = grouping(next, v);
+      if (before.some((group, i) => group !== after[i])) return false;
+    }
   }
 
   const position = preview.getAttribute('position') as BufferAttribute;
@@ -346,15 +372,19 @@ function writeChanges(
     which[1] = Math.max(which[1], o);
   };
   const eachCorner = (v: number, visit: (c: number, i: number) => void) => {
-    const triangles = around(v);
-    for (let i = 0; i < triangles.length; i++)
+    const begin = triangleStart[v];
+    for (let i = begin; i < triangleStart[v + 1]; i++)
       for (let k = 0; k < 3; k++) {
-        const c = triangles[i] * 3 + k;
-        if (weldOf[corners[c]] === v) visit(c, i);
+        const c = trianglesOf[i] * 3 + k;
+        if (weldOf[corners[c]] === v) visit(c, i - begin);
       }
   };
 
+  const { boundingBox: box, boundingSphere: sphere } = preview;
+  const point = new Vector3();
   for (const v of moved) {
+    normals.add(v);
+    addNeighbours(v);
     const p = v * 3;
     const r = representative[v];
     let copies = r !== unused;
@@ -376,61 +406,66 @@ function writeChanges(
       lz = inverse[2] * x + inverse[6] * y + inverse[10] * z + inverse[14];
     eachCorner(v, (c) => {
       const o = output(c),
-        g = corners[c];
-      if (copies) copyItem(sourcePosition, position, g < sourceCount ? g : r, o);
+        g = corners[c],
+        slot = g < sourceCount ? g : r;
+      if (copies) copyItem(sourcePosition, position, slot, o);
       else position.setXYZ(o, lx, ly, lz);
       mark(range.position, o);
+      if (box && sphere) {
+        point.fromBufferAttribute(position, o);
+        box.expandByPoint(point);
+        sphere.expandByPoint(point);
+      }
+      // Undo restores the source normal on each corner, including either side of a seam.
+      if (!next.touched[v]) {
+        if (slot !== unused) copyItem(sourceNormal, normal, slot, o);
+        else normal.setXYZ(o, 0, 0, 0);
+        mark(range.normal, o);
+      }
     });
   }
 
   // Normals at moved vertices follow their fans, read from the written positions of the triangles.
-  const normals = new Set<number>(layout);
-  for (const v of moved) {
-    normals.add(v);
-    for (let i = neighbourStart[v]; i < neighbourStart[v + 1]; i++) normals.add(neighbours[i]);
-  }
   const stride = position.itemSize;
   const written = position.array;
-  const at = (c: number, axis: number) => written[output(c) * stride + axis] as number;
-  const unit = new Float32Array(3);
-  const movedSet = new Set(moved);
+  let sum = new Float64Array(3 * scratch.fan.length);
   for (const v of normals) {
-    if (!next.touched[v]) {
-      // An unmoved vertex keeps its source normal; only one that was moved before needs it back.
-      if (!movedSet.has(v)) continue;
-      const r = representative[v];
-      eachCorner(v, (c) => {
-        const o = output(c),
-          g = corners[c];
-        const from = r !== unused ? (g < sourceCount ? g : r) : g < sourceCount ? g : unused;
-        if (from !== unused) copyItem(sourceNormal, normal, from, o);
-        else normal.setXYZ(o, 0, 0, 0);
-        mark(range.normal, o);
-      });
-      continue;
-    }
+    if (!next.touched[v]) continue;
     const triangles = around(v);
-    const fan = fansAround(next, v, triangles, owners);
-    const sum = new Float64Array(triangles.length * 3);
+    const fan = fansAround(next, v, triangles, scratch);
+    if (sum.length < 3 * triangles.length) sum = new Float64Array(3 * fan.length);
+    else sum.fill(0, 0, 3 * triangles.length);
     for (let i = 0; i < triangles.length; i++) {
-      const a = triangles[i] * 3,
+      const c = triangles[i] * 3,
+        a = output(c) * stride,
+        b = output(c + 1) * stride,
+        d = output(c + 2) * stride,
         f = fan[i] * 3;
-      const u = [0, 1, 2].map((axis) => at(a + 1, axis) - at(a, axis)),
-        w = [0, 1, 2].map((axis) => at(a + 2, axis) - at(a, axis));
-      sum[f] += u[1] * w[2] - u[2] * w[1];
-      sum[f + 1] += u[2] * w[0] - u[0] * w[2];
-      sum[f + 2] += u[0] * w[1] - u[1] * w[0];
+      const ux = written[b] - written[a],
+        uy = written[b + 1] - written[a + 1],
+        uz = written[b + 2] - written[a + 2];
+      const wx = written[d] - written[a],
+        wy = written[d + 1] - written[a + 1],
+        wz = written[d + 2] - written[a + 2];
+      sum[f] += uy * wz - uz * wy;
+      sum[f + 1] += uz * wx - ux * wz;
+      sum[f + 2] += ux * wy - uy * wx;
+    }
+    // Normalize each fan once. The full writer rounds to float32 even for promoted attributes.
+    for (let i = 0; i < triangles.length; i++) {
+      if (fan[i] !== i) continue;
+      const f = i * 3;
+      const length = Math.hypot(sum[f], sum[f + 1], sum[f + 2]);
+      if (length > 0) {
+        sum[f] = Math.fround(sum[f] / length);
+        sum[f + 1] = Math.fround(sum[f + 1] / length);
+        sum[f + 2] = Math.fround(sum[f + 2] / length);
+      } else sum.fill(0, f, f + 3);
     }
     eachCorner(v, (c, i) => {
       const f = fan[i] * 3;
-      const length = Math.hypot(sum[f], sum[f + 1], sum[f + 2]);
-      if (length > 0) {
-        unit[0] = sum[f] / length;
-        unit[1] = sum[f + 1] / length;
-        unit[2] = sum[f + 2] / length;
-      } else unit.fill(0);
       const o = output(c);
-      normal.setXYZ(o, unit[0], unit[1], unit[2]);
+      normal.setXYZ(o, sum[f], sum[f + 1], sum[f + 2]);
       mark(range.normal, o);
     });
   }
@@ -443,26 +478,10 @@ function writeChanges(
     attribute.addUpdateRange(low * attribute.itemSize, (high - low + 1) * attribute.itemSize);
     attribute.needsUpdate = true;
   }
-  // Bounds grow to take the moved vertices in, and the picking tree is refitted over the
-  // triangles around them, so a patch costs time in proportion to what moved.
-  const { boundingBox: box, boundingSphere: sphere } = preview;
-  if (box && sphere) {
-    const point = new Vector3();
-    for (const v of moved)
-      eachCorner(v, (c) => {
-        point.fromBufferAttribute(position, output(c));
-        box.expandByPoint(point);
-        sphere.expandByPoint(point);
-      });
-  } else {
+  if (!box || !sphere) {
     preview.computeBoundingBox();
     preview.computeBoundingSphere();
   }
-  if (tree && moved.length)
-    refitTriangles(
-      tree,
-      moved.flatMap((v) => [...trianglesOf.subarray(triangleStart[v], triangleStart[v + 1])]),
-      next.triangleCount,
-    );
+  if (tree && moved.length) refitTriangles(tree, moved, topology, next.triangleCount);
   return true;
 }
