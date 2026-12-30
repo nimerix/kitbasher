@@ -109,6 +109,31 @@ test('search keeps Enter, supports Shift+Enter and starts a fresh range at the f
   await expect(page.getByRole('button', { name: /^Undo \(/ })).toBeDisabled();
 });
 
+test('Shift+Enter in an empty search selects every part including folded group members', async ({
+  page,
+}) => {
+  const search = page.getByRole('textbox', { name: 'Search parts' });
+  await page.getByRole('button', { name: 'Hide Left arm', exact: true }).click();
+  await row(page, 'Left arm').click();
+  await row(page, 'Right arm').click({ modifiers: ['ControlOrMeta'] });
+  await page.keyboard.press('ControlOrMeta+g');
+  const names = await page
+    .locator('.part-row:not(.group-row) .part-select')
+    .evaluateAll((rows) => rows.map((row) => row.getAttribute('title')));
+  expect(names).toEqual(expect.arrayContaining(['Display base', 'Left arm', 'Right arm']));
+  await page.getByRole('button', { name: 'Collapse Group 1' }).click();
+  await search.press('Shift+Enter');
+  await expect(search).toBeFocused();
+  await expect(page.getByRole('heading', { name: `${names.length} parts selected` })).toBeVisible();
+  await page.getByRole('button', { name: 'Expand Group 1' }).click();
+  expect(await selectedNames(page)).toEqual(names);
+  await search.press('Enter');
+  expect(await selectedNames(page)).toEqual([names[0]]);
+  await search.blur();
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(page.locator('.group-row')).toHaveCount(0);
+});
+
 test('reveals the primary part inside a folded group without changing selection or isolation', async ({
   page,
 }) => {
