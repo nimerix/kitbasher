@@ -195,23 +195,33 @@ const partOf = (geometry: BufferGeometry, id = 'part') =>
 const scene = (parts: Part[]) =>
   ({ name: 'Scene', parts, joints: [], constraints: [] }) as unknown as SceneDocument;
 
-it('rejects a nonfinite placement from the general 3MF loader before centering the scene', async () => {
-  vi.stubGlobal('DOMParser', DOMParser);
-  const geometry = new BufferGeometry().setAttribute(
-    'position',
-    new BufferAttribute(new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), 3),
-  );
-  const parts = [partOf(geometry)];
-  const entries = unzipSync(export3mf(scene(parts), parts));
-  const key = '3D/3dmodel.model';
-  entries[key] = strToU8(
-    strFromU8(entries[key]).replace(/transform="[^"]+"/, 'transform="1 0 0 0 1 0 0 0 1 0 0 NaN"'),
-  );
-  const file = new File([zipSync(entries).slice()], 'invalid.3mf');
-  await expect(importModels([file], { ...options, center: true })).rejects.toThrow(
-    'invalid.3mf contains an invalid transform',
-  );
-});
+it.each([
+  ['NaN', ''],
+  ['1e308', ''],
+  ['1e308', '<!-- general -->'],
+])(
+  'rejects nonfinite transforms before or after centering a 3MF with offset %s %s',
+  async (offset, suffix) => {
+    vi.stubGlobal('DOMParser', DOMParser);
+    const geometry = new BufferGeometry().setAttribute(
+      'position',
+      new BufferAttribute(new Float32Array([0, 0, 0, 2, 0, 0, 0, 2, 0]), 3),
+    );
+    const parts = [partOf(geometry)];
+    const entries = unzipSync(export3mf(scene(parts), parts));
+    const key = '3D/3dmodel.model';
+    entries[key] = strToU8(
+      strFromU8(entries[key]).replace(
+        /transform="[^"]+"/,
+        `transform="1 0 0 0 1 0 0 0 1 ${offset} 0 0"`,
+      ) + suffix,
+    );
+    const file = new File([zipSync(entries).slice()], 'invalid.3mf');
+    await expect(importModels([file], { ...options, center: true })).rejects.toThrow(
+      'invalid.3mf contains an invalid transform',
+    );
+  },
+);
 
 describe('export limits', () => {
   // 12 bytes per vertex, so this is just past the 2 GiB the exporter can read back.

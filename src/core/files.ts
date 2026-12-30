@@ -315,7 +315,11 @@ export async function importModels(
     const bounds = sceneBounds(results),
       center = bounds.getCenter(new Vector3());
     const offset = new Vector3(-center.x, -bounds.min.y, -center.z);
-    for (const part of results) part.position = new Vector3(...part.position).add(offset).toArray();
+    for (const part of results) {
+      part.position = new Vector3(...part.position).add(offset).toArray();
+      if (!part.position.every(Number.isFinite))
+        throw new Error(`${part.source} contains an invalid transform for ${part.name}.`);
+    }
   }
   return results;
 }
