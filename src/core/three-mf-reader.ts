@@ -90,7 +90,9 @@ function simpleModel(text: string) {
   const meshes: string[] = [];
   const skeleton: string[] = [];
   let from = 0;
-  for (let at = text.indexOf(open); at >= 0; at = text.indexOf(open, from)) {
+  for (let at = text.indexOf('<mesh'); at >= 0; at = text.indexOf('<mesh', from)) {
+    // Never send unstripped mesh data through both XML parsers.
+    if (!text.startsWith(open, at)) return;
     const end = text.indexOf(close, at + open.length);
     if (end < 0) return;
     skeleton.push(text.slice(from, at), '<mesh/>');
@@ -103,6 +105,7 @@ function simpleModel(text: string) {
   // the remaining XML for constructs that can contain literal markup.
   const xml = skeleton.join('');
   if (
+    xml.includes('xmlns:') ||
     xml.includes('<!') ||
     xml.includes('<?', 1) ||
     (xml.startsWith('<?') && !/^<\?xml[ \t\r\n][^<>?]*\?>/.test(xml))
@@ -130,9 +133,8 @@ function simpleModel(text: string) {
     build.textContent?.trim()
   )
     return;
-  const nodes = resources.children;
-  const objects = new Map<string, { geometry: BufferGeometry; name: string }>();
-  const parsed = new Map<string, BufferGeometry>();
+  const nodes = Array.from(resources.children);
+  const objects = new Map<string, number>();
   for (let i = 0; i < meshes.length; i++) {
     const object = nodes[i];
     const id = object.getAttribute('id');
@@ -147,27 +149,39 @@ function simpleModel(text: string) {
       object.children[0].children.length
     )
       return;
-    const body = meshes[i];
+    objects.set(id, i);
+  }
+  const placements: { index: number; transform?: number[] }[] = [];
+  for (const item of build.children) {
+    if (!plain(item, 'item', 'objectid', 'transform', 'partnumber') || item.children.length) return;
+    const index = objects.get(item.getAttribute('objectid') ?? '');
+    if (index === undefined) return;
+    const transform = item
+      .getAttribute('transform')
+      ?.split(' ')
+      .map((s) => (/^[-+0-9.eE]+$/.test(s) ? Number(s) : NaN));
+    if (transform && (transform.length !== 12 || !transform.every(Number.isFinite))) return;
+    placements.push({ index, transform });
+  }
+
+  // Only decode after the entire object list and build are known to be plain.
+  const parsed = new Map<string, BufferGeometry>();
+  const geometries: BufferGeometry[] = [];
+  for (const body of meshes) {
     // Distinct resources own independent buffers. Items of one resource share them.
     const previous = parsed.get(body);
     const geometry = previous ? previous.clone() : readMesh(body);
     if (!geometry) return;
     if (!previous) parsed.set(body, geometry);
-    objects.set(id, { geometry, name: object.getAttribute('name') ?? '' });
+    geometries.push(geometry);
   }
   const root = new Group();
   const material = new MeshStandardMaterial();
-  for (const item of build.children) {
-    if (!plain(item, 'item', 'objectid', 'transform', 'partnumber') || item.children.length) return;
-    const object = objects.get(item.getAttribute('objectid') ?? '');
-    if (!object) return;
-    const mesh = new Mesh(object.geometry, material);
-    mesh.name = object.name;
+  for (const { index, transform: t } of placements) {
+    const mesh = new Mesh(geometries[index], material);
+    mesh.name = nodes[index].getAttribute('name') ?? '';
     const group = new Group().add(mesh);
-    const transform = item.getAttribute('transform');
-    if (transform !== null) {
-      const t = transform.split(' ').map((s) => (/^[-+0-9.eE]+$/.test(s) ? Number(s) : NaN));
-      if (t.length !== 12 || !t.every(Number.isFinite)) return;
+    if (t) {
       // Three's column-major storage takes the 3MF row-vector values in file order.
       group.applyMatrix4(
         new Matrix4().fromArray([
@@ -209,11 +223,11 @@ function singleModelRelationship(text: string, name: string) {
 export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relationships: string) {
   // Count entries before unzipSync collapses duplicate names.
   let models = 0,
-    roots = 0;
+    relationshipFiles = 0;
   const entries = unzipSync(new Uint8Array(buffer), {
     filter: ({ name, originalSize }) => {
-      if (name.endsWith('_rels/.rels')) {
-        roots++;
+      if (name.toLowerCase().endsWith('.rels')) {
+        relationshipFiles++;
         return name === '_rels/.rels' && originalSize <= 65536;
       }
       if (!name.toLowerCase().endsWith('.model')) return false;
@@ -234,7 +248,7 @@ export function readThreeMf(buffer: ArrayBuffer, maxTextBytes: number, relations
     strFromU8(model.subarray(0, 4096)).match(/<model\b[^>]*\bunit\s*=\s*["']([^"']+)["']/i)?.[1];
   if (
     models === 1 &&
-    roots === 1 &&
+    relationshipFiles === 1 &&
     /^3D\/[^/]+\.model$/.test(name) &&
     rels &&
     ((name === '3D/3dmodel.model' && rels === relationships) || singleModelRelationship(rels, name))

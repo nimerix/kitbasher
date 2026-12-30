@@ -4,6 +4,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from 'fflate';
 import { BoxGeometry, Euler, Quaternion, SphereGeometry } from 'three';
 import { ThreeMFLoader } from 'three/addons/loaders/3MFLoader.js';
 import { arrangeForPrint, export3mf, importModels } from '../../src/core/files';
+import * as arrays from '../../src/core/mesh-arrays';
 import { binaryGeometry } from '../../src/core/geometry';
 import type { Part } from '../../src/core/types';
 
@@ -139,6 +140,44 @@ it('leaves ambiguous relationships and unsupported or malformed models to Three'
     await expect(read(entries)).rejects.toThrow('General loader');
   }
   expect(general).toHaveBeenCalledTimes(cases.length);
+});
+
+it('leaves model-specific relationships to the general loader', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse');
+  const entries = external();
+  entries['3D/_rels/3dmodel.model.rels'] = strToU8(
+    '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' +
+      '<Relationship Id="rId1" Type="custom" Target="/Metadata/info.xml"/></Relationships>',
+  );
+  expect(await read(entries)).toHaveLength(4);
+  expect(general).toHaveBeenCalledOnce();
+});
+
+it.each([
+  ['<item objectid="2"', '<item printable="1" objectid="2"'],
+  ['<object id="3"', '<object pid="3" id="3"'],
+  ['transform="', 'transform=" '],
+])('checks unsupported metadata before computing any normals for %s', async (before, after) => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const normals = vi.spyOn(arrays, 'computedNormals');
+  const general = vi.spyOn(ThreeMFLoader.prototype, 'parse').mockImplementation(() => {
+    throw new Error('General loader');
+  });
+  const entries = external();
+  entries[path] = strToU8(strFromU8(entries[path]).replace(before, after));
+  await expect(read(entries)).rejects.toThrow('General loader');
+  expect(general).toHaveBeenCalledOnce();
+  expect(normals).not.toHaveBeenCalled();
+});
+
+it('leaves mixed mesh tag layouts to one full XML parse', async () => {
+  vi.stubGlobal('DOMParser', DOMParser);
+  const parser = vi.spyOn(DOMParser.prototype, 'parseFromString');
+  const entries = external();
+  entries[path] = strToU8(strFromU8(entries[path]).replace('<mesh>', '<mesh >'));
+  expect(await read(entries)).toHaveLength(4);
+  expect(parser.mock.calls.filter(([xml]) => xml.includes('<triangle '))).toHaveLength(1);
 });
 
 it('uses Three for material properties or composite objects', async () => {
