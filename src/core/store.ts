@@ -4805,8 +4805,7 @@ export const useEditor = create<EditorState>((set, get) => ({
       });
       // Each dab only grew the bounds; they are measured afresh once the stroke ends.
       const { preview } = get().refine!;
-      preview?.computeBoundingBox();
-      preview?.computeBoundingSphere();
+      if (preview) setMeshBounds(preview);
       return;
     }
     const { model } = refine;
@@ -7527,8 +7526,7 @@ function discardRefineStroke() {
       )
     ) {
       previewMeshes.set(preview, model.mesh);
-      preview.computeBoundingBox();
-      preview.computeBoundingSphere();
+      setMeshBounds(preview);
     } else {
       previewMeshes.delete(preview);
       useEditor.setState({ refine: showRefine(refine) });
