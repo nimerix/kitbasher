@@ -4,7 +4,7 @@ import { drawLimit, exceedsDrawLimit, triangleCount, uid } from './geometry';
 import type { Part } from './types';
 import { cancelTask, completeTask, failTask, startTask, updateTask } from './activity';
 import { hasClosedEdges, weldedPositionIndex } from './mesh-topology';
-import { packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
+import { centerWithThree, packedVectors, positionBounds, setMeshBounds } from './mesh-arrays';
 import { geometryKey, restoreGeometry, snapshotGeometry } from './geometry-transfer';
 import type { GeometrySnapshot } from './geometry-transfer';
 
@@ -248,11 +248,7 @@ function centerMerged(geometry: BufferGeometry) {
     geometry.type !== 'BufferGeometry' ||
     Object.keys(geometry.morphAttributes).length
   ) {
-    geometry.computeBoundingBox();
-    const center = geometry.boundingBox!.getCenter(new Vector3());
-    geometry.translate(-center.x, -center.y, -center.z);
-    if (!geometry.boundingSphere) geometry.computeBoundingSphere();
-    return center;
+    return centerWithThree(geometry);
   }
   const center = positionBounds(p).getCenter(new Vector3());
   // Translation through BufferGeometry.applyMatrix4 also renormalizes

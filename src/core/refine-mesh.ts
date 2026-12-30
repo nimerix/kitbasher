@@ -764,12 +764,7 @@ export function writeRefinedGeometry(
   } else fillRefinedGeometry(result, source, matrixWorld, mesh, index, topology);
   if (index) result.setIndex(new BufferAttribute(index, 1));
   if (omit?.length) omitDetached(result, omit);
-  const positions = packedVectors(result, 'position');
-  if (positions) setMeshBounds(result, positions);
-  else {
-    result.computeBoundingBox();
-    result.computeBoundingSphere();
-  }
+  setMeshBounds(result);
   return result;
 }
 

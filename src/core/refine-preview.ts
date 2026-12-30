@@ -1,6 +1,7 @@
 import { BufferAttribute, Vector3 } from 'three';
 import type { BufferGeometry, InterleavedBufferAttribute, Matrix4, TypedArray } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import { enclosingRadius, setMeshBounds } from './mesh-arrays';
 import { type RefineMesh, type RefineTopology, refillRefinedGeometry } from './refine-mesh';
 import { refitSpatialIndex } from './spatial-index';
 
@@ -382,6 +383,7 @@ function writeChanges(
 
   const { boundingBox: box, boundingSphere: sphere } = preview;
   const point = new Vector3();
+  let farthestSquared = 0;
   for (const v of moved) {
     normals.add(v);
     addNeighbours(v);
@@ -414,7 +416,7 @@ function writeChanges(
       if (box && sphere) {
         point.fromBufferAttribute(position, o);
         box.expandByPoint(point);
-        sphere.expandByPoint(point);
+        farthestSquared = Math.max(farthestSquared, point.distanceToSquared(sphere.center));
       }
       // Undo restores the source normal on each corner, including either side of a seam.
       if (!next.touched[v]) {
@@ -478,10 +480,11 @@ function writeChanges(
     attribute.addUpdateRange(low * attribute.itemSize, (high - low + 1) * attribute.itemSize);
     attribute.needsUpdate = true;
   }
-  if (!box || !sphere) {
-    preview.computeBoundingBox();
-    preview.computeBoundingSphere();
-  }
+  // Moving the center can round an untouched corner out of the sphere. Grow only
+  // the radius during the stroke, then remeasure the whole surface on release.
+  if (!box || !sphere) setMeshBounds(preview);
+  else if (farthestSquared > sphere.radius * sphere.radius)
+    sphere.radius = enclosingRadius(farthestSquared);
   if (tree && moved.length) refitTriangles(tree, moved, topology, next.triangleCount);
   return true;
 }

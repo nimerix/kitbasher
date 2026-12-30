@@ -3,13 +3,25 @@ import {
   BufferAttribute,
   BufferGeometry,
   type Intersection,
+  Matrix4,
   Mesh,
+  PerspectiveCamera,
+  PlaneGeometry,
   Raycaster,
+  Vector2,
   Vector3,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
 import { pickRaycast, type BvhRequest } from '../../src/core/bvh';
 import { triangleCount } from '../../src/core/geometry';
+import {
+  buildRefineMesh,
+  buildTopology,
+  cloneRefineMesh,
+  moveVertex,
+  writeRefinedGeometry,
+} from '../../src/core/refine-mesh';
+import { patchRefinedVertices } from '../../src/core/refine-preview';
 import { workerIndexTriangles } from '../../src/core/spatial-index';
 import { useEditor } from '../../src/core/store';
 import { asPointerMove, previewRaycast } from '../../src/components/RefinePointer';
@@ -68,6 +80,88 @@ const crest = (x: number) => surfacePoint([x, 1.5 - 0.0879, 1 - 0.0879]);
 const top = (x: number, z = 0) => surfacePoint([x, 1.5, z]);
 
 describe('picking a Refine preview', () => {
+  it.each([
+    [1, 1.25, 11.2, true],
+    [1, 1.25, 11.2, false],
+    [224, 1.03125, 2.43, true],
+  ] as const)(
+    'picks a moved corner on a %i-segment grid at %f from %f, indexed geometry %s',
+    (segments, offset, height, indexed) => {
+      // The sphere contains the point, but subtracting two squared distances in
+      // the ray test can round the distance above the squared radius.
+      const plane = new PlaneGeometry(2, 2, segments, segments);
+      const source = indexed ? plane : plane.toNonIndexed();
+      const matrix = new Matrix4();
+      const mesh = buildRefineMesh(source, matrix);
+      const preview = writeRefinedGeometry(source, matrix, mesh);
+      const next = cloneRefineMesh(mesh, false);
+      const v = mesh.weldOf[0];
+      moveVertex(next, v, -offset, offset, 0);
+      expect(
+        patchRefinedVertices(preview, source, matrix, mesh, next, buildTopology(mesh), [v]),
+      ).toBe(true);
+      const object = new Mesh(preview);
+      object.raycast = viewportPick;
+      const sphere = preview.boundingSphere!;
+      const corner = new Vector3(-offset, offset, 0);
+      expect(sphere.containsPoint(corner)).toBe(true);
+      const ray = new Raycaster(new Vector3(-offset, offset, height), new Vector3(0, 0, -1));
+      ray.firstHitOnly = true;
+      if (segments === 224) {
+        expect(asPointerMove(() => ray.intersectObject(object))).toHaveLength(0);
+        object.raycast = previewRaycast(pickRaycast, () => false);
+        expect(ray.intersectObject(object)).toHaveLength(0);
+        object.raycast = viewportPick;
+      }
+      const [hit] = ray.intersectObject(object);
+      expect(hit?.point).toEqual(corner);
+      expect(hit.object).toBe(object);
+      ray.far = height / 2;
+      expect(ray.intersectObject(object)).toHaveLength(0);
+      expect(object.geometry).toBe(preview);
+      expect(preview.boundingSphere).toBe(sphere);
+    },
+  );
+
+  it.each([1, 224])('keeps an oblique hit at the corner of a %i-segment grid', (segments) => {
+    const source = new PlaneGeometry(2, 2, segments, segments);
+    source.attributes.position.setXYZ(0, -1.25, 1.25, 0);
+    const identity = new Matrix4();
+    const preview = writeRefinedGeometry(source, identity, buildRefineMesh(source, identity));
+    const box = preview.boundingBox!.clone();
+    const object = new Mesh(preview);
+    object.raycast = viewportPick;
+    const corner = new Vector3(-1.25, 1.25, 0);
+    const camera = new PerspectiveCamera(35, 1, 1, 100);
+    camera.position.set(-2.75, 3.75, 1);
+    camera.lookAt(corner);
+    camera.updateMatrixWorld();
+    const caster = new Raycaster();
+    caster.setFromCamera(new Vector2(), camera);
+    const [hit] = caster.intersectObject(object);
+    expect(hit?.faceIndex).toBe(0);
+    expect(hit.point.distanceTo(corner)).toBeLessThan(1e-12);
+    expect(preview.boundingBox).toEqual(box);
+    caster.setFromCamera(new Vector2(-0.01, 0.01), camera);
+    expect(caster.intersectObject(object)).toHaveLength(0);
+  });
+
+  it('leaves the shared bounds intact and restores the preview even when the pick throws', () => {
+    const preview = new PlaneGeometry();
+    preview.computeBoundingBox();
+    preview.computeBoundingSphere();
+    const original = preview.boundingSphere!.clone();
+    const object = new Mesh(preview);
+    object.raycast = previewRaycast(function (this: Mesh) {
+      expect(preview.boundingSphere).toEqual(original);
+      expect(this.geometry.boundingBox!.containsBox(preview.boundingBox!)).toBe(true);
+      throw Error('Pick interrupted');
+    });
+    expect(() => new Raycaster().intersectObject(object)).toThrow('Pick interrupted');
+    expect(object.geometry).toBe(preview);
+    expect(preview.boundingSphere).toEqual(original);
+  });
+
   it('stays right after a dab, an accepted cut and its undo', async () => {
     // Between the sizes indexed synchronously and in a worker, so the preview is given a tree.
     const geometry = softBox([2, 1.5, 1], 0.3, { step: 0.04 });

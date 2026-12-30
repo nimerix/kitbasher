@@ -6,8 +6,10 @@ import {
   BufferGeometry,
   DoubleSide,
   Matrix4,
+  Mesh,
   PlaneGeometry,
   Ray,
+  Raycaster,
   Vector3,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
@@ -60,6 +62,55 @@ const lift = (mesh: RefineMesh, vertices: number[], by: number) => {
       mesh.position[v * 3 + 2] + by,
     );
 };
+
+describe('exact corner picks', () => {
+  const hits = (preview: BufferGeometry, x: number, y: number) => {
+    const ray = new Raycaster(new Vector3(x, y, 2), new Vector3(0, 0, -1));
+    return ray.intersectObject(new Mesh(preview)).length > 0;
+  };
+
+  it.each(['initial write', 'whole-surface refill'])(
+    'keeps the corner pickable after the %s',
+    (stage) => {
+      // The furthest corners are exactly 26 squared units from the centre. Squaring sqrt(26)
+      // rounds down, so a downward ray through a corner can miss the sphere.
+      const source = new PlaneGeometry(2, 10, 16, 16).toNonIndexed();
+      const mesh = buildRefineMesh(source, identity);
+      const preview = writeRefinedGeometry(source, identity, mesh);
+      if (stage === 'whole-surface refill') {
+        const next = cloneRefineMesh(mesh, false);
+        lift(
+          next,
+          Array.from({ length: mesh.weldedCount }, (_, v) => v),
+          0.25,
+        );
+        expect(
+          patchRefinedGeometry(preview, source, identity, mesh, next, buildTopology(mesh)),
+        ).toBe(true);
+      }
+      expect(hits(preview, 1, 5)).toBe(true);
+      expect(holds(preview.boundingSphere!, preview)).toBe(true);
+    },
+  );
+
+  it.each([
+    [0, -2.75, 2.75], // Growth can leave the moved point outside.
+    [2, 3, 3], // Shifting the centre can exclude the opposite, untouched corner.
+  ])('keeps both ends of the diagonal pickable after moving corner %i', (corner, x, y) => {
+    const source = new PlaneGeometry(2, 2).toNonIndexed();
+    const mesh = buildRefineMesh(source, identity);
+    const preview = writeRefinedGeometry(source, identity, mesh);
+    const next = cloneRefineMesh(mesh, false);
+    const v = mesh.weldOf[corner];
+    moveVertex(next, v, x, y, 0);
+    expect(
+      patchRefinedVertices(preview, source, identity, mesh, next, buildTopology(mesh), [v]),
+    ).toBe(true);
+    expect(hits(preview, x, y)).toBe(true);
+    expect(hits(preview, -mesh.position[3 * v], -mesh.position[3 * v + 1])).toBe(true);
+    expect(holds(preview.boundingSphere!, preview)).toBe(true);
+  });
+});
 
 describe('whole-surface preview changes', () => {
   it.each([true, false])(

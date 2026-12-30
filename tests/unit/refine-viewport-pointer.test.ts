@@ -12,6 +12,7 @@ import {
   trianglePlaneHit,
   longestRun,
   pressGesture,
+  previewRaycast,
   rayCrossesBounds,
   sameAsModel,
   surfaceAllowance,
@@ -19,8 +20,20 @@ import {
   trianglesHit,
   type HandleClick,
 } from '../../src/components/RefinePointer';
-import { BoxGeometry, BufferAttribute, BufferGeometry, Mesh, Ray, Vector3 } from 'three';
-import type { RefineMesh } from '../../src/core/refine-mesh';
+import {
+  BoxGeometry,
+  BufferAttribute,
+  BufferGeometry,
+  InterleavedBuffer,
+  InterleavedBufferAttribute,
+  Matrix4,
+  Mesh,
+  PlaneGeometry,
+  Ray,
+  Raycaster,
+  Vector3,
+} from 'three';
+import { buildRefineMesh, type RefineMesh, writeRefinedGeometry } from '../../src/core/refine-mesh';
 import { workerIndexTriangles } from '../../src/core/spatial-index';
 import type { RefineSession } from '../../src/core/store';
 import type { GuidePoint } from '../../src/core/refine-band';
@@ -103,6 +116,33 @@ describe('the gate on starting a Refine gesture', () => {
     expect(pressGesture(state, true)).toBeNull();
     expect(pressGesture(state, false)).toBeNull();
   });
+
+  it.each([false, true])(
+    'picks an exact corner while the preview index builds, interleaved %s',
+    (interleaved) => {
+      // Squaring the nearest double to sqrt(26) falls short of this corner.
+      const side = Math.ceil(Math.sqrt((workerIndexTriangles + 1) / 2));
+      const source = new PlaneGeometry(2, 10, side, side);
+      if (interleaved) {
+        const points = source.attributes.position;
+        const buffer = new InterleavedBuffer(new Float32Array(points.count * 4), 4);
+        const xyz = new InterleavedBufferAttribute(buffer, 3, 1);
+        for (let i = 0; i < points.count; i++) xyz.setXYZ(i, points.getX(i), points.getY(i), 0);
+        source.setAttribute('position', xyz);
+      }
+      const identity = new Matrix4();
+      const geometry = writeRefinedGeometry(source, identity, buildRefineMesh(source, identity));
+      expect(surfaceReady(session(geometry).refine)).toBe(false);
+      expect(geometry.boundingSphere!.containsPoint(new Vector3(1, 5, 0))).toBe(true);
+      const object = new Mesh(geometry);
+      object.raycast = previewRaycast(() => {
+        throw Error('Unexpected indexed pick');
+      });
+      const ray = new Raycaster(new Vector3(1, 5, 2), new Vector3(0, 0, -1));
+      ray.firstHitOnly = true;
+      expect(ray.intersectObject(object)[0]?.point).toEqual(new Vector3(1, 5, 0));
+    },
+  );
 
   it('starts a gesture once the preview has its index, read from the geometry each time', () => {
     const geometry = preview(workerIndexTriangles + 1, false);
