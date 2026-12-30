@@ -7749,20 +7749,19 @@ export function refineStatus(refine: RefineSession) {
   return refineFailure(refine);
 }
 
+// An earlier guide can change a refusal without changing the later guide's input.
+// Keep the reason with the displayed feature, without retaining a mesh or full solve in history.
+const guideRefusals = new WeakMap<RefineMesh, WeakMap<RefineFeature, string>>();
+
 /** Current refusal for a selected guide, cleared as soon as its input or model changes. */
 export function refineFailure(refine: RefineSession) {
+  const refusals = refine.model && guideRefusals.get(refine.model.mesh);
+  if (!refusals) return null;
   for (const f of refine.features) {
     if (!refine.selected.includes(f.id) || f.state !== 'pending' || f.feature.type !== 'edge')
       continue;
-    const input = f.feature.input;
-    const attempt = latestSolves.get(input.segments);
-    if (
-      attempt &&
-      !attempt.solve &&
-      attempt.model === refine.model?.mesh &&
-      sameSolveInput(attempt.input, input)
-    )
-      return edgeFailure(input);
+    const notice = refusals.get(f);
+    if (notice) return notice;
   }
   return null;
 }
@@ -8341,7 +8340,7 @@ function rebuildRefineDraft(
     touched: model.mesh.touched.slice(),
   };
   const moved: Uint32Array[] = [];
-  const curves = new Map<string, EdgeCurve | undefined>();
+  const guides = new Map<string, { curve?: EdgeCurve; notice?: string }>();
   const pass: { id: string; notice: string | null }[] = [];
   for (let i = 0; i < features.length; i++) {
     const { id, feature: proposal } = features[i];
@@ -8353,16 +8352,17 @@ function rebuildRefineDraft(
     const on = moved.some((m) => m.length) ? mesh : model.mesh;
     if (proposal.type === 'edge') {
       if (!solvable(proposal.input)) {
-        curves.set(id, undefined);
+        guides.set(id, {});
         continue;
       }
       const solve = solveProposal(model, on, proposal);
-      curves.set(id, solve?.curve);
+      const guide = solve ? { curve: solve.curve } : { notice: edgeFailure(proposal.input) };
+      guides.set(id, guide);
       if (solve)
         moved.push(
           edge.applyEdge(mesh, model.topology, solve, proposal.input.strength, false).changed,
         );
-      pass.push({ id, notice: solve ? null : edgeFailure(proposal.input) });
+      pass.push({ id, notice: guide.notice ?? null });
     } else {
       const solve = solveProposal(model, on, proposal);
       if (previous) {
@@ -8373,11 +8373,14 @@ function rebuildRefineDraft(
       pass.push({ id, notice: solve ? null : smallRegionNotice });
     }
   }
+  const refusals = guideRefusals.get(model.mesh) ?? new WeakMap<RefineFeature, string>();
+  guideRefusals.set(model.mesh, refusals);
   const curved = refine.features.map((f) => {
-    if (!curves.has(f.id) || f.curve === curves.get(f.id)) return f;
+    const guide = guides.get(f.id);
+    if (!guide || (f.curve === guide.curve && refusals.get(f) === guide.notice)) return f;
     const { curve: _, ...rest } = f;
-    const curve = curves.get(f.id);
-    return curve ? { ...rest, curve } : rest;
+    if (guide.notice) refusals.set(rest, guide.notice);
+    return guide.curve ? { ...rest, curve: guide.curve } : rest;
   });
   const changed = Uint32Array.from(new Set(moved.flatMap((m) => [...m])));
   builtDraft = nextDraft;
@@ -8526,15 +8529,17 @@ export function drawingRefineGuide(refine: RefineSession) {
 export function refineSolved(refine: RefineSession, feature: RefineFeature) {
   const proposal = feature.feature;
   const key = solveKey(proposal);
+  // A solve on a later draft of the same mesh can use exactly the same input.
+  // Never tint a restored guide with a band belonging to another curve.
+  const matches = (attempt: SolveAttempt) =>
+    sameSolveInput(attempt.input, proposal.input) &&
+    (proposal.type !== 'edge' ||
+      feature.state !== 'pending' ||
+      (attempt.solve as EdgeSolve | null)?.curve === feature.curve);
   const latest = latestSolves.get(key);
-  if (latest && latest.model === refine.model?.mesh && sameSolveInput(latest.input, proposal.input))
-    return latest.solve;
+  if (latest && latest.model === refine.model?.mesh && matches(latest)) return latest.solve;
   const cached = refineSolves.get(key);
-  return cached &&
-    cached.mesh === refine.model?.mesh &&
-    sameSolveInput(cached.input, proposal.input)
-    ? cached.solve
-    : null;
+  return cached && cached.mesh === refine.model?.mesh && matches(cached) ? cached.solve : null;
 }
 
 const pointsNeeded = { line: 2, arc: 3, spline: 2 } as const;

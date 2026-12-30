@@ -15,6 +15,7 @@ import {
   openScene,
   planeFit,
   previewOffModel,
+  proposalSpot,
   noticeCount,
   cylinderFixture,
   rimCrest,
@@ -25,13 +26,14 @@ import {
   useAlongPreset,
 } from './helpers/refine';
 import { serializeGeometry } from '../../src/core/geometry';
-import { modelOf } from '../helpers/refine';
+import { modelOf, pointOn } from '../helpers/refine';
 import { trianglesWhere } from '../helpers/refine-region';
 import {
   heightField,
   ribbedBend,
   rippledSphere,
   slottedPlate,
+  softBox,
   speckledSphere,
 } from '../helpers/soft-edges';
 import type { RegionSolve } from '../../src/core/refine-region';
@@ -1693,6 +1695,55 @@ test('undoes each point and each handle drag as its own step', async ({ page }) 
     await redo(page);
     await expect.poll(points).toEqual(states[i]);
   }
+});
+
+test('Undo in Region restores picking on a later guide changed by a drag in Detect', async ({
+  page,
+}) => {
+  const geometry = softBox([2, 1.5, 1], 0.3);
+  const { mesh } = modelOf(geometry);
+  const inset = 0.3 - 0.3 / Math.SQRT2;
+  const point = (x: number) => pointOn(mesh, [x, 1.5 - inset, 1 - inset]);
+  await openRefine(page, {
+    scene: { ...fixture, parts: [{ ...fixture.parts[0], geometry: serializeGeometry(geometry) }] },
+  });
+  const second = await inEditor(
+    page,
+    ({ useEditor }, [a, b, c, d]) => {
+      const editor = useEditor.getState;
+      editor().setRefineEdge({ position: 'along', fit: null, path: false, width: 0.6 });
+      editor().addRefinePoint(a);
+      editor().addRefinePoint(b);
+      const first = editor().refine!.selected[0];
+      editor().selectRefine([]);
+      editor().addRefinePoint(c);
+      editor().addRefinePoint(d);
+      const second = editor().refine!.selected[0];
+      editor().setRefineMode('detect');
+      editor().selectRefine([first, second]);
+      return second;
+    },
+    [-1.6, 1.6, 0.85, 1.55].map(point),
+  );
+  const accept = page.getByRole('button', { name: 'Accept selected', exact: true });
+  await expect(accept).toBeEnabled();
+  const spot = () => proposalSpot(page, second);
+  const original = await spot();
+  // Shortening the first guide lets the second fit. It now picks by its solved curve.
+  const a = await screen(page, point(1.6).position);
+  const b = await screen(page, point(0).position);
+  await page.mouse.move(a.x, a.y);
+  await page.mouse.down();
+  await page.mouse.move(b.x, b.y, { steps: 4 });
+  await page.mouse.up();
+  await expect(accept).toBeEnabled();
+  await expect.poll(spot).not.toEqual(original);
+  const fitted = await spot();
+  await page.getByRole('radio', { name: 'Region', exact: true }).click();
+  await undo(page);
+  await expect.poll(spot).toEqual(original);
+  await redo(page);
+  await expect.poll(spot).toEqual(fitted);
 });
 
 // A selected guide's handle stays reachable when the guide's own preview stands in front of it.

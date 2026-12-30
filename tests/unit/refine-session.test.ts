@@ -40,6 +40,7 @@ import {
   refineDraftLimit,
   refineDragRest,
   refineEdited,
+  refineFailure,
   refineHoldsWork,
   refineSolved,
   refineUndoBytes,
@@ -3177,6 +3178,50 @@ describe('refine session integrity', { timeout: 20_000 }, () => {
       expect(fit()).toBe(solve);
       expect(later().curve).toBe(curve);
       expect(session().features).toBe(before.features);
+    },
+  );
+
+  it.each([0, 1.6])(
+    'keeps the displayed curve and refusal when undoing a released drag from %s in Region',
+    async (start) => {
+      setup([boxPart()], ['box']);
+      await ready();
+      editor().setRefineEdge({ ...alongPreset, width: 0.6 });
+      const first = crestGuide(-1.6, start);
+      const second = crestGuide(0.85, 1.55);
+      editor().setRefineMode('detect');
+      editor().selectRefine([first, second]);
+      const later = () => session().features[1];
+      const shown = () => ({ curve: later().curve, refusal: refineFailure(session()) });
+      const before = shown();
+      expect(!!before.curve).toBe(start === 0);
+      expect(!!before.refusal).toBe(start !== 0);
+      editor().beginRefineDrag();
+      editor().moveRefinePoint(first, 0, 1, crest(1.6 - start), true);
+      editor().endRefineDrag();
+      const after = shown();
+      expect(!!after.curve).toBe(!before.curve);
+      expect(!!after.refusal).toBe(!before.refusal);
+      const present = framedDrafts();
+      editor().setRefineMode('region');
+      present();
+      const solve = vi.spyOn(edgeCode, 'solveEdge');
+      // Region displays these edges but does not build a new draft for them.
+      for (const expected of [before, after, before]) {
+        if (expected === before) editor().undoRefine();
+        else editor().redoRefine();
+        present();
+        expect(session().draft).toBeNull();
+        expect(shown().curve).toBe(expected.curve);
+        expect(shown().refusal).toBe(expected.refusal);
+        const band = refineSolved(session(), later()) as edgeCode.EdgeSolve | null;
+        if (band) expect(band.curve).toBe(expected.curve);
+      }
+      expect(solve).not.toHaveBeenCalled();
+      editor().setRefineMode('detect');
+      present();
+      expect(!!refineSolved(session(), later())).toBe(!!before.curve);
+      expect(shown().refusal).toBe(before.refusal);
     },
   );
 

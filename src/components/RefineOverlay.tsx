@@ -183,13 +183,11 @@ const SurfaceLine = memo(function SurfaceLine({
 const EdgeLines = memo(function EdgeLines({
   feature,
   selected,
-  solved,
   step,
   materials,
 }: {
   feature: RefineFeature & { feature: { type: 'edge' } };
   selected: boolean;
-  solved: EdgeCurve | undefined;
   /** mm between the points a guide is drawn through. */
   step: number;
   materials: Materials;
@@ -204,6 +202,9 @@ const EdgeLines = memo(function EdgeLines({
       </>
     );
   }
+  // An undo step can restore an unsolved guide while the last draft solved it.
+  // Draw and pick the curve that belongs to this version of the feature.
+  const solved = feature.curve;
   const guide = guidePolyline(feature.feature.input.segments, step);
   const showGuide = feature.origin === 'hand' || selected;
   const mark = solved ? curvePolyline(solved) : guide;
@@ -788,11 +789,6 @@ export function RefineOverlay({ onPress }: { onPress: () => void }) {
             key={f.id}
             feature={f as RefineFeature & { feature: { type: 'edge' } }}
             selected={refine.selected.includes(f.id)}
-            solved={
-              f.state === 'pending'
-                ? (f.curve ?? (refineSolved(refine, f) as EdgeSolve | null)?.curve)
-                : undefined
-            }
             step={refine.model!.step * 2}
             materials={materials}
           />
