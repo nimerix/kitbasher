@@ -17,6 +17,11 @@ import {
   type Raycaster,
 } from 'three';
 import { MeshBVH } from 'three-mesh-bvh';
+import {
+  buildCornerIncidence,
+  updateCornerIncidence,
+  type CornerIncidence,
+} from './sculpt-incidence';
 import { refitSpatialIndex } from './spatial-index';
 import { weldedVertexIndex } from './mesh-topology';
 import {
@@ -82,11 +87,9 @@ interface SculptSample {
   weight: number;
   mirrored: boolean;
 }
-interface Incidence {
+interface Incidence extends CornerIncidence {
   weldOf: Uint32Array<ArrayBuffer>;
   representative: Uint32Array<ArrayBuffer>;
-  cornerStart: Uint32Array<ArrayBuffer>;
-  incidentCorners: Uint32Array<ArrayBuffer>;
   adjacent: Int32Array<ArrayBuffer>;
   /** Welds whose faces an earlier stroke split, where `adjacent` no longer applies. */
   splitWelds: Uint8Array<ArrayBuffer>;
@@ -151,18 +154,6 @@ function indexMarker<T extends Int32Array | Uint8Array>(marker: number) {
 // on the first Spot heal pick, retaining no positions or brush state.
 const boundaryCorners = indexMarker<Int32Array>(-1);
 const editedWelds = indexMarker<Uint8Array>(1);
-
-// Keep the corner offsets in face order. Each offset gives both the
-// incident face and its render vertex, even at a duplicated STL seam.
-function buildCornerIncidence(weldOf: Uint32Array, weldCount: number, corners: ArrayLike<number>) {
-  const cornerStart = new Uint32Array(weldCount + 1);
-  for (let corner = 0; corner < corners.length; corner++) cornerStart[weldOf[corners[corner]]]++;
-  for (let weld = 0; weld < weldCount; weld++) cornerStart[weld + 1] += cornerStart[weld];
-  const incidentCorners = new Uint32Array(corners.length);
-  for (let corner = corners.length - 1; corner >= 0; corner--)
-    incidentCorners[--cornerStart[weldOf[corners[corner]]]] = corner;
-  return { cornerStart, incidentCorners };
-}
 
 /** Link corners through edges, then give each disconnected fan its own render vertex. */
 function weldSeams(geometry: BufferGeometry, corners: Uint32Array) {
@@ -2136,10 +2127,12 @@ export class SculptMesh {
       if (this.incidentEdits.size) {
         // Fold this stroke's splits into the compact tables, so a long session carries no
         // per-vertex sets from one stroke to the next.
-        ({ cornerStart, incidentCorners } = buildCornerIncidence(
+        ({ cornerStart, incidentCorners } = updateCornerIncidence(
           weldOf,
           this.weldCount,
           this.geometry.index!.array.subarray(0, this.faceCount * 3),
+          { cornerStart, incidentCorners },
+          this.incidentEdits,
         ));
         splitWelds = new Uint8Array(this.weldCount);
         splitWelds.set(this.splitWelds);
