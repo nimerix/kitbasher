@@ -112,6 +112,41 @@ describe('local callout layout', () => {
     expect(placed[0].offset).toEqual(first[0].offset);
   });
 
+  it('reconsiders the first label after a neighbor moves away from the viewport edge', () => {
+    const points = [item('a', 36, 24), item('b', 60, 66)];
+    const prior = new Map([
+      ['a', { x: 50, y: 0 }],
+      ['b', { x: 0, y: -45 }],
+    ]);
+    const placed = layoutCallouts(points, settings, viewport, prior);
+    checkSeparate(points, placed);
+    // The first pass puts A against the left edge. Once B moves, A can
+    // take the second diagonal below and to the right of its marker.
+    const diagonal = (settings.leader + points[0].radius + 16) * Math.SQRT1_2;
+    expect(placed[0].offset).toEqual({ x: 18 + diagonal, y: 13 + diagonal });
+    expect(placed[1].offset.y).toBeLessThan(0);
+  });
+
+  it.each(['horizontal', 'vertical'])(
+    'avoids a control touching a nearly %s connector even when the label clears it',
+    (direction) => {
+      const point = item('a', 400, 300);
+      const horizontal = direction === 'horizontal';
+      const offset = horizontal ? { x: 38, y: 1e-9 } : { x: 1e-9, y: 33 };
+      const prior = new Map([[point.id, offset]]);
+      const [before] = layoutCallouts([point], { leader: 16 }, viewport, prior);
+      expect(before.offset).toEqual(offset);
+      const [start] = before.leader!;
+      const obstacle = horizontal
+        ? { left: 410, right: 411, top: start.y - 2, bottom: start.y }
+        : { left: start.x - 2, right: start.x, top: 310, bottom: 311 };
+      expect(overlaps(bounds(before, point), obstacle)).toBe(false);
+      const [after] = layoutCallouts([point], { leader: 16 }, viewport, prior, [obstacle]);
+      expect(after.offset).not.toEqual(offset);
+      expect(after.leader).not.toBeNull();
+    },
+  );
+
   it('keeps a separated cluster stable during subpixel camera movement', () => {
     let points = [
       item('a', 400, 300),
