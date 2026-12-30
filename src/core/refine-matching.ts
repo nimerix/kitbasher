@@ -1,4 +1,4 @@
-import { fitCurve, type EdgeCurve } from './refine-curve';
+import { curveBoxes, fitCurve, type EdgeCurve } from './refine-curve';
 import type { RefineProposal } from './refine-detect';
 import type { EdgeInput } from './refine-edge';
 import type { RefineMesh } from './refine-mesh';
@@ -11,6 +11,7 @@ const repeatedEdge = 0.15,
 const repeatStep = 0.2,
   repeatSamples = 5;
 type Line = Pick<EdgeCurve, 'points' | 'closed'>;
+type Index = ReturnType<typeof curveBoxes>;
 
 /**
  * Compare the proposals of one Detect reply or one replay at the released handle position.
@@ -19,6 +20,7 @@ type Line = Pick<EdgeCurve, 'points' | 'closed'>;
 export class DetectionMatches {
   private readonly regions: RegionOverlap;
   private readonly guides = new Map<EdgeInput['segments'], Line>();
+  private readonly indices = new WeakMap<Line, Index>();
   private readonly settings = new Map<RefineProposal, string>();
   // Bound the extra storage even on long scans with many edited guides.
   private sampleBytes = 2 * 1024 * 1024;
@@ -58,12 +60,33 @@ export class DetectionMatches {
       if (
         f.feature.type === 'edge' &&
         this.solvable(f.feature.input) &&
-        mostlyNear(points, this.line(f.feature.input))
+        this.mostlyNear(points, this.line(f.feature.input))
       )
         return true;
       // The solved curve also counts once an edge has been applied to the surface.
-      return f.state === 'accepted' && !!f.curve && mostlyNear(points, f.curve);
+      return f.state === 'accepted' && !!f.curve && this.mostlyNear(points, f.curve);
     });
+  }
+
+  private mostlyNear(samples: Float64Array, line: Line) {
+    // Short guides cost less to scan directly.
+    let index = this.indices.get(line);
+    if (!index && line.points.length > 32 * 3) {
+      index = curveBoxes(line);
+      if (index.boxes.byteLength <= this.sampleBytes) {
+        this.indices.set(line, index);
+        this.sampleBytes -= index.boxes.byteLength;
+      }
+    }
+    const count = samples.length / 3,
+      required = count * repeatedEdgeShare;
+    let near = 0;
+    for (let i = 0; i < count; i++) {
+      if (nearCurve(line, samples[3 * i], samples[3 * i + 1], samples[3 * i + 2], index)) {
+        if (++near >= required) return true;
+      } else if (near + count - i - 1 < required) return false;
+    }
+    return near >= required;
   }
 
   private key(proposal: RefineProposal) {
@@ -105,7 +128,7 @@ export class DetectionMatches {
     if (!this.solvable(old.input) || !this.solvable(next.input)) return false;
     const a = this.line(old.input),
       b = this.line(next.input);
-    return mostlyNear(b.points, a) && mostlyNear(a.points, b);
+    return this.mostlyNear(b.points, a) && this.mostlyNear(a.points, b);
   }
 
   /** Give identical proposals first choice, then nearby matches, taking each successor once. */
@@ -172,24 +195,35 @@ function spanLength(p: Float64Array, i: number) {
   return Math.hypot(p[i] - p[i - 3], p[i + 1] - p[i - 2], p[i + 2] - p[i - 1]);
 }
 
-function mostlyNear(samples: Float64Array, line: Line) {
-  const count = samples.length / 3,
-    required = count * repeatedEdgeShare;
-  let near = 0;
-  for (let i = 0; i < count; i++) {
-    if (nearCurve(line, samples[3 * i], samples[3 * i + 1], samples[3 * i + 2])) {
-      if (++near >= required) return true;
-    } else if (near + count - i - 1 < required) return false;
-  }
-  return near >= required;
-}
-
 /** Any qualifying span suffices, including the closing span of an accepted curve. */
-function nearCurve({ points, closed }: Line, x: number, y: number, z: number) {
+function nearCurve(line: Line, x: number, y: number, z: number, index?: Index, node = 1): boolean {
+  const { points, closed } = line;
   if (points.length === 3)
     return Math.hypot(x - points[0], y - points[1], z - points[2]) <= repeatedEdge;
-  const end = closed ? points.length : points.length - 3;
-  for (let a = 0; a < end; a += 3) {
+  let start = 0,
+    end = closed ? points.length : points.length - 3;
+  if (index) {
+    const { boxes, leaves, width, maxStep } = index;
+    const i = node * 6;
+    // Each box contains the span starts. Bound (point - start) - t * step
+    // in that order, even when adding a step to a large coordinate rounds.
+    if (
+      boxes[i] - x - maxStep > repeatedEdge ||
+      x - boxes[i + 3] - maxStep > repeatedEdge ||
+      boxes[i + 1] - y - maxStep > repeatedEdge ||
+      y - boxes[i + 4] - maxStep > repeatedEdge ||
+      boxes[i + 2] - z - maxStep > repeatedEdge ||
+      z - boxes[i + 5] - maxStep > repeatedEdge
+    )
+      return false;
+    if (node < leaves)
+      return (
+        nearCurve(line, x, y, z, index, 2 * node) || nearCurve(line, x, y, z, index, 2 * node + 1)
+      );
+    start = (node - leaves) * width * 3;
+    end = Math.min(end, start + width * 3);
+  }
+  for (let a = start; a < end; a += 3) {
     const b = a + 3 === points.length ? 0 : a + 3;
     const dx = points[b] - points[a],
       dy = points[b + 1] - points[a + 1],

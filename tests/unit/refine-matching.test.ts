@@ -1,5 +1,6 @@
 import { Matrix4, PlaneGeometry } from 'three';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as curve from '../../src/core/refine-curve';
 import type { RefineProposal } from '../../src/core/refine-detect';
 import { DetectionMatches } from '../../src/core/refine-matching';
 import { buildRefineMesh } from '../../src/core/refine-mesh';
@@ -69,6 +70,35 @@ it('uses the closing span of a solved curve only after acceptance', () => {
   const closed = applied(points, true);
   expect(matches.repeatsKept(edge, [{ ...closed, state: 'pending' }])).toBe(false);
   expect(matches.repeatsKept(edge, [closed])).toBe(true);
+});
+
+it('indexes each long guide once and still finds a reversed guide on the boundary', () => {
+  const edge = guide([0, 0, 0], [100, 0, 0]);
+  const other = kept(guide([100, 0.15, 0], [0, 0.15, 0]));
+  const distant = kept(guide([0, 1, 0], [100, 1, 0]));
+  const matches = comparisons();
+  const build = vi.spyOn(curve, 'curveBoxes');
+  try {
+    expect(matches.repeatsKept(edge, [distant])).toBe(false);
+    expect(matches.repeatsKept(edge, [distant, other])).toBe(true);
+    expect(matches.repeatsKept(edge, [other])).toBe(true);
+    expect(build).toHaveBeenCalledTimes(2);
+  } finally {
+    build.mockRestore();
+  }
+});
+
+it('checks the last span of an indexed curve, including its wrap back to the start', () => {
+  const points: Vec3[] = Array.from({ length: 40 }, (_, i) => [i, 5, 0]);
+  points.unshift([0, 0, 0]);
+  points.push([39, 0, 0]);
+  const matches = comparisons();
+  const vertical = guide([39, 4, 0], [39, 1, 0]);
+  const across = guide([1, 0, 0], [38, 0, 0]);
+  const open = applied(points);
+  expect(matches.repeatsKept(vertical, [open])).toBe(true);
+  expect(matches.repeatsKept(across, [open])).toBe(false);
+  expect(matches.repeatsKept(across, [applied(points, true)])).toBe(true);
 });
 
 it('requires a majority in a single retained region, even when two overlap', () => {
