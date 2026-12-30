@@ -1090,6 +1090,119 @@ test('changes the cut plane and previews keyed pieces in the solid worker', asyn
   report(result.samples);
 });
 
+test('flattens a ridge in Refine through the rendered preview and restores the stroke', async ({
+  page,
+}) => {
+  test.setTimeout(120_000);
+  const scene = await lightingScene(page, 'sample');
+  const result = await scene.evaluate(async ({ editor, root, part, commit, drawMesh }) => {
+    const { BufferAttribute, PlaneGeometry }: typeof import('three') = (window as any).__workflows;
+    const grid = new PlaneGeometry(32, 20, 320, 200);
+    const vertices = grid.attributes.position;
+    for (let i = 0; i < vertices.count; i++) {
+      const x = vertices.getX(i),
+        y = vertices.getY(i);
+      vertices.setZ(i, 0.12 * Math.exp(-6 * y * y) + 0.01 * Math.sin(5 * x + 3 * y));
+    }
+    grid.computeVertexNormals();
+    const scan: Part = {
+      ...editor().scene.parts[0],
+      id: 'ridge',
+      name: 'Ridge',
+      geometry: grid.toNonIndexed(),
+      position: [0, 0, 0],
+      quaternion: [0, 0, 0, 1],
+      scale: [1, 1, 1],
+      locked: false,
+      visible: true,
+    };
+    grid.dispose();
+    editor().setScene({ name: 'Flatten', parts: [scan], joints: [] });
+    editor().select(scan.id);
+    await commit(scan.id);
+    const start = performance.now();
+    if (!editor().startRefine()) throw Error('Unable to enter Refine');
+    while (editor().refine?.stage !== 'ready' || !editor().refine?.preview?.boundsTree) {
+      if (!editor().refine || performance.now() - start > 30_000)
+        throw Error('Missing Refine picking index');
+      await commit();
+    }
+    editor().setRefineMode('brush');
+    editor().setRefineBrush({ kind: 'flatten', strength: 0.7 });
+    editor().setRefineBrushRadius(1.7);
+    await commit(scan.id);
+    const mesh = part(scan.id);
+    const preview = editor().refine!.preview!;
+    const tree = preview.boundsTree;
+    const points = preview.attributes.position;
+    if (
+      mesh.geometry !== preview ||
+      !(points instanceof BufferAttribute) ||
+      points.count !== 384_000
+    )
+      throw Error('Unexpected Refine preview');
+    const signature = async () => {
+      const geometry = editor().refine!.preview!;
+      const hashes = [];
+      for (const name of ['position', 'normal']) {
+        const array = geometry.attributes[name].array;
+        const hash = await crypto.subtle.digest('SHA-256', array.slice().buffer);
+        hashes.push(Array.from(new Uint8Array(hash)).join('.'));
+      }
+      return hashes.join(':');
+    };
+    const original = await signature();
+    const ray = root.raycaster;
+    ray.firstHitOnly = true;
+    ray.ray.direction.set(0, 0, -1);
+    const samples: Record<string, number[]> = {};
+    const hits: number[] = [];
+    const history = editor().refine!.undo.length;
+    // One continuous stroke on a prepared, non-indexed scan. Follow each
+    // surface pick through solving, patching, refitting and drawing.
+    for (let i = 0; i <= 21; i++) {
+      ray.ray.origin.set(-7.31 + i * 0.7, 0.037, 5);
+      const before = points.version;
+      const began = performance.now();
+      const hit = ray.intersectObject(mesh, false)[0];
+      if (hit?.faceIndex == null) throw Error('Missed the ridge');
+      const point = { triangle: hit.faceIndex, position: hit.point.toArray() };
+      if (i === 0) editor().beginRefineStroke(point);
+      else editor().moveRefineStroke(point);
+      const patched = performance.now();
+      if (
+        editor().refine!.preview !== preview ||
+        preview.boundsTree !== tree ||
+        points.version === before
+      )
+        throw Error('Missing in-place Refine update');
+      drawMesh(mesh);
+      const elapsed = performance.now() - began;
+      const suffix = i ? '' : 'First';
+      (samples['flattenDab' + suffix] ??= []).push(patched - began);
+      (samples['flattenDabFrame' + suffix] ??= []).push(elapsed);
+      hits.push(hit.faceIndex, hit.point.z);
+    }
+    editor().endRefineStroke();
+    await commit(scan.id);
+    const edited = await signature();
+    if (original === edited || editor().refine!.undo.length !== history + 1)
+      throw Error('Expected one completed stroke');
+    editor().undoRefine();
+    await commit(scan.id);
+    if ((await signature()) !== original) throw Error('Undo did not restore the scan');
+    editor().redoRefine();
+    await commit(scan.id);
+    if ((await signature()) !== edited) throw Error('Redo did not restore the stroke');
+    return { samples, edited, hits };
+  });
+  const flattenDigest = createHash('sha256')
+    .update(JSON.stringify([result.edited, result.hits]))
+    .digest('hex');
+  console.log(JSON.stringify({ flattenDigest }));
+  report(result.samples);
+});
+
 test('reconstructs a scan and adjusts the strength of the same pass', async ({ page }) => {
   test.setTimeout(180_000);
   const scene = await lightingScene(page, 'sample');
