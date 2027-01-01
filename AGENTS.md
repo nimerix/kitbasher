@@ -11,4 +11,5 @@
 - Before review, merge or handoff, include the SHA, environment, exact commands and observed
   results with counts or a short excerpt under Testing. Repeat after relevant edits. Identify
   failures, skips, reasons and remaining risks. Redact private data and credentials.
-- Keep push and PR checks local. Do not add Actions for ordinary builds, tests or PR edits.
+- Keep GitHub Actions disabled. When merging older branches, leave out any retired workflows
+  under `.github/workflows/`. Check builds, tests and PR edits locally.

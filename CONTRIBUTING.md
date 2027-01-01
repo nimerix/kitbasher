@@ -2,7 +2,8 @@
 
 Before opening or updating a pull request to `main`, check the title and
 description locally. Run the type check and build for code, dependency and
-build changes. Pushes and PR edits do not start GitHub Actions.
+build changes. GitHub Actions is disabled for this repository. When merging
+an older branch, check that it does not restore a retired workflow.
 
 ## Title
 
