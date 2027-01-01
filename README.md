@@ -1077,8 +1077,8 @@ See [design specification](docs/design.md) and [verification notes](docs/verific
 ## Contributing
 
 Pull request titles start with a type in parentheses, such as `(feat)` or `(fix)`,
-and descriptions follow the template's Summary and Testing sections. Checks on pull
-requests enforce both and make sure the app type-checks and builds. The app's version
+and descriptions follow the template's Summary and Testing sections. Validate both
+locally and include build and test results for the reviewed commit. The app's version
 is the short hash of the commit it was built from. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License

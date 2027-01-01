@@ -1,7 +1,8 @@
 # Contributing
 
-Pull requests to `main` must pass the **Pull request** checks: the title, the
-description, and a type check and build.
+Before opening or updating a pull request to `main`, check the title and
+description locally. Run the type check and build for code, dependency and
+build changes. Pushes and PR edits do not start GitHub Actions.
 
 ## Title
 
@@ -33,7 +34,9 @@ Use the [pull request template](.github/pull_request_template.md). The descripti
 starts with these sections, in this order:
 
 1. `## Summary`: bullets describing what changed and why.
-2. `## Testing`: what you ran and what passed, plus anything not tested.
+2. `## Testing` with the tested commit, environment, exact commands and observed
+   results. Give counts or short output and list any failures, skipped checks,
+   reasons and remaining risks. Rerun affected checks after edits.
 
 You can add other sections, such as a review log, after the summary.
 
@@ -50,7 +53,18 @@ See
 
 ## Check locally
 
+Use Node 22 and a clean install. Run the relevant tests for the changed behavior
+and use the actual title and description file for the format check.
+
 ```sh
+npm ci
 npm run build
+npm test
 PR_TITLE="(feat) Add pins" PR_BODY_FILE=body.md node scripts/check-pull-request.mjs
 ```
+
+For user-facing changes, run the relevant Playwright specs (`npm run test:e2e`
+or the matching named suite). Record what you observed and distinguish emulation
+from hardware and mocks from live accounts. For docs-only edits, check the links
+and instructions and explain why a build does not apply. Keep private data out
+of logs and screenshots.
